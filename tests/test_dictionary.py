@@ -57,12 +57,13 @@ def test_save_and_load(
     model.save(tmp_path / "model")
     loaded = gam_sae.Dictionary.load(tmp_path / "model")
     np.testing.assert_array_equal(loaded.reconstruct(planted[0]), model.reconstruct(planted[0]))
-    assert loaded.active == 2 and isinstance(loaded.gamma, float)
+    assert loaded.active == 2
 
 
-def test_an_unfinished_fit_is_not_returned(planted: tuple[np.ndarray, np.ndarray]) -> None:
-    with pytest.raises(gam_sae.ConvergenceError):
-        gam_sae.fit_dictionary(planted[0], 8, active=2, max_epochs=1)
+def test_codes_that_name_no_block_are_refused(model: gam_sae.Dictionary) -> None:
+    blocks, values = np.array([[4]], dtype=np.uint32), np.ones((1, 1, 2), dtype=np.float32)
+    with pytest.raises(ValueError, match="no block 4"):
+        model.decode(gam_sae.Codes(blocks, values))
 
 
 def test_a_budget_that_splits_a_block_is_refused(planted: tuple[np.ndarray, np.ndarray]) -> None:

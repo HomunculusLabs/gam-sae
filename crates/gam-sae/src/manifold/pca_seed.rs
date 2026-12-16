@@ -1079,8 +1079,8 @@ fn write_min_max_axis(out: &mut Array3<f64>, slot: usize, axis: usize, values: &
 /// #2023 — DATA-ROW-anchored reseed coordinates for dead atoms of every chart kind.
 ///
 /// #2023's architecture resamples a dead atom from the data rows the dictionary
-/// reconstructs WORST (the k-SVD replacement rule, the rule the sparse-dictionary
-/// lane's dead-atom revival already uses in `sparse_dict::update::revive_dead_atoms`),
+/// reconstructs WORST (the k-SVD replacement rule, the rule
+/// [`crate::dictionary`] also restarts its unused blocks by),
 /// never from principal components of the residual: a co-collapsed dictionary leaves
 /// residual ≈ target, so a principal-component reseed reads the same few leading
 /// directions on every retry.

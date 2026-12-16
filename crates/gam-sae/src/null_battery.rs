@@ -69,50 +69,6 @@ impl Tail {
     }
 }
 
-/// Plus-one-corrected Monte Carlo tail probability and its sampling uncertainty.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EmpiricalPValue {
-    pub p_value: f64,
-    pub monte_carlo_standard_error: f64,
-    pub extreme_draws: usize,
-    pub draws: usize,
-}
-
-/// Evaluate a scalar statistic against an explicit Monte Carlo null distribution.
-///
-/// This is the single plus-one correction used by every native null-calibrated
-/// report. Ties count as extreme in the requested tail, so a null statistic equal
-/// to the observation is evidence against rejection rather than a free win.
-pub fn empirical_p_value(
-    observed: f64,
-    null_samples: &[f64],
-    tail: Tail,
-) -> Result<EmpiricalPValue, String> {
-    require_finite(observed, "observed statistic")?;
-    if null_samples.is_empty() {
-        return Err("empirical p-value requires at least one null draw".to_string());
-    }
-    for (draw, &sample) in null_samples.iter().enumerate() {
-        require_finite(sample, &format!("null statistic draw {draw}"))?;
-    }
-    let extreme_draws = null_samples
-        .iter()
-        .filter(|&&sample| match tail {
-            Tail::Larger => sample >= observed,
-            Tail::Smaller => sample <= observed,
-        })
-        .count();
-    let draws = null_samples.len();
-    let p_value = (extreme_draws as f64 + 1.0) / (draws as f64 + 1.0);
-    let monte_carlo_standard_error = (p_value * (1.0 - p_value) / (draws as f64 + 1.0)).sqrt();
-    Ok(EmpiricalPValue {
-        p_value,
-        monte_carlo_standard_error,
-        extreme_draws,
-        draws,
-    })
-}
-
 /// Row order of label-shuffle draw `draw`: a uniform permutation of `0..n_rows`
 /// seeded only by `(seed, draw)`, so every draw is reproducible on its own and
 /// independent of how many draws the caller runs.
@@ -258,13 +214,6 @@ pub struct NullSummary {
     pub samples: Vec<f64>,
 }
 
-/// Complete null-battery result for one scalar audit statistic.
-#[derive(Clone, Debug)]
-pub struct NullBatteryReport {
-    pub observed: f64,
-    pub summaries: Vec<NullSummary>,
-}
-
 /// Synthetic topology planted into residual activations for spike-in calibration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpikeInShape {
@@ -360,19 +309,6 @@ pub struct SpikeInRocPoint {
     pub roc: Vec<SpikeInRocThreshold>,
 }
 
-/// Claim payload carrying the full spike-in ROC calibration. This is the shape
-/// topology, Betti, and conditionality claims should ship when the detector has
-/// an explicit operating FPR.
-#[derive(Clone, Debug)]
-pub(crate) struct CalibratedRocClaimReport {
-    pub claim: String,
-    pub claimed_snr: f64,
-    pub claimed_false_positive_rate: f64,
-    pub nulls: NullBatteryReport,
-    pub spike_in_roc: Vec<SpikeInRocPoint>,
-    pub claimed_snr_power: f64,
-}
-
 /// Compact null-calibrated audit payload attached directly to emitted claims.
 #[derive(Clone, Debug)]
 pub struct ClaimNullCalibration {
@@ -385,80 +321,6 @@ pub struct ClaimNullCalibration {
     pub spikein_power: f64,
     pub null_distribution: Vec<NullSummary>,
     pub spike_in_roc: Vec<SpikeInRocPoint>,
-}
-
-impl ClaimNullCalibration {
-    pub(crate) fn from_calibrated_roc(report: CalibratedRocClaimReport) -> Result<Self, String> {
-        let (null_pvalue, null_z) = primary_null_metrics(&report.nulls)?;
-        Ok(Self {
-            claim: report.claim,
-            observed_statistic: report.nulls.observed,
-            null_pvalue,
-            null_z,
-            claimed_snr: report.claimed_snr,
-            claimed_false_positive_rate: report.claimed_false_positive_rate,
-            spikein_power: report.claimed_snr_power,
-            null_distribution: report.nulls.summaries,
-            spike_in_roc: report.spike_in_roc,
-        })
-    }
-}
-
-/// Conservative headline across every available structure-destroying control.
-/// Returns `(maximum p-value, minimum z-score)` in one allocation-free pass.
-pub(crate) fn primary_null_metrics(report: &NullBatteryReport) -> Result<(f64, f64), String> {
-    if report.summaries.is_empty() {
-        return Err("primary null calibration requires at least one null summary".to_string());
-    }
-    let has_primary = report
-        .summaries
-        .iter()
-        .any(|summary| is_primary_structure_destroying_null(summary.kind));
-    if !has_primary {
-        return Err(
-            "primary null calibration requires at least one structure-destroying control"
-                .to_string(),
-        );
-    }
-    let mut p_value = 0.0_f64;
-    let mut z = f64::INFINITY;
-    for summary in &report.summaries {
-        if !(summary.p_value.is_finite() && (0.0..=1.0).contains(&summary.p_value)) {
-            return Err(format!(
-                "primary null calibration received invalid {} p-value {}",
-                summary.kind.as_str(),
-                summary.p_value
-            ));
-        }
-        if !summary.z.is_finite() {
-            return Err(format!(
-                "primary null calibration received non-finite {} z-score {}",
-                summary.kind.as_str(),
-                summary.z
-            ));
-        }
-        if is_primary_structure_destroying_null(summary.kind) {
-            p_value = p_value.max(summary.p_value);
-            z = z.min(summary.z);
-        }
-    }
-    Ok((p_value, z))
-}
-
-/// Controls that destroy the claimed cross-row/cross-coordinate structure
-/// while retaining a matched nuisance property. A claim must clear every
-/// available member, hence the conservative maximum p-value / minimum z-score.
-/// Token shuffles and rotations are deliberately excluded: they preserve an
-/// unordered point cloud or a basis-invariant topology, respectively.
-const fn is_primary_structure_destroying_null(kind: NullKind) -> bool {
-    matches!(
-        kind,
-        NullKind::PhaseRandomized
-            | NullKind::PerDimensionShuffle
-            | NullKind::MatchedSpectrumGaussian
-            | NullKind::CovarianceExactHadamard
-            | NullKind::ArchitectureMatchedRandomWeight
-    )
 }
 
 /// Fourier phase-randomized surrogate, independently per activation channel.
@@ -1987,74 +1849,6 @@ where
     Ok(curve)
 }
 
-/// Convenience wrapper for [`default_spike_in_detection_pipeline`].
-pub(crate) fn default_spike_in_roc_curve(
-    residual_noise: ArrayView2<'_, f64>,
-    config: &SpikeInRocConfig,
-) -> Result<Vec<SpikeInRocPoint>, String> {
-    let shape = config.shape;
-    spike_in_roc_curve(residual_noise, config, |x| {
-        default_spike_in_detection_pipeline(x, shape)
-    })
-}
-
-/// Build a calibrated claim report from a spike-in ROC curve at the requested
-/// false-positive-rate operating point.
-pub(crate) fn calibrated_roc_claim_report(
-    claim: impl Into<String>,
-    claimed_snr: f64,
-    claimed_false_positive_rate: f64,
-    nulls: NullBatteryReport,
-    spike_in_roc: Vec<SpikeInRocPoint>,
-) -> Result<CalibratedRocClaimReport, String> {
-    if !claimed_snr.is_finite() || claimed_snr < 0.0 {
-        return Err(format!(
-            "claimed_snr must be finite and non-negative, got {claimed_snr}"
-        ));
-    }
-    if !claimed_false_positive_rate.is_finite()
-        || claimed_false_positive_rate <= 0.0
-        || claimed_false_positive_rate >= 1.0
-    {
-        return Err(format!(
-            "claimed_false_positive_rate must be in (0, 1), got {claimed_false_positive_rate}"
-        ));
-    }
-
-    let mut best_point = None;
-    let mut best_distance = f64::INFINITY;
-    for point in &spike_in_roc {
-        let distance = (point.snr - claimed_snr).abs();
-        if distance < best_distance {
-            best_distance = distance;
-            best_point = Some(point);
-        }
-    }
-    let Some(point) = best_point else {
-        return Err("calibrated ROC claim report requires at least one spike-in point".to_string());
-    };
-    let mut best_power = None;
-    let mut best_fpr_distance = f64::INFINITY;
-    for threshold in &point.roc {
-        let distance = (threshold.false_positive_rate - claimed_false_positive_rate).abs();
-        if distance < best_fpr_distance {
-            best_fpr_distance = distance;
-            best_power = Some(threshold.true_positive_rate);
-        }
-    }
-    let Some(claimed_snr_power) = best_power else {
-        return Err("calibrated ROC claim report requires at least one ROC threshold".to_string());
-    };
-    Ok(CalibratedRocClaimReport {
-        claim: claim.into(),
-        claimed_snr,
-        claimed_false_positive_rate,
-        nulls,
-        spike_in_roc,
-        claimed_snr_power,
-    })
-}
-
 /// Frequency-1 circle detector calibrated by the phase-randomized null.
 ///
 /// The statistic finds the ambient two-plane carrying the strongest ordered
@@ -2398,69 +2192,6 @@ fn mix_seed(a: u64, b: u64, c: u64) -> u64 {
     gam_linalg::utils::splitmix64_hash(a ^ b.rotate_left(17) ^ c.rotate_left(41))
 }
 
-/// Summarize an explicit Monte Carlo null distribution with the native
-/// plus-one tail calibration.
-///
-/// `samples` remains in draw order in the returned artifact. Quantiles are
-/// computed from a separate sorted copy so a seed and draw index can reproduce
-/// every persisted statistic exactly.
-pub(crate) fn summarize_null_distribution(
-    kind: NullKind,
-    observed: f64,
-    samples: Vec<f64>,
-    tail: Tail,
-) -> Result<NullSummary, String> {
-    let calibration = empirical_p_value(observed, &samples, tail)?;
-    let mut sorted = samples.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let n = samples.len();
-    let sample_matrix = ArrayView2::from_shape((n, 1), samples.as_slice())
-        .map_err(|error| format!("could not construct null-summary sample view: {error}"))?;
-    let location = stable_column_location(sample_matrix)?;
-    let mean = location.absolute_mean()?[0];
-    let mut residual_squares = ScaledSumSquares::default();
-    for &sample in &samples {
-        residual_squares.add(location.centered_value(sample, 0)?)?;
-    }
-    let sd = if n > 1 {
-        residual_squares.rms(n - 1)?
-    } else {
-        0.0
-    };
-    let observed_residual = location.centered_value(observed, 0)?;
-    let z = if sd > 0.0 {
-        observed_residual / sd
-    } else if observed_residual == 0.0 {
-        0.0
-    } else {
-        return Err(
-            "null z-score is undefined because a constant null differs from the observation"
-                .to_string(),
-        );
-    };
-    if !(mean.is_finite() && sd.is_finite() && z.is_finite()) {
-        return Err("null summary moments are not representable in float64".to_string());
-    }
-    Ok(NullSummary {
-        kind,
-        tail,
-        observed,
-        n,
-        mean,
-        sd,
-        min: sorted[0],
-        q25: sorted[n / 4],
-        median: sorted[n / 2],
-        q75: sorted[(3 * n) / 4],
-        max: sorted[n - 1],
-        z,
-        p_value: calibration.p_value,
-        monte_carlo_standard_error: calibration.monte_carlo_standard_error,
-        extreme_draws: calibration.extreme_draws,
-        samples,
-    })
-}
-
 fn random_orthogonal(p: usize, seed: u64) -> Result<Array2<f64>, String> {
     if p == 0 {
         return Err("random orthogonal matrix needs positive dimension".to_string());
@@ -2665,27 +2396,6 @@ fn balanced_finite_product(first: f64, second: f64, third: f64, name: &str) -> R
 mod tests {
     use super::*;
 
-    fn summary_with_primary_metrics(kind: NullKind, p_value: f64, z: f64) -> NullSummary {
-        NullSummary {
-            kind,
-            tail: Tail::Larger,
-            observed: 1.0,
-            n: 1,
-            mean: 0.0,
-            sd: 1.0,
-            min: 0.0,
-            q25: 0.0,
-            median: 0.0,
-            q75: 0.0,
-            max: 0.0,
-            z,
-            p_value,
-            monte_carlo_standard_error: 0.0,
-            extreme_draws: 0,
-            samples: vec![0.0],
-        }
-    }
-
     fn assert_population_moments_close(
         expected: ArrayView2<'_, f64>,
         actual: ArrayView2<'_, f64>,
@@ -2719,55 +2429,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn primary_claim_calibration_requires_the_per_dimension_shuffle() {
-        let report = NullBatteryReport {
-            observed: 1.0,
-            summaries: vec![
-                summary_with_primary_metrics(NullKind::PhaseRandomized, 0.01, 4.0),
-                summary_with_primary_metrics(NullKind::PerDimensionShuffle, 0.40, 0.25),
-                // These preserve the relevant unordered/basis-invariant shape
-                // and therefore must not determine the primary claim metric.
-                summary_with_primary_metrics(NullKind::TokenShuffle, 0.90, -3.0),
-                summary_with_primary_metrics(NullKind::RandomRotation, 0.80, -2.0),
-            ],
-        };
-        assert_eq!(primary_null_metrics(&report).unwrap(), (0.40, 0.25));
-
-        let empty = NullBatteryReport {
-            observed: 1.0,
-            summaries: Vec::new(),
-        };
-        assert!(primary_null_metrics(&empty).is_err());
-
-        let non_destroying_only = NullBatteryReport {
-            observed: 1.0,
-            summaries: vec![
-                summary_with_primary_metrics(NullKind::TokenShuffle, 0.01, 4.0),
-                summary_with_primary_metrics(NullKind::RandomRotation, 0.02, 3.0),
-            ],
-        };
-        assert!(
-            primary_null_metrics(&non_destroying_only).is_err(),
-            "controls that preserve the unordered or basis-invariant claim cannot silently become its primary null"
-        );
-    }
-
-    #[test]
-    fn null_summary_moments_do_not_overflow_on_large_finite_location() {
-        let samples = vec![1.0e307, 1.0e307 + 2.0e292, 1.0e307 - 2.0e292];
-        let summary = summarize_null_distribution(
-            NullKind::PerDimensionShuffle,
-            1.0e307,
-            samples,
-            Tail::Larger,
-        )
-        .unwrap();
-        assert!(summary.mean.is_finite());
-        assert!(summary.sd.is_finite());
-        assert!(summary.z.is_finite());
     }
 
     #[test]
@@ -3463,7 +3124,10 @@ mod tests {
     fn spike_in_roc_power_rises_monotonically_and_null_stays_quiet() {
         let noise = noise_fixture(128, 12, 1234);
         let config = SpikeInRocConfig::circle(vec![0.0, 1.0, 2.0], 16, 91, vec![0.05]);
-        let curve = default_spike_in_roc_curve(noise.view(), &config).expect("spike-in ROC curve");
+        let curve = spike_in_roc_curve(noise.view(), &config, |x| {
+            default_spike_in_detection_pipeline(x, config.shape)
+        })
+        .expect("spike-in ROC curve");
         let power: Vec<f64> = curve
             .iter()
             .map(|point| point.roc[0].true_positive_rate)
@@ -3510,7 +3174,10 @@ mod tests {
             noise_mode: SpikeInNoiseMode::EmpiricalResidualBootstrap,
         };
         let curve =
-            default_spike_in_roc_curve(noise.view(), &config).expect("torus spike-in ROC curve");
+            spike_in_roc_curve(noise.view(), &config, |x| {
+            default_spike_in_detection_pipeline(x, config.shape)
+        })
+        .expect("torus spike-in ROC curve");
         for point in &curve {
             assert!(
                 (0.0..=1.0).contains(&point.mean_stat),

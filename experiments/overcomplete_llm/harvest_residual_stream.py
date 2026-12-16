@@ -2,7 +2,7 @@
 
 Thin PyTorch wrapper: it runs forward passes and writes bytes. No modelling
 math lives here -- the dictionary is fitted by the Rust engine
-(`crates/gam-sae/examples/issue_2502_overcomplete_llm.rs`).
+(`crates/gam-sae/examples/issue_2502_overcomplete_llm.rs`, last in commit 02a9252).
 
 Outputs, into --out-dir:
   train.npy / eval.npy    float32 (rows x hidden_size), C-order

@@ -5,12 +5,11 @@
 //! K <= 8, single-digit inner iterations — runs in a few seconds / a few MB):
 //!
 //!  1. THE FRONTIER (wanted regardless). The collapsed-linear large-K lane
-//!     ([`fit_sparse_dictionary`]) is the "large linear SAE" this issue is about.
+//!     ([`dictionary::fit`]) is the "large linear SAE" this issue is about.
 //!     Its reconstruction EV must CLIMB with K (more atoms = more captured
 //!     variance) and must USE its whole budget — every atom load-bearing at a K
-//!     the data can support. The `revived == 0` convergence gate (#1026, this
-//!     PR, `sparse_dict::update`) is what makes the tail load-bearing before the
-//!     trainer is allowed to stop; this test pins the observable it guarantees.
+//!     the data can support. Restarting unused atoms is what makes the
+//!     tail load-bearing; this test pins the observable it guarantees.
 //!
 //!  2. THE DOMINANCE CLAIM (high-confidence half of the issue). A curved atom
 //!     STRICTLY GENERALIZES a linear one (Euclidean d=1 with a linear basis is a
@@ -25,11 +24,11 @@ use gam_linalg::faer_ndarray::{FaerCholesky, fast_atb};
 use gam_sae::assignment::{
     AssignmentMode, SaeAssignment, default_ordered_beta_bernoulli_concentration_for_k_atoms,
 };
+use gam_sae::dictionary::{self, DictionaryConfig, DictionaryFit, EMPTY};
 use gam_sae::basis::{PeriodicHarmonicEvaluator, SaeBasisEvaluator};
 use gam_sae::manifold::{
     SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm, sae_pca_seed_initial_coords,
 };
-use gam_sae::sparse_dict::{SparseDictConfig, SparseDictFit, fit_sparse_dictionary};
 use gam_terms::dictionary::{LinearDictionaryConfig, fit_linear_dictionary};
 use gam_terms::latent::LatentManifold;
 use ndarray::{Array2, ArrayView2, array, s};
@@ -100,17 +99,11 @@ fn anisotropic_activations(n: usize, p: usize, rank: usize, seed: u64) -> Array2
     z
 }
 
-/// Number of atoms that fire (non-zero code) for at least one row.
-fn alive_atom_count(fit: &SparseDictFit, k: usize) -> usize {
-    let mut alive = vec![false; k];
-    for i in 0..fit.indices.nrows() {
-        for j in 0..fit.active {
-            if fit.codes[[i, j]] != 0.0 {
-                alive[fit.indices[[i, j]] as usize] = true;
-            }
-        }
-    }
-    alive.iter().filter(|&&a| a).count()
+/// Number of atoms that at least one row uses.
+fn alive_atom_count(fit: &DictionaryFit, k: usize) -> usize {
+    (0..k as u32)
+        .filter(|&atom| atom != EMPTY && fit.codes.support.iter().any(|&used| used == atom))
+        .count()
 }
 
 /// (1) EV-vs-K frontier for the large-K linear lane: reconstruction EV must climb
@@ -124,23 +117,16 @@ fn linear_lane_ev_climbs_with_k_and_uses_full_budget_1026() {
     let ks = [1usize, 2, 4, 8];
     let mut curve = Vec::with_capacity(ks.len());
     for &k in &ks {
-        let cfg = SparseDictConfig {
-            n_atoms: k,
-            active: 1,
-            minibatch: 64,
-            max_epochs: 40,
-            score_tile: 16,
-            code_ridge: 1.0e-6,
-            decoder_ridge: 1.0e-6,
+        let config = DictionaryConfig {
             tolerance: 1.0e-8,
-            score_mode: gam_gpu::GpuPolicy::Off,
+            ..DictionaryConfig::new(k, 1, 1)
         };
-        let fit = fit_sparse_dictionary(z32.view(), &cfg).expect("linear lane fit runs");
+        let fit = dictionary::fit(&z32.view(), &config).expect("linear fit runs");
         println!(
-            "#1026 linear-lane K={k}: EV={:.4}  alive={}/{k}  epochs={}",
-            fit.explained_variance,
+            "#1026 linear K={k}: EV={:.4}  alive={}/{k}  passes={}",
+            fit.explained_variance(),
             alive_atom_count(&fit, k),
-            fit.epochs
+            fit.passes
         );
         curve.push(fit);
     }
@@ -148,29 +134,28 @@ fn linear_lane_ev_climbs_with_k_and_uses_full_budget_1026() {
     // Monotone capacity: adding atoms cannot lose EV (tiny f32 slack only).
     for w in curve.windows(2) {
         assert!(
-            w[1].explained_variance + 5.0e-3 >= w[0].explained_variance,
+            w[1].explained_variance() + 5.0e-3 >= w[0].explained_variance(),
             "EV must be non-decreasing in K (got {:.4} -> {:.4})",
-            w[0].explained_variance,
-            w[1].explained_variance
+            w[0].explained_variance(),
+            w[1].explained_variance()
         );
     }
     // Material climb: the K=8 dictionary must capture substantially more of the
     // rank-8 spectrum than a single atom.
-    let ev_first = curve.first().unwrap().explained_variance;
-    let ev_last = curve.last().unwrap().explained_variance;
+    let ev_first = curve.first().unwrap().explained_variance();
+    let ev_last = curve.last().unwrap().explained_variance();
     assert!(
         ev_last - ev_first > 0.15,
         "EV must climb materially over K=1..8 on rank-8 data (K=1 {ev_first:.4} -> K=8 {ev_last:.4})"
     );
-    // Full-budget utilization at K = rank: the `revived == 0` convergence gate
-    // must leave EVERY atom load-bearing, not stop with a still-dead tail.
+    // Full-budget utilization at K = rank: no atom may be left unused.
     let last = curve.last().unwrap();
     let alive = alive_atom_count(last, *ks.last().unwrap());
     assert_eq!(
         alive,
         *ks.last().unwrap(),
         "at K=8 on rank-8 data every atom must be load-bearing (alive={alive}/8, EV={:.4})",
-        last.explained_variance
+        last.explained_variance()
     );
 }
 

@@ -61,8 +61,7 @@ def fit_manifold(
 ) -> ManifoldSAE:
     """Fit ``n_atoms`` curves and surfaces, of which ``active`` explain each row.
 
-    ``n_atoms`` must exceed the columns of ``X``. ``shape`` is one name for all atoms or
-    one per atom: ``circle``, ``sphere``, ``torus``, ``projective_plane``,
+    ``shape`` is one name for all atoms or one per atom: ``circle``, ``sphere``, ``torus``, ``projective_plane``,
     ``klein_bottle``, ``mobius``, ``linear``, ``euclidean``, ``duchon``, ``poincare``, or
     ``auto``, which starts equal parts linear, euclidean and circle. ``dim`` is the
     dimension of the flat shapes and the number of harmonics of a circle. The smoothing
@@ -115,13 +114,12 @@ def unselected_codes(
     block: int,
 ) -> NDArray[np.float64]: ...
 def fit_dictionary(
-    x: ArrayLike, n_atoms: int, *, active: int, block_size: int, max_epochs: int
+    x: ArrayLike, n_atoms: int, *, active: int, block_size: int, tolerance: float, seed: int
 ) -> dict[str, Any]: ...
 def encode_dictionary(
     x: ArrayLike,
     decoder: NDArray[np.float32],
     mean: NDArray[np.float32],
-    gamma: float,
     block_size: int,
     active: int,
 ) -> tuple[NDArray[np.uint32], NDArray[np.float32]]: ...

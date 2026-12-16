@@ -187,7 +187,6 @@ mod construction_padded_blocks;
 mod construction_reconstruction;
 mod coordinate_fidelity;
 mod cross_fit;
-pub(crate) mod radial_shell;
 mod crosscoder_drift;
 mod crosscoder_fit;
 mod curl;
@@ -300,6 +299,8 @@ mod tests_steering_e4;
 
 #[cfg(test)]
 mod tests_chart_collapse_2691;
+#[cfg(test)]
+mod tests_support_recovery;
 
 #[cfg(test)]
 mod tests_steering_crosscoder_2234;
@@ -315,8 +316,6 @@ mod tests_collateral_noncyclic_2234;
 
 #[cfg(test)]
 mod tests_beta_prior_curvature_2828;
-#[cfg(test)]
-mod tests_edf_census_bounds_2502;
 #[cfg(test)]
 mod tests_indefinite_a_refusal_2336;
 #[cfg(test)]

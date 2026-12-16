@@ -9,9 +9,11 @@
 //!
 //! ## The criterion is ONE functional (#2576), converging on the dense one (#2933 F27)
 //!
-//! `cost(ρ) = ℓ_pen + Σ log Z_ard + ½·(log|H| − log|S_ρ|₊)`, with
-//! `log|H| = Σ_i log|H_tt^(ⁱ)| + log|S|`. Here `ℓ_pen` is the penalized objective at
-//! unit dispersion, and `log Z_ard` is the ARD coordinate prior's normalizer on every
+//! `cost(ρ) = ℓ_pen + Σ log Z_ard + ½·(log|H| − log|S_ρ|₊) − ½·(N·P − M₀)·log τ`, with
+//! `log|H| = Σ_i log|H_tt^(ⁱ)| + log|S|`. Here `τ` is the noise precision, an outer
+//! coordinate of its own, and `ℓ_pen` is the penalized objective of the target in noise
+//! units, `√τ·y`. `M₀` counts the decoder directions no penalty reaches, as in REML.
+//! `log Z_ard` is the ARD coordinate prior's normalizer on every
 //! active slot. `H_tt^(ⁱ)` is row `i`'s coordinate block, and
 //! `S = H_ββ − Σ_i H_βt^(i) H_tt^(ⁱ)⁻¹ H_tβ^(ⁱ)` is the reduced decoder Schur complement,
 //! both of the Gauss–Newton system.
@@ -60,7 +62,7 @@ use gam_solve::rho_optimizer::{
     OuterCapability, OuterCriterionCertificate, OuterEvalOrder, OuterObjective, OuterProblem,
     SeedOutcome,
 };
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::*;
 use crate::front_door::{SaeCriterionKind, SaeCriterionScore};
@@ -235,7 +237,14 @@ impl SaeSupportArdLayout {
                      coordinate; the support lane searches log precisions"
                 ));
             }
-            euclidean.push(periods.iter().map(Option::is_none).collect::<Vec<_>>());
+            // A unit vector's precision only scales a constant, so a sphere's is held too.
+            let flat = term.assignment.atom_retraction_adds_the_step(atom);
+            euclidean.push(
+                periods
+                    .iter()
+                    .map(|period| flat && period.is_none())
+                    .collect::<Vec<_>>(),
+            );
         }
         // One coordinate per Euclidean (atom, axis) at every atom count, the dense
         // lane's only layout since #3824.
@@ -318,15 +327,16 @@ pub struct SaeSupportOuterRequest {
 }
 
 pub struct SaeSupportOuterReport {
+    /// The fitted term, its decoders in the units of the request's target.
     pub term: SaeSupportSparseTerm,
-    pub smoothing_layout: SaeSupportSmoothingLayout,
-    pub log_lambda_groups: Array1<f64>,
+    /// The selected noise precision `τ`, the inverse residual variance per response cell.
+    pub noise_precision: f64,
+    /// The selected smoothing strength of each atom, relative to the noise precision: the
+    /// decoder prior's precision is `τ` times this.
     pub lambda_smooth: Vec<f64>,
-    /// Which log-precision coordinate prices each atom axis.
-    pub ard_layout: SaeSupportArdLayout,
-    /// The selected ARD log precisions, one per `ard_layout` coordinate.
-    pub log_ard: Array1<f64>,
-    /// The selected ARD precisions per atom axis, `exp(log_ard)` on `ard_layout`.
+    /// The ARD precision of each atom axis, relative to the noise precision like
+    /// `lambda_smooth`. The term minimizes the penalized objective of the target in its own
+    /// units at exactly these strengths, so out-of-sample rows are solved with them.
     pub ard_precisions: Vec<Vec<f64>>,
     /// The terminal criterion, typed as the support quasi-Laplace score this lane
     /// minimizes. It does not compare with a dense quasi-Laplace score (#2933 F27).
@@ -372,11 +382,13 @@ pub struct SaeSupportLogdetUncertainty {
 struct PenaltySpectrum {
     rank_by_group: Vec<usize>,
     log_pdet_base_by_group: Vec<f64>,
+    /// Decoder directions of each atom its penalty does not reach.
+    nullity_by_atom: Vec<usize>,
 }
 
 /// The named terms of one support criterion value (#2933 F27):
 /// `cost = penalized_objective + ard_log_partition
-///   + ½·(row_log_det + reduced_log_det − penalty_log_pdet)`.
+///   + ½·(row_log_det + reduced_log_det − penalty_log_pdet) + noise_log_normalizer`.
 ///
 /// The data term, both prior normalizers and the integrated coordinate block are the
 /// dense quasi-Laplace score's. The departure shows in the two log-determinants: they
@@ -385,7 +397,7 @@ struct PenaltySpectrum {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SaeSupportCriterionComponents {
     /// `½‖y − ŷ‖² + ½·Σ_k λ_k β̂ᵀS_kβ̂` plus the ARD energy and every other penalty
-    /// the inner solve descends, at unit dispersion.
+    /// the inner solve descends, with `y`, `ŷ` and `β̂` in noise units.
     pub penalized_objective: f64,
     /// The ARD prior's log partition summed over active slots, with its Laplace
     /// constant and quotient sheet count.
@@ -397,6 +409,9 @@ pub struct SaeSupportCriterionComponents {
     pub reduced_log_det: f64,
     /// `log|λS|₊ = Σ_g (log|S_g|₊ + rank_g·ρ_g)`, base pseudo-determinant included.
     pub penalty_log_pdet: f64,
+    /// `−½·(N·P − M₀)·log τ`, the Gaussian likelihood's normalizer at noise precision `τ`
+    /// less the share the unpenalized decoder directions integrate out.
+    pub noise_log_normalizer: f64,
 }
 
 impl SaeSupportCriterionComponents {
@@ -405,6 +420,7 @@ impl SaeSupportCriterionComponents {
         self.penalized_objective
             + self.ard_log_partition
             + 0.5 * (self.row_log_det + self.reduced_log_det - self.penalty_log_pdet)
+            + self.noise_log_normalizer
     }
 }
 
@@ -423,8 +439,7 @@ struct SupportOuterEvaluation {
     /// Hutchinson standard error of `components.reduced_log_det`.
     logdet_std_err: f64,
     /// Per-probe samples `[probe, coordinate]` of the log-determinant half of
-    /// `gradient`, smoothing groups first and ARD log precisions after them,
-    /// present where the evaluation was asked to measure them on the rational route.
+    /// `gradient`, in the outer coordinates' order, present where the evaluation was asked to measure them on the rational route.
     probe_gradient_samples: Option<Array2<f64>>,
     /// Each group's gradient split into the channels it is summed from, published
     /// to the outer certificate so it charges each component its own rounding
@@ -472,6 +487,9 @@ struct SaeSupportOuterObjective {
     term: SaeSupportSparseTerm,
     initial_term: SaeSupportSparseTerm,
     target: Array2<f64>,
+    /// The log noise precision `term`'s decoders are in units of; zero is the target's
+    /// own units, which `initial_term` is in.
+    decoder_log_precision: f64,
     layout: SaeSupportSmoothingLayout,
     spectrum: PenaltySpectrum,
     ard_layout: SaeSupportArdLayout,
@@ -516,6 +534,7 @@ fn penalty_spectrum(
     let groups = layout.group_keys.len();
     let mut rank_by_group = vec![0usize; groups];
     let mut log_pdet_base_by_group = vec![0.0; groups];
+    let mut nullity_by_atom = Vec::with_capacity(term.k_atoms());
     for (atom_idx, atom) in term.atoms.iter().enumerate() {
         let symmetric = (atom.smooth_penalty() + &atom.smooth_penalty().t()) * 0.5;
         let (values, _) = symmetric
@@ -538,10 +557,13 @@ fn penalty_spectrum(
                 .ok_or_else(|| "support penalty rank overflow".to_string())?;
             log_pdet_base_by_group[group] += term.output_dim() as f64 * value.ln();
         }
+        let null = values.iter().filter(|value| !(**value > threshold)).count();
+        nullity_by_atom.push(null * term.output_dim());
     }
     Ok(PenaltySpectrum {
         rank_by_group,
         log_pdet_base_by_group,
+        nullity_by_atom,
     })
 }
 
@@ -614,17 +636,43 @@ impl SaeSupportOuterObjective {
         self.term.beta_layout().map_err(outer_error)
     }
 
-    /// Outer coordinates: the smoothing groups, then the ARD log precisions.
+    /// Outer coordinates: the smoothing groups, the ARD log precisions, and last the log
+    /// noise precision.
     fn n_params(&self) -> usize {
-        self.layout.group_keys.len() + self.ard_layout.coordinates
+        self.layout.group_keys.len() + self.ard_layout.coordinates + 1
+    }
+
+    /// Move the problem to noise units at `log_precision`: the target scaled to unit noise,
+    /// and the warm decoders rescaled with it, so the term keeps its image of the target.
+    fn enter_noise_units(&mut self, log_precision: f64) -> Array2<f64> {
+        self.term
+            .scale_decoders((0.5 * (log_precision - self.decoder_log_precision)).exp());
+        self.decoder_log_precision = log_precision;
+        &self.target * (0.5 * log_precision).exp()
+    }
+
+    /// `N·P − M₀`: the response cells less the decoder directions no penalty reaches, the
+    /// power of `√τ` in the marginal likelihood. The evidence pins an atom without rows
+    /// ([`unused_atom_null_quotient`]), so it integrates no such direction.
+    fn residual_dof(&self) -> f64 {
+        let unused = self.term.atoms_without_rows();
+        let free = self
+            .spectrum
+            .nullity_by_atom
+            .iter()
+            .enumerate()
+            .filter(|(atom, _)| unused.binary_search(atom).is_err())
+            .map(|(_, nullity)| nullity)
+            .sum::<usize>();
+        self.target.len() as f64 - free as f64
     }
 
     /// `(λ per atom, α per atom axis)` at the outer point `rho`.
     fn split(&self, rho: &Array1<f64>) -> Result<(Vec<f64>, Vec<Vec<f64>>), EstimationError> {
         if rho.len() != self.n_params() {
             return Err(outer_error(format!(
-                "support outer point has {} coordinates; the layout has {} smoothing groups and \
-                 {} ARD log precisions",
+                "support outer point has {} coordinates; the layout has {} smoothing groups, \
+                 {} ARD log precisions and the noise precision",
                 rho.len(),
                 self.layout.group_keys.len(),
                 self.ard_layout.coordinates
@@ -637,7 +685,7 @@ impl SaeSupportOuterObjective {
             .map_err(outer_error)?;
         let ard = self
             .ard_layout
-            .expand(rho.slice(ndarray::s![groups..]))
+            .expand(rho.slice(ndarray::s![groups..rho.len() - 1]))
             .map_err(outer_error)?;
         Ok((lambda_smooth, ard))
     }
@@ -647,6 +695,8 @@ impl SaeSupportOuterObjective {
         let groups = self.layout.group_keys.len();
         if index < groups {
             format!("smoothing group {index} ({})", self.layout.group_keys[index])
+        } else if index + 1 == self.n_params() {
+            "log noise precision".to_string()
         } else {
             let coordinate = Some(index - groups);
             let priced = self
@@ -1015,10 +1065,12 @@ impl SaeSupportOuterObjective {
     ) -> Result<SupportOuterEvaluation, EstimationError> {
         let (lambda_smooth, ard) = self.split(rho)?;
         let groups = self.layout.group_keys.len();
+        let log_precision = rho[rho.len() - 1];
+        let target = self.enter_noise_units(log_precision);
         let fixed_point = self
             .term
             .solve_fixed_point(
-                self.target.view(),
+                target.view(),
                 &lambda_smooth,
                 &ard,
                 self.inner_tolerance,
@@ -1027,7 +1079,7 @@ impl SaeSupportOuterObjective {
             .map_err(outer_error)?;
         let mut system = self
             .term
-            .assemble_arrow_schur(self.target.view(), &lambda_smooth, &ard)
+            .assemble_arrow_schur(target.view(), &lambda_smooth, &ard)
             .map_err(outer_error)?;
         // #2576: atoms no row selects leave border directions nothing identifies. The
         // evidence prices the quotient without them (`unused_atom_null_quotient`).
@@ -1035,8 +1087,7 @@ impl SaeSupportOuterObjective {
             system.set_beta_gauge_quotient(quotient).map_err(outer_error)?;
         }
         let (row_logdet, reduced_logdet, logdet_derivative) = self.evidence_log_det(&system)?;
-        // The data and prior energy at unit dispersion, the dense criterion's
-        // `loss.total()` on this representation (#2933 F27 S1):
+        // The data and prior energy in noise units:
         //   ℓ_pen = ½‖y − ŷ‖² + ½·Σ_k λ_k β̂ᵀS_kβ̂ + ARD energy (+ every other penalty the inner solve descends).
         // At the inner optimum θ̂ minimizes ℓ_pen, so the envelope theorem gives
         // dℓ_pen/dρ_g = ∂_ρ_g ℓ_pen|_θ̂ = ½·Σ_{k∈g} λ_k β̂ᵀS_kβ̂ = ½·energy[g], the numerator
@@ -1045,7 +1096,7 @@ impl SaeSupportOuterObjective {
         // functions (#2576).
         let penalized_objective = self
             .term
-            .penalized_objective(self.target.view(), &lambda_smooth, &ard)
+            .penalized_objective(target.view(), &lambda_smooth, &ard)
             .map_err(outer_error)?;
         // The ARD prior's normalizer on every active slot: the partition, Laplace
         // constant and quotient sheets the dense criterion's `loss.ard` carries
@@ -1069,12 +1120,14 @@ impl SaeSupportOuterObjective {
             penalty_logdet += self.spectrum.log_pdet_base_by_group[group]
                 + self.spectrum.rank_by_group[group] as f64 * rho[group];
         }
+        let residual_dof = self.residual_dof();
         let components = SaeSupportCriterionComponents {
             penalized_objective,
             ard_log_partition,
             row_log_det: row_logdet,
             reduced_log_det: reduced_logdet,
             penalty_log_pdet: penalty_logdet,
+            noise_log_normalizer: -0.5 * residual_dof * log_precision,
         };
         let cost = components.value();
         // The surrogate's directional derivative is the exact FIXED-STATE
@@ -1094,7 +1147,7 @@ impl SaeSupportOuterObjective {
         let (logdet_theta_derivative, profile_adjoint) = self
             .term
             .support_reduced_logdet_profile_adjoint(
-                self.target.view(),
+                target.view(),
                 &ard,
                 &system,
                 &logdet_derivative,
@@ -1263,6 +1316,46 @@ impl SaeSupportOuterObjective {
                 total: gradient[index],
             });
         }
+        // The log noise precision `u = log τ`. With `ỹ = √τ·y`, the target enters only the
+        // residual, so
+        //   ∂ℓ_pen/∂u = ½⟨ỹ − f, ỹ⟩ (envelope theorem), ∂(∇_θ ℓ_pen)/∂u = −½·Jᵀỹ,
+        // and the Gauss–Newton `log|H|` moves only through the inner mode, by
+        // `−½⟨a, −½·Jᵀỹ⟩` on the adjoint the other coordinates contract.
+        let pullback = self
+            .term
+            .target_pullback(target.view())
+            .map_err(outer_error)?;
+        {
+            let index = n_params - 1;
+            let residual = self
+                .term
+                .raw_residual(target.view())
+                .map_err(outer_error)?;
+            let fixed_beta = 0.5
+                * residual
+                    .iter()
+                    .zip(target.iter())
+                    .map(|(residual, value)| residual * value)
+                    .sum::<f64>();
+            let logdet_h = 0.25
+                * (profile_adjoint.t.dot(&pullback.t) + profile_adjoint.beta.dot(&pullback.beta));
+            let logdet_s = -0.5 * residual_dof;
+            gradient[index] = fixed_beta + logdet_h + logdet_s;
+            let lambda = log_precision.exp();
+            gradient_parts.push(RhoGradientParts {
+                index,
+                lambda,
+                block_quadratic: 2.0 * fixed_beta / lambda,
+                rank: residual_dof.max(0.0) as usize,
+                dim: target.len(),
+                fixed_beta,
+                logdet_h,
+                frozen_logdet_h: 0.0,
+                mode_response_logdet_h: logdet_h,
+                logdet_s,
+                total: gradient[index],
+            });
+        }
         if !cost.is_finite() || gradient.iter().any(|value| !value.is_finite()) {
             return Err(outer_error(
                 "support LAML produced a non-finite value or gradient",
@@ -1271,6 +1364,8 @@ impl SaeSupportOuterObjective {
         let probe_gradient_samples = if measure && logdet_derivative.hutchinson_probe_count() > 0
         {
             Some(self.logdet_gradient_probe_samples(
+                target.view(),
+                &pullback,
                 &system,
                 &lambda_smooth,
                 &ard,
@@ -1299,13 +1394,16 @@ impl SaeSupportOuterObjective {
 
     /// Per-probe samples of the log-determinant half of the criterion gradient
     /// (#2933 F29, #3433). Row `j` is probe `j`'s own share of every outer
-    /// coordinate: `½(∂log|S|/∂ρ_g − ⟨A⁺Γ_j, g_ρ⟩)` for a smoothing group and
-    /// `½(∂log|S|/∂u_c − ⟨A⁺Γ_j, g_c⟩)` for an ARD log precision. Their mean is the
+    /// coordinate: `½(∂log|S|/∂ρ_g − ⟨A⁺Γ_j, g_ρ⟩)` for a smoothing group,
+    /// `½(∂log|S|/∂u_c − ⟨A⁺Γ_j, g_c⟩)` for an ARD log precision and `¼⟨A⁺Γ_j, Jᵀỹ⟩`
+    /// for the log noise precision. Their mean is the
     /// probe share of the gradient `evaluate_uncached` reports, and their spread is
     /// that share's Hutchinson standard error. Every other term of the gradient,
     /// the row blocks' `log|H_tt|` derivative among them, is deterministic.
     fn logdet_gradient_probe_samples(
         &self,
+        target: ArrayView2<'_, f64>,
+        pullback: &SaeArrowVector,
         system: &ArrowSchurSystem,
         lambda_smooth: &[f64],
         ard: &[Vec<f64>],
@@ -1320,7 +1418,7 @@ impl SaeSupportOuterObjective {
         // One adjoint per probe serves every outer coordinate.
         let adjoints = self
             .term
-            .support_reduced_logdet_probe_adjoints(self.target.view(), ard, system, bundle)
+            .support_reduced_logdet_probe_adjoints(target, ard, system, bundle)
             .map_err(outer_error)?;
         let ard_samples = ard_channels
             .reduced_log_det_probe_samples
@@ -1371,6 +1469,8 @@ impl SaeSupportOuterObjective {
                 samples[[probe, groups + coordinate]] =
                     0.5 * (ard_samples[[probe, coordinate]] - response[coordinate]);
             }
+            samples[[probe, groups + coordinates]] =
+                0.25 * (adjoint.t.dot(&pullback.t) + adjoint.beta.dot(&pullback.beta));
         }
         Ok(samples)
     }
@@ -1433,6 +1533,7 @@ impl OuterObjective for SaeSupportOuterObjective {
 
     fn reset(&mut self) {
         self.term = self.initial_term.clone();
+        self.decoder_log_precision = 0.0;
         self.last_evaluation = None;
         self.state_revision = self.state_revision.wrapping_add(1);
     }
@@ -1488,10 +1589,13 @@ fn support_smoothing_domain(
 /// ([`SaeSupportSparseTerm::support_ard_axis_curvature_ranges`]). A coordinate's
 /// eigenvalues are the extremes over the atom axes it prices, and past
 /// `[ln(√ε·γ_min), ln(γ_max/√ε)]` every slot's share of its gradient is under
-/// round-off. A coordinate whose axes carry no data curvature keeps the precision box.
+/// round-off. The data curvature is in noise units, so its extremes are taken over the
+/// noise precision's own domain. A coordinate whose axes carry no data curvature keeps the
+/// precision box.
 fn support_ard_domain(
     term: &SaeSupportSparseTerm,
     layout: &SaeSupportArdLayout,
+    (noise_lower, noise_upper): (f64, f64),
 ) -> Result<(Array1<f64>, Array1<f64>), String> {
     use gam_solve::estimate::rho_domain;
     let ranges = term.support_ard_axis_curvature_ranges()?;
@@ -1501,7 +1605,8 @@ fn support_ard_domain(
             if let Some(index) = *index
                 && largest > 0.0
             {
-                gammas_by_coordinate[index].extend([smallest, largest]);
+                gammas_by_coordinate[index]
+                    .extend([smallest * noise_lower.exp(), largest * noise_upper.exp()]);
             }
         }
     }
@@ -1516,25 +1621,46 @@ fn support_ard_domain(
     Ok((lower, upper))
 }
 
-/// The whole outer box: the smoothing groups' domain, then the ARD log precisions'.
+/// The log noise precision's domain and start. Its generalized eigenvalue is the target's
+/// inverse mean square: below `√ε` of it the data's share of the gradient is under
+/// round-off, and above `1/√ε` of it so is the residual's. The search starts where the
+/// noise is all of the target.
+fn support_noise_domain(target: ArrayView2<'_, f64>) -> (f64, f64, f64) {
+    use gam_solve::estimate::rho_domain;
+    let precision =
+        target.len() as f64 / target.iter().map(|value| value * value).sum::<f64>();
+    let (lower, upper) =
+        rho_domain::coordinate_domain(rho_domain::resolvability_interval(&[precision]), None);
+    (lower, upper, precision.ln().max(lower).min(upper))
+}
+
+/// The whole outer box, in the outer coordinates' order.
 fn support_outer_domain(
     term: &SaeSupportSparseTerm,
     layout: &SaeSupportSmoothingLayout,
     ard_layout: &SaeSupportArdLayout,
+    target: ArrayView2<'_, f64>,
 ) -> Result<(Array1<f64>, Array1<f64>), String> {
     let (smoothing_lower, smoothing_upper) = support_smoothing_domain(term, layout)?;
-    let (ard_lower, ard_upper) = support_ard_domain(term, ard_layout)?;
-    let concatenate = |left: &Array1<f64>, right: &Array1<f64>| {
-        left.iter().chain(right.iter()).copied().collect::<Array1<f64>>()
+    let (noise_lower, noise_upper, _) = support_noise_domain(target);
+    let (ard_lower, ard_upper) =
+        support_ard_domain(term, ard_layout, (noise_lower, noise_upper))?;
+    let concatenate = |smoothing: &Array1<f64>, ard: &Array1<f64>, noise: f64| {
+        smoothing
+            .iter()
+            .chain(ard.iter())
+            .copied()
+            .chain(std::iter::once(noise))
+            .collect::<Array1<f64>>()
     };
     Ok((
-        concatenate(&smoothing_lower, &ard_lower),
-        concatenate(&smoothing_upper, &ard_upper),
+        concatenate(&smoothing_lower, &ard_lower, noise_lower),
+        concatenate(&smoothing_upper, &ard_upper, noise_upper),
     ))
 }
 
-/// Select topology-grouped smoothing strengths and the ARD log precisions through
-/// the shared generic outer optimizer. Only a terminal point with an analytic stationarity
+/// Select topology-grouped smoothing strengths, the ARD log precisions and the noise
+/// precision through the shared generic outer optimizer. Only a terminal point with an analytic stationarity
 /// certificate and a recurring raw inner fixed point is returned.
 pub fn run_sae_support_outer(
     request: SaeSupportOuterRequest,
@@ -1555,8 +1681,11 @@ pub fn run_sae_support_outer(
     let ard_layout = SaeSupportArdLayout::from_term(&request.term, &request.ard_precisions)
         .map_err(outer_error)?;
     let (rho_lower, rho_upper) =
-        support_outer_domain(&request.term, &layout, &ard_layout).map_err(outer_error)?;
+        support_outer_domain(&request.term, &layout, &ard_layout, request.target.view())
+            .map_err(outer_error)?;
+    let (_, _, noise_seed) = support_noise_domain(request.target.view());
     let ard_seed = ard_layout.seed();
+    let groups = layout.group_keys.len();
     // #2954: the criterion's rows and the reduced Schur's border are the
     // formation counts the certificate charges each gradient component's
     // rounding at. Its resolution is each group's own O(rank) scale, which the
@@ -1572,9 +1701,10 @@ pub fn run_sae_support_outer(
         term: request.term,
         initial_term,
         target: request.target,
-        layout: layout.clone(),
+        decoder_log_precision: 0.0,
+        layout,
         spectrum,
-        ard_layout: ard_layout.clone(),
+        ard_layout,
         inner_tolerance,
         trust_radius: request.trust_radius,
         random_state: request.random_state,
@@ -1586,16 +1716,13 @@ pub fn run_sae_support_outer(
         in_core_budget_bytes: crate::manifold::sae_host_in_core_budget_bytes().0,
     };
     // The caller's smoothness and ARD precisions, placed in the domain the search has.
-    let groups = layout.group_keys.len();
     let initial_log_smoothness = request.initial_smoothness.ln();
-    let initial_rho = Array1::from_shape_fn(objective.n_params(), |index| {
-        let seed = if index < groups {
-            initial_log_smoothness
-        } else {
-            ard_seed[index - groups]
-        };
-        seed.max(rho_lower[index]).min(rho_upper[index])
-    });
+    let initial_rho = std::iter::repeat_n(initial_log_smoothness, groups)
+        .chain(ard_seed)
+        .chain(std::iter::once(noise_seed))
+        .zip(rho_lower.iter().zip(&rho_upper))
+        .map(|(seed, (&lower, &upper))| seed.max(lower).min(upper))
+        .collect::<Array1<f64>>();
     let search = run_support_outer_search(
         &mut objective,
         &rho_lower,
@@ -1609,14 +1736,19 @@ pub fn run_sae_support_outer(
             "support outer terminal inner state did not recur",
         ));
     }
+    // Back to the target's units: `ℓ_pen/τ` is the objective of the raw target, with every
+    // prior precision divided by `τ`. The smoothing strengths already are relative.
+    let noise_precision = search.rho[search.rho.len() - 1].exp();
+    objective.term.scale_decoders(noise_precision.sqrt().recip());
+    let mut ard_precisions = terminal.ard_precisions;
+    for precision in ard_precisions.iter_mut().flatten() {
+        *precision /= noise_precision;
+    }
     Ok(SaeSupportOuterReport {
         term: objective.term,
-        smoothing_layout: layout,
-        log_lambda_groups: search.rho.slice(ndarray::s![..groups]).to_owned(),
+        noise_precision,
         lambda_smooth: terminal.lambda_smooth,
-        ard_layout,
-        log_ard: search.rho.slice(ndarray::s![groups..]).to_owned(),
-        ard_precisions: terminal.ard_precisions,
+        ard_precisions,
         criterion: SaeCriterionScore::new(SaeCriterionKind::SupportQuasiLaplace, terminal.cost),
         criterion_components: terminal.components,
         fixed_point: terminal.fixed_point,
@@ -1873,8 +2005,7 @@ pub(crate) fn admit_logdet_probe_plan(
     }
 }
 
-/// Request for [`fit_sae_support_sparse`]: one overcomplete hard-TopK
-/// support-sparse fit of an uncentered `N×P` target.
+/// Request for [`fit_sae_support_sparse`]: one hard-TopK support-sparse fit of an uncentered `N×P` target.
 pub struct SaeSupportSparseFitRequest<'a> {
     /// Activations `N×P`. The fit centers them on their column mean.
     pub target: ndarray::ArrayView2<'a, f64>,
@@ -1893,7 +2024,7 @@ pub struct SaeSupportSparseFitRequest<'a> {
     pub random_state: u64,
 }
 
-/// A converged overcomplete support-sparse fit, in target coordinates.
+/// A converged support-sparse fit, in target coordinates.
 pub struct SaeSupportSparseFit {
     /// The certified outer report: converged term, selected smoothing, criterion
     /// and both certificates.
@@ -1923,12 +2054,9 @@ pub struct SaeSupportSparseFit {
     pub migration: SaeMigrationLedger,
 }
 
-/// The one production path for an overcomplete (`K > P`) hard-TopK manifold SAE
-/// fit (#2023). It resolves the `"auto"` portfolio, admits the support-sparse
+/// The one production path for a hard-TopK manifold SAE fit, at any `K` (#2023). It resolves the `"auto"` portfolio, admits the support-sparse
 /// lane, centers on the training mean, seeds the support routing and the charts,
-/// and selects the grouped-LAML smoothing through [`run_sae_support_outer`]. The
-/// public FFI entry, the tiered Tier-2 refinement and the code-space pair chart
-/// all fit through it, so none of them carries its own copy of the cadence.
+/// and selects the grouped-LAML smoothing through [`run_sae_support_outer`].
 pub fn fit_sae_support_sparse(
     request: SaeSupportSparseFitRequest<'_>,
 ) -> Result<SaeSupportSparseFit, String> {
@@ -1938,19 +2066,13 @@ pub fn fit_sae_support_sparse(
     resolve_support_auto_atoms(&mut resolved_basis);
     let effective_dims = sae_support_effective_atom_dims(&resolved_basis, &request.atom_dim)?;
     let d_max = effective_dims.iter().copied().max().unwrap_or(1);
-    let admission = crate::front_door::admit_topk_manifold(
+    let admission = crate::front_door::admit_support_manifold(
         n_obs,
         output_dim,
         requested_atoms,
         d_max,
         request.support_k,
     )?;
-    if admission.lane != crate::front_door::SaeFitLane::CurvedStreaming {
-        return Err(format!(
-            "support-sparse fit requires CurvedStreaming admission; got {:?}",
-            admission.lane
-        ));
-    }
     let training_mean = request
         .target
         .mean_axis(ndarray::Axis(0))
@@ -1984,7 +2106,13 @@ pub fn fit_sae_support_sparse(
         random_state: request.random_state,
     })?;
     let ard_precisions = (0..term_seed.term.k_atoms())
-        .map(|atom| vec![1.0; term_seed.term.assignment.atom_coord_dim(atom)])
+        .map(|atom| {
+            let assignment = &term_seed.term.assignment;
+            // On a tangent plane, precision ½ has the density `1/4π` of the uniform prior on
+            // the unit sphere.
+            let precision = if assignment.atom_retraction_adds_the_step(atom) { 1.0 } else { 0.5 };
+            vec![precision; assignment.atom_coord_dim(atom)]
+        })
         .collect::<Vec<_>>();
     let outer = run_sae_support_outer(SaeSupportOuterRequest {
         term: term_seed.term,
@@ -2066,61 +2194,6 @@ pub fn fit_sae_support_sparse(
         fitted,
         reconstruction_r2,
         migration,
-    })
-}
-
-/// A public overcomplete support-sparse fit together with its linear-bulk census.
-pub struct SaeSupportSparseCensusedFit {
-    /// The curved fit of the Tier-0-centered target.
-    pub fit: SaeSupportSparseFit,
-    /// The linear bulk at the derived width and its code-space census
-    /// ([`crate::tiered::linear_bulk_census`]), or why it refused. It audits the
-    /// curved fit and never changes it, so a refusal is reported, not raised.
-    pub linear_bulk_census: Result<crate::tiered::TieredFitReport, String>,
-}
-
-impl SaeSupportSparseCensusedFit {
-    /// The census as a payload record, or `{"refused": reason}`.
-    #[must_use]
-    pub fn census_json(&self) -> serde_json::Value {
-        match &self.linear_bulk_census {
-            Ok(report) => report.census_json(),
-            Err(reason) => serde_json::json!({ "refused": reason }),
-        }
-    }
-}
-
-/// The public overcomplete support-sparse entry (#2023 lead ruling). It runs the
-/// curved fit of the Tier-0-centered target through [`fit_sae_support_sparse`], plus
-/// the Tier-1 linear bulk at the derived width with its code-space census: the
-/// adjudicated account, in bits, of which linear communities would curve.
-pub fn fit_sae_support_sparse_with_census(
-    request: SaeSupportSparseFitRequest<'_>,
-) -> Result<SaeSupportSparseCensusedFit, String> {
-    let target = request.target;
-    let support_k = request.support_k;
-    let fit = fit_sae_support_sparse(request)?;
-    let d_max = sae_support_effective_atom_dims(&fit.atom_basis, &fit.atom_dim)?
-        .into_iter()
-        .max()
-        .unwrap_or(1);
-    let linear_bulk_census = crate::tiered::linear_bulk_census(target, d_max, support_k);
-    match &linear_bulk_census {
-        Ok(report) => log::debug!(
-            "support-sparse linear-bulk census: {} blocks of size {}, EV {:.6}, {} of {} \
-             communities curve ({:.1} bits saved)",
-            report.tier1.block_utilization.len(),
-            report.tier1.block_size,
-            report.tier1.explained_variance,
-            report.code_space.n_accepted,
-            report.code_space.n_communities,
-            report.code_space.dl_saved_bits,
-        ),
-        Err(reason) => log::debug!("support-sparse linear-bulk census refused: {reason}"),
-    }
-    Ok(SaeSupportSparseCensusedFit {
-        fit,
-        linear_bulk_census,
     })
 }
 
@@ -2236,6 +2309,7 @@ mod tests {
             term,
             initial_term,
             target: array![[1.4], [4.3]],
+            decoder_log_precision: 0.0,
             layout,
             spectrum,
             ard_layout,
@@ -2260,9 +2334,10 @@ mod tests {
     /// The fixtures' ARD log precisions at `α = 1` on every Euclidean atom axis.
     const UNIT_LOG_ARD: [f64; 2] = [0.0; 2];
 
-    /// The outer point `[smoothing log strengths…, ARD log precisions…]`.
+    /// The outer point `[smoothing log strengths…, ARD log precisions…, 0]`, at unit noise
+    /// precision, where the noise units are the target's own.
     fn outer_point(smoothing: &[f64], log_ard: &[f64]) -> Array1<f64> {
-        smoothing.iter().chain(log_ard).copied().collect()
+        smoothing.iter().chain(log_ard).chain(&[0.0]).copied().collect()
     }
 
     /// #2634 — the first-order bridge asks for a value during line search and
@@ -2315,13 +2390,15 @@ mod tests {
     /// the same refitted central difference covers them, at precisions away from one,
     /// with the circle's held away from one as well: their
     /// gradient is the prior energy, the normalizer's derivative and both determinants'
-    /// explicit and implicit responses.
+    /// explicit and implicit responses. The noise precision is held away from one too, so
+    /// its own derivative and every other one are checked in noise units.
     #[test]
     fn profiled_support_outer_gradient_matches_refitted_value_fd_2634() {
         // The circle's precision is held at 1.3; the plane's two are outer coordinates.
         let mut objective = build_objective_at(&[vec![1.3], vec![0.8, 1.6]]);
-        let base = outer_point(&[0.4_f64.ln(), 2.2_f64.ln()], &[0.8_f64.ln(), 1.6_f64.ln()]);
+        let mut base = outer_point(&[0.4_f64.ln(), 2.2_f64.ln()], &[0.8_f64.ln(), 1.6_f64.ln()]);
         assert_eq!(base.len(), objective.n_params());
+        base[objective.n_params() - 1] = 1.7_f64.ln();
         let analytic = objective
             .evaluate(&base)
             .expect("profiled centre evaluation")
@@ -2875,8 +2952,13 @@ mod tests {
         let (lower, upper, border) = {
             let objective = build_objective();
             let (lower, upper) =
-                support_outer_domain(&objective.term, &objective.layout, &objective.ard_layout)
-                    .expect("outer domain");
+                support_outer_domain(
+                    &objective.term,
+                    &objective.layout,
+                    &objective.ard_layout,
+                    objective.target.view(),
+                )
+                .expect("outer domain");
             let (_, border) = objective.beta_layout().expect("beta layout");
             (lower, upper, border)
         };
@@ -3119,6 +3201,7 @@ mod tests {
             term,
             initial_term,
             target: target.clone(),
+            decoder_log_precision: 0.0,
             layout,
             spectrum,
             ard_layout,
@@ -3167,6 +3250,7 @@ mod tests {
                 row_log_det,
                 reduced_log_det,
                 penalty_log_pdet,
+                noise_log_normalizer: 0.0,
             }
             .value()
         };

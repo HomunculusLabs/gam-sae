@@ -23,7 +23,7 @@
 use super::tests::{global_ev, planted_circle_embedded};
 use super::*;
 use crate::basis::{EuclideanPatchEvaluator, PeriodicHarmonicEvaluator, SaeBasisSecondJet};
-use crate::sparse_dict::{SparseDictConfig, fit_sparse_dictionary};
+use crate::dictionary::{self, DictionaryConfig};
 use gam_linalg::faer_ndarray::{FaerCholesky, fast_atb};
 use gam_solve::rho_optimizer::OuterObjective;
 use ndarray::{Array1, Array2, ArrayView2, array, s};
@@ -520,7 +520,7 @@ fn cocollapse_startup_frontier_1026() {
 /// circle fibers, smooth logistic gate (`threshold_gate`, the per-row
 /// streaming assignment whose criterion log-det takes the matrix-free SLQ route)
 /// — fit end-to-end by the real outer penalized quasi-Laplace
-/// cascade must MATCH-OR-BEAT a traditional linear SAE (`fit_sparse_dictionary`,
+/// cascade must MATCH-OR-BEAT a traditional linear SAE (`dictionary::fit`,
 /// the "large linear SAE" of #1026) at matched, OVERCOMPLETE dictionary size K on
 /// genuinely curved data. On a planted circle a linear dictionary is rank-capped
 /// while curved atoms bend to the ring, so the manifold decisively wins. This is
@@ -535,11 +535,11 @@ fn cocollapse_startup_frontier_1026() {
 fn manifold_beats_linear_joint_streaming_1026() {
     let z = planted_circle_embedded(120, 10, 0.03);
     for &k in &[8usize] {
-        // Traditional linear SAE baseline at matched K (the sparse-dict lane is f32).
+        // Traditional linear SAE baseline at matched K, one atom per row.
         let z32 = z.mapv(|v| v as f32);
-        let lin = fit_sparse_dictionary(z32.view(), &SparseDictConfig::new(k))
+        let lin = dictionary::fit(&z32.view(), &DictionaryConfig::new(k, 1, 1))
             .expect("linear SAE baseline fits");
-        let ev_linear = lin.explained_variance;
+        let ev_linear = lin.explained_variance();
 
         // Principled joint manifold SAE: curved circle fibers, smooth logistic threshold gate,
         // solved directly by the coupled inner arrow-Schur joint Newton over the

@@ -271,8 +271,6 @@ impl TopologyResolution {
     }
 }
 
-
-
 /// Aggregate certificate adapter for the unified certificate ledger.
 ///
 /// The full per-atom persistence records stay in the typed
@@ -1248,6 +1246,7 @@ fn support_summary(weights: Option<ArrayView1<'_, f64>>, full: usize) -> (f64, f
 /// carries no library prediction ([`SaeAtomBasisKind::Precomputed`]) or the
 /// cloud is too small to resolve H₁ (fewer than four points — a triangle plus
 /// one is the minimum that can kill a loop).
+#[cfg(test)]
 pub(crate) fn topology_persistence_verdict(
     points: ArrayView2<'_, f64>,
     raced_kind: &SaeAtomBasisKind,

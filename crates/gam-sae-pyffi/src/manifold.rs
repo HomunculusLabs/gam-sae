@@ -72,7 +72,6 @@ fn certificate(outer: &SaeSupportOuterReport) -> Result<Value, serde_json::Error
             "max_change": inner.max_recurrence_change,
             "newton_decoder_max_abs": inner.newton_displacement.decoder_max_abs,
             "newton_coordinate_max_abs": inner.newton_displacement.coordinate_max_abs,
-            "phase_unresolved_atoms": inner.phase_unresolved_atoms,
         },
         "outer": serde_json::to_value(&outer.outer_certificate)?,
         "outer_iterations": outer.outer_iterations,
@@ -115,11 +114,9 @@ pub(crate) fn fit_manifold(
         })
         .collect();
     let target = x.as_array();
-    if active == 0 || active > n_atoms || n_atoms <= target.ncols() {
+    if active == 0 || active > n_atoms {
         return Err(value_error(format!(
-            "the fit needs 1 <= active <= n_atoms and n_atoms > columns of X; got active = \
-             {active}, n_atoms = {n_atoms}, {} columns",
-            target.ncols()
+            "the fit needs 1 <= active <= n_atoms; got active = {active}, n_atoms = {n_atoms}"
         )));
     }
     if target.iter().any(|value| !value.is_finite()) {

@@ -3674,6 +3674,7 @@ dependencies = [
  "memmap2",
  "ndarray 0.17.2",
  "opt",
+ "pulp",
  "qd",
  "rand 0.10.2",
  "rayon",

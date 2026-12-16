@@ -66,7 +66,7 @@ def test_save_and_load(X: np.ndarray, model: gam_sae.ManifoldSAE, tmp_path: Path
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"n_atoms": 4, "active": 1},
+        {"n_atoms": 5, "active": 6},
         {"n_atoms": 5, "active": 0},
         {"n_atoms": 5, "active": 1, "shape": "blob"},
         {"n_atoms": 5, "active": 1, "shape": ["circle"]},
