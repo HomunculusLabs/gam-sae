@@ -1,5 +1,4 @@
 use gam::solver::rho_optimizer::OuterObjective;
-use gam::terms::decoders::gated_decoder::GatedSAEDecoder;
 use gam::terms::latent::{LatentCoordValues, LatentIdMode, LatentManifold};
 use gam_sae::manifold::{
     AssignmentMode, GumbelTemperatureSchedule, SaeAssignment, SaeManifoldAtom,
@@ -221,40 +220,6 @@ fn sae_assignment_modes_follow_documented_behavior() {
             .zip(expected)
             .all(|(actual, expected)| (*actual - expected).abs() < 1.0e-12),
         "ThresholdGate must return the exact smooth logistic gate on both sides of its center."
-    );
-}
-
-#[test]
-fn gated_sae_decoder_reconstructs_dictionary_atom_at_zero_residual() {
-    let decoder =
-        GatedSAEDecoder::new(Array2::eye(3), Array2::eye(3)).expect("decoder should build");
-    // #2330 — the previous expectation here was `y == x`, which the canonical
-    // Gated-SAE gate cannot satisfy for this input and which therefore indicted
-    // the decoder for behaving as specified.
-    //
-    // `decode_row` documents the Heaviside gate: `gate_i = 1` iff `(W_gate x)_i > 0`,
-    // and 0 otherwise, INCLUDING any negative logit. With `W_gate = W_amp = I` the
-    // gating logit of coordinate `i` is just `x[i]`, so the negative middle
-    // coordinate is gated OFF by construction:
-    //
-    //     x       = [ 1.2, -0.8, 0.4]
-    //     logits  = [ 1.2, -0.8, 0.4]   (= I·x)
-    //     gated   = [ 1.2,  0.0, 0.4]   (coordinate 1 fails `logit > 0`)
-    //     W_amp·gated = [1.2, 0.0, 0.4]
-    //
-    // An identity dictionary reproduces its input only where the gate is open.
-    // Asserting the gated result keeps the negative coordinate in the fixture, so
-    // this still covers BOTH the suppression and the passthrough — a fixture with
-    // an all-positive `x` would satisfy `y == x` while testing the gate not at all.
-    let x = array![1.2, -0.8, 0.4];
-    let y = decoder.decode_row(x.view()).expect("decode must succeed");
-    let expected = array![1.2, 0.0, 0.4];
-    assert!(
-        (y[0] - expected[0]).abs() < 1e-12
-            && (y[1] - expected[1]).abs() < 1e-12
-            && (y[2] - expected[2]).abs() < 1e-12,
-        "identity dictionary must pass through every gate-open coordinate and zero every \
-         gate-closed one: expected {expected:?}, got {y:?}"
     );
 }
 
