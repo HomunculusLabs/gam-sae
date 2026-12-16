@@ -232,10 +232,10 @@ fn exact_generalized_mode_escapes_a_periodic_saddle_2634() {
 }
 
 /// Ten circles in eight columns, five in the first four and five in the last four, each row on
-/// one of either kind. The planes of one kind meet at 36° or more, and each circle starts its
-/// turn elsewhere, so a point of one circle is often nearer to a tried point of another than to
-/// one of its own. Every new row must still find its two circles and lie on them exactly, and
-/// what it finds must not depend on the rows given with it.
+/// one of either kind, or every fourth on only one. The planes of one kind meet at 36° or more,
+/// and each circle starts its turn elsewhere, so a point of one circle is often nearer to a tried
+/// point of another than to one of its own. Every new row must still find its circles and no
+/// other, and lie on them exactly, and what it finds must not depend on the rows given with it.
 #[test]
 fn placed_rows_find_their_own_circles() {
     let evaluator: Arc<dyn SaeBasisSecondJet> =
@@ -276,13 +276,23 @@ fn placed_rows_find_their_own_circles() {
         circles
     ];
     let supports = (0..rows)
-        .map(|row| vec![(row % 5) as u32, (5 + row / 5 % 5) as u32])
+        .map(|row| {
+            let mut own = vec![(row % 5) as u32, (5 + row / 5 % 5) as u32];
+            if row % 4 == 2 {
+                own.remove(row / 4 % 2);
+            }
+            own
+        })
         .collect::<Vec<_>>();
     let turns = |shift: f64| {
-        (0..rows)
-            .map(|row| {
-                let row = row as f64;
-                vec![(0.618_034 * row + shift).fract(), (0.754_878 * row + shift).fract()]
+        supports
+            .iter()
+            .enumerate()
+            .map(|(row, own)| {
+                [0.618_034, 0.754_878][..own.len()]
+                    .iter()
+                    .map(|ratio| (ratio * row as f64 + shift).fract())
+                    .collect::<Vec<f64>>()
             })
             .collect::<Vec<_>>()
     };

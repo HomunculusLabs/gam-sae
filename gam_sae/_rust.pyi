@@ -39,7 +39,9 @@ class ManifoldSAE:
         """Atom indices ``(rows, active)`` and coordinates ``(rows, active, width)``.
 
         A circle has one coordinate, a fraction of a turn. A sphere has three, a unit
-        vector. Atoms with fewer coordinates than ``width`` are padded with NaN.
+        vector. Atoms with fewer coordinates than ``width`` are padded with NaN. A row uses
+        fewer than ``active`` atoms where more would not help; an unused slot holds the index
+        4294967295 and NaN.
         """
     def reconstruct(self, X: ArrayLike) -> NDArray[np.float64]: ...
     def atom_points(self, atom: int, coords: ArrayLike) -> NDArray[np.float64]:
@@ -59,7 +61,7 @@ def fit_manifold(
     dim: int = 1,
     seed: int = 0,
 ) -> ManifoldSAE:
-    """Fit ``n_atoms`` curves and surfaces, of which ``active`` explain each row.
+    """Fit ``n_atoms`` curves and surfaces, of which up to ``active`` explain each row.
 
     ``shape`` is one name for all atoms or one per atom: ``circle``, ``sphere``, ``torus``,
     ``projective_plane``, ``klein_bottle``, ``mobius``, ``linear``, ``euclidean``,

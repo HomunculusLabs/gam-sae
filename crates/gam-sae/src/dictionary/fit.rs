@@ -89,7 +89,8 @@ impl DictionaryFit {
 pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit, String> {
     config.check(rows.len(), rows.width())?;
     let (mean, total) = moments(rows)?;
-    let mut state = State::new(rows, config, mean);
+    let atoms = Array2::zeros((config.blocks * config.block_size, rows.width()));
+    let mut state = State::new(rows, config, mean, atoms);
     let mut passes = state.settle(rows, config)?.len();
     loop {
         let mut other = state.clone();
@@ -102,13 +103,22 @@ pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit,
         }
         state = other;
     }
-    Ok(DictionaryFit {
-        error: state.error,
-        dictionary: state.dictionary,
-        codes: state.codes,
-        total,
-        passes,
-    })
+    Ok(state.finish(total, passes))
+}
+
+/// Settle from the blocks `atoms` and exchange none. Also says what each block explains beyond
+/// the runner-up, summed over the rows that picked it.
+pub(crate) fn settle(
+    rows: &impl Rows,
+    config: &DictionaryConfig,
+    atoms: Array2<f32>,
+) -> Result<(DictionaryFit, Vec<f64>), String> {
+    config.check(rows.len(), rows.width())?;
+    let (mean, total) = moments(rows)?;
+    let mut state = State::new(rows, config, mean, atoms);
+    let passes = state.settle(rows, config)?.len();
+    let margins = std::mem::take(&mut state.margins);
+    Ok((state.finish(total, passes), margins))
 }
 
 /// A dictionary with the codes that go with it.
@@ -124,13 +134,18 @@ pub(super) struct State {
 }
 
 impl State {
-    /// Blocks from rows. Nothing is explained yet, so every block is free and a row's
-    /// error is its squared length.
-    pub(super) fn new(rows: &impl Rows, config: &DictionaryConfig, mean: Array1<f32>) -> Self {
+    /// The blocks `atoms`, with rows in place of those that are zero. Nothing is explained
+    /// yet, so a row's error is its squared length.
+    pub(super) fn new(
+        rows: &impl Rows,
+        config: &DictionaryConfig,
+        mean: Array1<f32>,
+        atoms: Array2<f32>,
+    ) -> Self {
         let (blocks, b) = (config.blocks, config.block_size);
         let dictionary = Dictionary {
             mean,
-            atoms: Array2::zeros((blocks * b, rows.width())),
+            atoms: atoms.clone(),
             block_size: b,
             active: config.active,
         };
@@ -142,9 +157,18 @@ impl State {
             losses,
             margins: vec![0.0; blocks],
         };
-        let atoms = state.dictionary.atoms.clone();
         state.fill(rows, atoms, config.seed);
         state
+    }
+
+    fn finish(self, total: f64, passes: usize) -> DictionaryFit {
+        DictionaryFit {
+            error: self.error,
+            dictionary: self.dictionary,
+            codes: self.codes,
+            total,
+            passes,
+        }
     }
 
     /// Alternate until one turn no longer lowers the error by more than the stated

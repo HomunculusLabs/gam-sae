@@ -85,7 +85,7 @@ pub struct SaeSupportSparseTerm {
     pub atoms: Vec<SaeManifoldAtom>,
     pub assignment: SaeAssignmentState,
     output_dim: usize,
-    /// Inverted support index. Total entries are exactly `N·support_k`.
+    /// Inverted support index: each atom's rows, and their slots for it.
     atom_rows: Vec<Vec<(usize, usize)>>,
     /// Per-atom period of the ARD coordinate prior, `None` on an axis that does not wrap: the
     /// kind's [`SaeAtomBasisKind::ard_axis_periods`] of the wrap periods, so a quotient atom's

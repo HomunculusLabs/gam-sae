@@ -123,7 +123,8 @@ fn the_error_never_rises_and_is_the_error_of_the_returned_model() {
     let (_, rows) = planted(3000, 24, 40, 2, 3, 0.3);
     let config = config(60, 2, 3);
     let (mean, _) = moments(&rows.view()).unwrap();
-    let mut state = State::new(&rows.view(), &config, mean);
+    let atoms = Array2::zeros((config.blocks * config.block_size, rows.ncols()));
+    let mut state = State::new(&rows.view(), &config, mean, atoms);
     let errors = state.settle(&rows.view(), &config).unwrap();
     for pair in errors.windows(2) {
         assert!(pair[1] <= pair[0] * (1.0 + 1.0e-6), "{pair:?}");

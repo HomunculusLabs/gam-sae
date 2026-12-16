@@ -2,8 +2,10 @@
 //!
 //! The atoms of an overcomplete dictionary overlap, so the atoms that suit a row best one by one
 //! are often copies of each other. A new row therefore picks them one after another, each for
-//! what the earlier ones leave. Then single exchanges are tried: one atom is taken out, and the
-//! best atom for what is unexplained without it takes its place.
+//! what the earlier ones leave. Then single changes are tried: one atom is taken out, and the
+//! best atom for what is unexplained without it takes its place, or none does. A row may use
+//! fewer atoms than it is allowed: a curve such as a circle does not pass through zero, so an
+//! atom that the row does not need would only do harm.
 //!
 //! An atom is tried at the points where its own rows lie. They are on its manifold, where its
 //! image is used, whatever its shape and units. A row that takes an atom starts from the best of
@@ -46,7 +48,8 @@ impl Places {
         best
     }
 
-    /// `support_k` atoms for each row, picked one after another.
+    /// Up to `support_k` atoms for each row, picked one after another while they help. The
+    /// first is always taken.
     fn pick(&self, target: ArrayView2<'_, f64>, support_k: usize) -> Vec<RowSupport> {
         target
             .axis_chunks_iter(Axis(0), RECONSTRUCT_ROW_CHUNK)
@@ -59,7 +62,9 @@ impl Places {
                     for (row, (atoms, coordinates)) in supports.iter_mut().enumerate() {
                         let best =
                             self.best(overlap.row(row), |atom| atoms.contains(&(atom as u32)));
-                        if let Some((atom, place, _)) = best {
+                        if let Some((atom, place, gain)) = best
+                            && (gain > 0.0 || atoms.is_empty())
+                        {
                             atoms.push(atom as u32);
                             coordinates.extend(&self.coordinates[place]);
                             left.row_mut(row)
@@ -150,9 +155,9 @@ impl SaeSupportSparseTerm {
         Ok(places)
     }
 
-    /// Exchange atoms on fixed decoders until no exchange lowers a row's own part of the
-    /// objective by more than `resolution`, or by more than the tolerance on the row's scale.
-    /// Returns whether a row changed.
+    /// Exchange, add and drop atoms on fixed decoders until no such change lowers a row's own
+    /// part of the objective by more than `resolution`, or by more than the tolerance on the
+    /// row's scale. Returns whether a row changed.
     pub(super) fn improve_supports(
         &mut self,
         places: &Places,
@@ -192,8 +197,8 @@ impl SaeSupportSparseTerm {
         }
     }
 
-    /// For each of `rows` the best support that differs in one atom or its place, if a place
-    /// promises that there is a better one.
+    /// For each of `rows` the best support that differs in one atom or its place, or has one atom
+    /// more or less, if a place promises that there is a better one.
     fn exchanges(
         &self,
         places: &Places,
@@ -216,48 +221,56 @@ impl SaeSupportSparseTerm {
                         residual.row_mut(local).scaled_add(-1.0, &scratch.decoded);
                     }
                 }
-                // For each row the largest promise so far, and its slot, new atom and place.
-                let mut best = vec![(0.0_f64, None::<(usize, usize, usize)>); rows.len()];
+                // For each row the largest promise so far, and its slot with the new atom and
+                // place, if the slot is not to stay empty.
+                type Change = (usize, Option<(usize, usize)>);
+                let mut best = vec![(0.0_f64, None::<Change>); rows.len()];
                 for (slot, images) in images.iter().enumerate() {
                     let left = &residual + images;
                     let overlap = left.dot(&places.images.t());
                     for (local, &row) in rows.iter().enumerate() {
                         let support = self.assignment.support_indices(row);
-                        let Some(&own) = support.get(slot) else {
+                        if slot > support.len() {
                             continue;
-                        };
-                        let image = images.row(local);
-                        let point = self.assignment.coords_for_slot(row, slot);
-                        let gain = left.row(local).dot(&image)
-                            - 0.5 * image.dot(&image)
-                            - self.point_prior(own as usize, point, problem.ard_precisions);
-                        let other = places.best(overlap.row(local), |atom| {
-                            atom != own as usize && support.contains(&(atom as u32))
+                        }
+                        // By how much the slot's atom lowers the row's objective. The first
+                        // empty slot stands for all of them.
+                        let own = support.get(slot).copied();
+                        let gain = own.map_or(0.0, |own| {
+                            let image = images.row(local);
+                            let point = self.assignment.coords_for_slot(row, slot);
+                            left.row(local).dot(&image)
+                                - 0.5 * image.dot(&image)
+                                - self.point_prior(own as usize, point, problem.ard_precisions)
                         });
-                        if let Some((atom, place, other)) = other
-                            && other - gain > best[local].0
-                        {
-                            best[local] = (other - gain, Some((slot, atom, place)));
+                        let other = places.best(overlap.row(local), |atom| {
+                            Some(atom as u32) != own && support.contains(&(atom as u32))
+                        });
+                        let other = other.map(|(atom, place, most)| (most, Some((atom, place))));
+                        let none = (own.is_some() && support.len() > 1).then_some((0.0, None));
+                        for (most, change) in other.into_iter().chain(none) {
+                            if most - gain > best[local].0 {
+                                best[local] = (most - gain, Some((slot, change)));
+                            }
                         }
                     }
                 }
                 let mut offers = Vec::new();
                 for (&row, (_, best)) in rows.iter().zip(best) {
-                    let Some((slot, atom, place)) = best else {
+                    let Some((slot, change)) = best else {
                         continue;
                     };
-                    let mut atoms = self.assignment.support_indices(row).to_vec();
-                    let coordinates = (0..atoms.len())
-                        .flat_map(|at| {
-                            if at == slot {
-                                places.coordinates[place].as_slice()
-                            } else {
-                                self.assignment.coords_for_slot(row, at)
-                            }
-                        })
-                        .copied()
-                        .collect();
-                    atoms[slot] = atom as u32;
+                    let (mut atoms, mut coordinates) = RowSupport::default();
+                    for (at, &atom) in self.assignment.support_indices(row).iter().enumerate() {
+                        if at != slot {
+                            atoms.push(atom);
+                            coordinates.extend(self.assignment.coords_for_slot(row, at));
+                        }
+                    }
+                    if let Some((atom, place)) = change {
+                        atoms.push(atom as u32);
+                        coordinates.extend(&places.coordinates[place]);
+                    }
                     offers.push((row, (atoms, coordinates)));
                 }
                 Ok(offers)

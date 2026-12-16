@@ -222,6 +222,7 @@ mod shape_uncertainty;
 mod steering;
 mod streamed_frame_curvature;
 mod streaming_plan;
+mod support_blocks;
 mod support_outer;
 mod support_seed;
 mod support_term;

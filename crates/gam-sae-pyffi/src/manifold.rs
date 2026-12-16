@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::{ConvergenceError, Matrix, detached, python_log, value_error};
 use gam_sae::atom_schema::{basis_kind_for_topology, topologies_for_bases};
+use gam_sae::dictionary::EMPTY;
 use gam_sae::manifold::{
     SaeSupportOuterReport, SaeSupportRehydrateRequest, SaeSupportSparseFitRequest,
     SaeSupportSparseTerm, fit_sae_support_sparse, rehydrate_sae_support_term,
@@ -19,7 +20,8 @@ use serde_json::{Value, json};
 /// returned only from a certified optimum.
 const INITIAL_SMOOTHNESS: f64 = 1.0;
 
-/// Atom indices `(n, active)` and their coordinates `(n, active, width)`.
+/// Atom indices `(n, active)`, [`EMPTY`] in an unused slot, and their coordinates
+/// `(n, active, width)`.
 type Codes<'py> = (Bound<'py, PyArray2<u32>>, Bound<'py, PyArray3<f64>>);
 
 /// Everything about a fit that its term does not hold.
@@ -154,7 +156,7 @@ fn codes<'py>(py: Python<'py>, term: &SaeSupportSparseTerm) -> Codes<'py> {
         .map(|atom| assignment.atom_coord_dim(atom))
         .max()
         .unwrap_or(0);
-    let mut atoms = Array2::zeros((rows, active));
+    let mut atoms = Array2::from_elem((rows, active), EMPTY);
     let mut coords = Array3::from_elem((rows, active, width), f64::NAN);
     for row in 0..rows {
         let mut values = assignment.coords_row(row).iter();
