@@ -51,6 +51,10 @@ use std::f64::consts::{PI, TAU};
 /// An EM fit ends when a pass adds less than this to the log likelihood. Verdicts turn on whole nats.
 const TOLERANCE: f64 = 1e-3;
 
+/// A margin beyond chance, in nats. The scores approximate logarithms of marginal likelihoods, and the ratio of two of
+/// those exceeds `eᵐ` under the lower model with probability at most `e⁻ᵐ`. No comparison clouds are drawn beyond this.
+const BEYOND_CHANCE: f64 = 20.0;
+
 /// Rows per parallel task. Sums are taken in task order, so results do not depend on the number of threads.
 const CHUNK: usize = 512;
 
@@ -98,22 +102,30 @@ pub struct Shape {
 
 /// Name the shape of `points` (`n × b`, `b ≥ 2`), or none. `false_positive_rate` is the chance that a Gaussian cloud is
 /// given a shape.
-pub fn shape_of(points: ArrayView2<'_, f64>, false_positive_rate: f64, seed: u64) -> Result<Shape, String> {
+pub fn shape_of(
+    points: ArrayView2<'_, f64>,
+    false_positive_rate: f64,
+    seed: u64,
+) -> Result<Shape, String> {
     let (n, b) = points.dim();
     if b < 2 || n < 4 * (b + 1) {
-        return Err(format!("a shape needs at least 2 columns and 4 rows for each column and one more; got {n} x {b}"));
+        return Err(format!(
+            "a shape needs at least 2 columns and 4 rows for each column and one more; got {n} x {b}"
+        ));
     }
     if !points.iter().all(|value| value.is_finite()) {
         return Err("the points must be finite".to_string());
     }
     if !(false_positive_rate > 0.0 && false_positive_rate < 1.0) {
-        return Err(format!("the false positive rate must lie in (0, 1); got {false_positive_rate}"));
+        return Err(format!(
+            "the false positive rate must lie in (0, 1); got {false_positive_rate}"
+        ));
     }
     let cloud = Moments::of(points)?;
     let (best, margin) = compare(points, 0.0)?;
     let draws = (1.0 / false_positive_rate).ceil() as usize - 1;
-    let mut as_shaped = draws;
-    if margin > 0.0 {
+    let mut as_shaped = if margin > 0.0 { 0 } else { draws };
+    if margin > 0.0 && margin < BEYOND_CHANCE + (draws as f64).ln_1p() {
         let factor = cloud
             .covariance
             .cholesky(Side::Lower)
@@ -136,7 +148,11 @@ pub fn shape_of(points: ArrayView2<'_, f64>, false_positive_rate: f64, seed: u64
         count: if named { best.count } else { 1 },
         share: if named { best.share } else { 0.0 },
         size: if named { best.size } else { 0.0 },
-        noise: if named { best.noise } else { (cloud.covariance.diag().sum() / b as f64).sqrt() },
+        noise: if named {
+            best.noise
+        } else {
+            (cloud.covariance.diag().sum() / b as f64).sqrt()
+        },
         gain: margin.max(0.0) / n as f64,
         p_value: (as_shaped + 1) as f64 / (draws + 1) as f64,
     })
@@ -145,7 +161,8 @@ pub fn shape_of(points: ArrayView2<'_, f64>, false_positive_rate: f64, seed: u64
 fn gaussian(rows: usize, columns: usize, state: &mut u64) -> Result<Array2<f64>, String> {
     let mut out = Array2::zeros((rows, columns));
     for value in &mut out {
-        *value = standard_normal_from_uniform_bits(splitmix64(state)).map_err(|error| error.to_string())?;
+        *value = standard_normal_from_uniform_bits(splitmix64(state))
+            .map_err(|error| error.to_string())?;
     }
     Ok(out)
 }
@@ -163,13 +180,22 @@ impl Moments {
         let mean = points.sum_axis(Axis(0)) / points.nrows() as f64;
         let centred = &points - &mean;
         let covariance = centred.t().dot(&centred) / points.nrows() as f64;
-        let (values, vectors) = covariance.eigh(Side::Lower).map_err(|error| format!("covariance of the points: {error}"))?;
+        let (values, vectors) = covariance
+            .eigh(Side::Lower)
+            .map_err(|error| format!("covariance of the points: {error}"))?;
         let order: Vec<usize> = (0..values.len()).rev().collect();
         let variances: Vec<f64> = order.iter().map(|&index| values[index]).collect();
         if !(variances[variances.len() - 1] > f64::EPSILON * variances[0]) {
-            return Err("the points lie in a space of fewer dimensions than they have columns".to_string());
+            return Err(
+                "the points lie in a space of fewer dimensions than they have columns".to_string(),
+            );
         }
-        Ok(Self { mean, covariance, variances, axes: vectors.select(Axis(1), &order) })
+        Ok(Self {
+            mean,
+            covariance,
+            variances,
+            axes: vectors.select(Axis(1), &order),
+        })
     }
 }
 
@@ -210,7 +236,13 @@ fn compare(points: ArrayView2<'_, f64>, enough: f64) -> Result<(Candidate, f64),
         &|| student_cloud(points, &moments),
         &|| two_clouds(points, &moments),
         &|| Ok(hidden_law(points, &moments, Law::Ball, 2)?.score),
-        &|| if b > 2 { Ok(hidden_law(points, &moments, Law::Ball, 3)?.score) } else { Ok(f64::NEG_INFINITY) },
+        &|| {
+            if b > 2 {
+                Ok(hidden_law(points, &moments, Law::Ball, 3)?.score)
+            } else {
+                Ok(f64::NEG_INFINITY)
+            }
+        },
     ];
     for cloud in clouds {
         margin = margin.min(best.score - cloud()?);
@@ -257,10 +289,19 @@ impl Cloud {
         let total = weights.sum();
         let mean = points.t().dot(weights) / total;
         let centred = &points - &mean;
-        let covariance = centred.t().dot(&(&centred * &weights.view().insert_axis(Axis(1)))) / total;
-        let (values, axes) = covariance.eigh(Side::Lower).map_err(|error| format!("covariance of a cloud: {error}"))?;
+        let covariance = centred
+            .t()
+            .dot(&(&centred * &weights.view().insert_axis(Axis(1))))
+            / total;
+        let (values, axes) = covariance
+            .eigh(Side::Lower)
+            .map_err(|error| format!("covariance of a cloud: {error}"))?;
         let covariance = (&axes * &values.mapv(|value| value.max(floor))).dot(&axes.t());
-        Ok(Self { share: total / points.nrows() as f64, mean, covariance })
+        Ok(Self {
+            share: total / points.nrows() as f64,
+            mean,
+            covariance,
+        })
     }
 
     /// The logarithm of share times density at each point.
@@ -272,12 +313,21 @@ impl Cloud {
 }
 
 /// The squared distance of each point from `mean` in units of `covariance`, and the logarithm of its determinant.
-fn distances(points: ArrayView2<'_, f64>, mean: &Array1<f64>, covariance: &Array2<f64>) -> Result<(Array1<f64>, f64), String> {
-    let factor = covariance.cholesky(Side::Lower).map_err(|error| format!("covariance of a cloud: {error}"))?;
+fn distances(
+    points: ArrayView2<'_, f64>,
+    mean: &Array1<f64>,
+    covariance: &Array2<f64>,
+) -> Result<(Array1<f64>, f64), String> {
+    let factor = covariance
+        .cholesky(Side::Lower)
+        .map_err(|error| format!("covariance of a cloud: {error}"))?;
     let centred = &points - mean;
     let solved = factor.solve_mat(&centred.t().to_owned());
     let distance = (&centred * &solved.t()).sum_axis(Axis(1));
-    Ok((distance, 2.0 * factor.diag().iter().map(|v| v.ln()).sum::<f64>()))
+    Ok((
+        distance,
+        2.0 * factor.diag().iter().map(|v| v.ln()).sum::<f64>(),
+    ))
 }
 
 /// The fewest points that a shape or a cloud of its own may rest on. Without a limit it could shrink to a few points and
@@ -289,7 +339,11 @@ fn fewest(b: usize) -> f64 {
 /// Two Gaussian clouds, each with a mean and a covariance of its own. They start as an inner and an outer half.
 fn two_clouds(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<f64, String> {
     let (n, b) = points.dim();
-    let half = |scale: f64| Cloud { share: 0.5, mean: moments.mean.clone(), covariance: &moments.covariance * scale };
+    let half = |scale: f64| Cloud {
+        share: 0.5,
+        mean: moments.mean.clone(),
+        covariance: &moments.covariance * scale,
+    };
     let (mut inner, mut outer) = (half(0.5), half(1.5));
     let floor = f64::EPSILON * moments.variances[0];
     let mut last = f64::NEG_INFINITY;
@@ -300,7 +354,11 @@ fn two_clouds(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<f64, Str
             return Ok(value - price(n, b, b - 1, beside(b)));
         }
         last = value;
-        let shares = Array1::from_iter(one.iter().zip(&two).map(|(&x, &y)| 1.0 / (1.0 + (y - x).exp())));
+        let shares = Array1::from_iter(
+            one.iter()
+                .zip(&two)
+                .map(|(&x, &y)| 1.0 / (1.0 + (y - x).exp())),
+        );
         let total = shares.sum();
         if total < fewest(b) || n as f64 - total < fewest(b) {
             return Ok(f64::NEG_INFINITY);
@@ -326,8 +384,13 @@ fn student_cloud(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<f64, 
         let (distance, log_det) = distances(points, &location, &scatter)?;
         let likelihood = |log_k: f64| {
             let freedom = (-log_k).exp();
-            rows * (ln_gamma(0.5 * (freedom + dims)) - ln_gamma(0.5 * freedom) - 0.5 * dims * (freedom * PI).ln() - 0.5 * log_det)
-                - 0.5 * (freedom + dims) * distance.iter().map(|d| (d / freedom).ln_1p()).sum::<f64>()
+            rows * (ln_gamma(0.5 * (freedom + dims))
+                - ln_gamma(0.5 * freedom)
+                - 0.5 * dims * (freedom * PI).ln()
+                - 0.5 * log_det)
+                - 0.5
+                    * (freedom + dims)
+                    * distance.iter().map(|d| (d / freedom).ln_1p()).sum::<f64>()
         };
         let (log_k, value) = golden_maximum(likelihood, -7.0, 0.7);
         if value - last < TOLERANCE {
@@ -338,7 +401,10 @@ fn student_cloud(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<f64, 
         let weights = distance.mapv(|d| (freedom + dims) / (freedom + d));
         location = points.t().dot(&weights) / weights.sum();
         let centred = &points - &location;
-        scatter = centred.t().dot(&(&centred * &weights.view().insert_axis(Axis(1)))) / rows;
+        scatter = centred
+            .t()
+            .dot(&(&centred * &weights.view().insert_axis(Axis(1))))
+            / rows;
     }
 }
 
@@ -358,7 +424,11 @@ fn golden_maximum(function: impl Fn(f64) -> f64, mut low: f64, mut high: f64) ->
             at_right = function(right);
         }
     }
-    if at_left > at_right { (left, at_left) } else { (right, at_right) }
+    if at_left > at_right {
+        (left, at_left)
+    } else {
+        (right, at_right)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,7 +470,10 @@ impl Law {
                 (Self::Exponential, _) => {
                     let reach = (limit as f64).ln() + 5.0;
                     let count = (reach / step[0]).ceil() as usize;
-                    (0..=count).map(|i| reach * i as f64 / count as f64).map(|u| (vec![u], (-u).exp())).collect()
+                    (0..=count)
+                        .map(|i| reach * i as f64 / count as f64)
+                        .map(|u| (vec![u], (-u).exp()))
+                        .collect()
                 }
                 (Self::Ball, _) => {
                     // Cut the ball into chords, one axis after the other. A chord weighs as much as it is long, so the
@@ -414,7 +487,10 @@ impl Law {
                                 let count = (2.0 * half / h).ceil().max(2.0) as usize;
                                 (0..count).map(move |i| {
                                     let place = half * ((2 * i + 1) as f64 / count as f64 - 1.0);
-                                    ([u.as_slice(), &[place]].concat(), share * half / count as f64)
+                                    (
+                                        [u.as_slice(), &[place]].concat(),
+                                        share * half / count as f64,
+                                    )
                                 })
                             })
                             .collect();
@@ -447,10 +523,17 @@ impl Law {
                 continue;
             }
             let total: f64 = nodes.iter().map(|(_, share)| share).sum();
-            let places = nodes.iter().flat_map(|(u, _)| std::iter::once(1.0).chain(u.iter().copied()));
+            let places = nodes
+                .iter()
+                .flat_map(|(u, _)| std::iter::once(1.0).chain(u.iter().copied()));
             return (
-                Array1::from_iter(places).into_shape_with_order((nodes.len(), q + 1)).expect("q + 1 numbers a node"),
-                nodes.iter().map(|(_, share)| (share / total).ln()).collect(),
+                Array1::from_iter(places)
+                    .into_shape_with_order((nodes.len(), q + 1))
+                    .expect("q + 1 numbers a node"),
+                nodes
+                    .iter()
+                    .map(|(_, share)| (share / total).ln())
+                    .collect(),
                 widen > 1.0,
             );
         }
@@ -458,7 +541,12 @@ impl Law {
 }
 
 /// Fit `z = c + A u + σ ε` from the principal axes of the points, then once more with a cloud beside it, and keep the better.
-fn hidden_law(points: ArrayView2<'_, f64>, moments: &Moments, law: Law, q: usize) -> Result<Candidate, String> {
+fn hidden_law(
+    points: ArrayView2<'_, f64>,
+    moments: &Moments,
+    law: Law,
+    q: usize,
+) -> Result<Candidate, String> {
     let b = points.ncols();
     let (along, across) = moments.variances.split_at(q);
     // Start with a tenth of the shape's own variance as noise, or with what its axes leave over.
@@ -470,7 +558,8 @@ fn hidden_law(points: ArrayView2<'_, f64>, moments: &Moments, law: Law, q: usize
     for axis in 0..q {
         let variance = (along[axis] - noise).max(0.01 * along[axis]);
         let length = (variance * q as f64 / law.variance(q)).sqrt();
-        map.row_mut(axis + 1).assign(&(&moments.axes.column(axis) * length));
+        map.row_mut(axis + 1)
+            .assign(&(&moments.axes.column(axis) * length));
     }
     if law == Law::Exponential {
         // The ray starts one standard deviation before the mean and runs towards the longer tail.
@@ -480,8 +569,13 @@ fn hidden_law(points: ArrayView2<'_, f64>, moments: &Moments, law: Law, q: usize
         map.row_mut(0).scaled_add(-1.0, &step);
         map.row_mut(1).assign(&step);
     }
-    let (alone, map, noise) = trace(points, moments, law, map, noise, None)?.ok_or("a shape lost its points")?;
-    let everywhere = Cloud { share: 0.5, mean: moments.mean.clone(), covariance: moments.covariance.clone() };
+    let (alone, map, noise) =
+        trace(points, moments, law, map, noise, None)?.ok_or("a shape lost its points")?;
+    let everywhere = Cloud {
+        share: 0.5,
+        mean: moments.mean.clone(),
+        covariance: moments.covariance.clone(),
+    };
     let accompanied = trace(points, moments, law, map, noise, Some(everywhere))?;
     Ok(match accompanied {
         Some((accompanied, ..)) if accompanied.score > alone.score => accompanied,
@@ -510,7 +604,8 @@ fn trace(
                 .dot(&columns.t())
                 .eigh(Side::Lower)
                 .map_err(|error| format!("axes of a shape: {error}"))?;
-            map.slice_mut(s![1.., ..]).assign(&turn.slice(s![.., ..;-1]).t().dot(&columns));
+            map.slice_mut(s![1.., ..])
+                .assign(&turn.slice(s![.., ..;-1]).t().dot(&columns));
         }
         let spacing: Vec<f64> = map
             .rows()
@@ -522,10 +617,20 @@ fn trace(
         let mut last = f64::NEG_INFINITY;
         let mut share;
         loop {
-            let elsewhere = cloud.as_ref().map(|cloud| cloud.log_density(points)).transpose()?;
+            let elsewhere = cloud
+                .as_ref()
+                .map(|cloud| cloud.log_density(points))
+                .transpose()?;
             share = 1.0 - cloud.as_ref().map_or(0.0, |cloud| cloud.share);
             let log_weights: Vec<f64> = log_weights.iter().map(|w| w + share.ln()).collect();
-            let pass = e_step(points, nodes.dot(&map).view(), &log_weights, noise, points, elsewhere.as_ref());
+            let pass = e_step(
+                points,
+                nodes.dot(&map).view(),
+                &log_weights,
+                noise,
+                points,
+                elsewhere.as_ref(),
+            );
             if pass.log_likelihood - last < TOLERANCE {
                 last = pass.log_likelihood;
                 break;
@@ -542,14 +647,28 @@ fn trace(
                 .cholesky(Side::Lower)
                 .map_err(|error| format!("hidden points of a shape: {error}"))?
                 .solve_mat(&cross);
-            let squares = points.rows().into_iter().zip(&pass.members).map(|(z, member)| member * z.dot(&z)).sum::<f64>();
+            let squares = points
+                .rows()
+                .into_iter()
+                .zip(&pass.members)
+                .map(|(z, member)| member * z.dot(&z))
+                .sum::<f64>();
             noise = ((squares - (&map * &cross).sum()) / (on_shape * b as f64)).max(floor);
             if cloud.is_some() {
-                cloud = Some(Cloud::of(points, &pass.members.mapv(|member| 1.0 - member), noise)?);
+                cloud = Some(Cloud::of(
+                    points,
+                    &pass.members.mapv(|member| 1.0 - member),
+                    noise,
+                )?);
             }
         }
         // Done when the nodes are as close as the final noise asks for, or as close as the sample allows.
-        let longest = map.rows().into_iter().skip(1).map(|axis| axis.dot(&axis)).fold(0.0, f64::max);
+        let longest = map
+            .rows()
+            .into_iter()
+            .skip(1)
+            .map(|axis| axis.dot(&axis))
+            .fold(0.0, f64::max);
         if (noise / longest).sqrt() > 0.7 * spacing[0] || coarse {
             let squares: f64 = map.slice(s![1.., ..]).iter().map(|v| v * v).sum();
             let candidate = Candidate {
@@ -609,8 +728,16 @@ fn e_step(
             for (row, (point, carry)) in points.rows().into_iter().zip(carried.rows()).enumerate() {
                 let point: Vec<f64> = point.iter().copied().collect();
                 let mut top = f64::NEG_INFINITY;
-                for ((share, centre), log_weight) in shares.iter_mut().zip(centres.chunks_exact(b)).zip(log_weights) {
-                    let square: f64 = point.iter().zip(centre).map(|(x, c)| (x - c) * (x - c)).sum();
+                for ((share, centre), log_weight) in shares
+                    .iter_mut()
+                    .zip(centres.chunks_exact(b))
+                    .zip(log_weights)
+                {
+                    let square: f64 = point
+                        .iter()
+                        .zip(centre)
+                        .map(|(x, c)| (x - c) * (x - c))
+                        .sum();
                     *share = log_weight - 0.5 * square / noise;
                     top = top.max(*share);
                 }
@@ -631,7 +758,11 @@ fn e_step(
                     total /= member.max(f64::MIN_POSITIVE);
                 }
                 part.log_likelihood += density;
-                for ((share, count), mut sum) in shares.iter().zip(&mut part.counts).zip(part.sums.rows_mut()) {
+                for ((share, count), mut sum) in shares
+                    .iter()
+                    .zip(&mut part.counts)
+                    .zip(part.sums.rows_mut())
+                {
                     let share = share / total;
                     *count += share;
                     sum.scaled_add(share, &carry);
@@ -641,7 +772,10 @@ fn e_step(
         })
         .collect();
     let mut all = empty(0);
-    all.members = parts.iter().flat_map(|part| part.members.iter().copied()).collect();
+    all.members = parts
+        .iter()
+        .flat_map(|part| part.members.iter().copied())
+        .collect();
     for part in parts {
         all.log_likelihood += part.log_likelihood;
         all.certainty += part.certainty;
@@ -662,7 +796,10 @@ struct Mixture {
 
 impl Mixture {
     fn log_weights(&self) -> Vec<f64> {
-        self.weights.iter().map(|w| w.max(f64::MIN_POSITIVE).ln()).collect()
+        self.weights
+            .iter()
+            .map(|w| w.max(f64::MIN_POSITIVE).ln())
+            .collect()
     }
 
     /// EM to a maximum of the likelihood, which is returned. `None` when the components have shrunk to points.
@@ -671,7 +808,14 @@ impl Mixture {
         let mut last = f64::NEG_INFINITY;
         loop {
             let points = self.points.view();
-            let pass = e_step(points, self.centres.view(), &self.log_weights(), 1.0, points, None);
+            let pass = e_step(
+                points,
+                self.centres.view(),
+                &self.log_weights(),
+                1.0,
+                points,
+                None,
+            );
             let value = pass.log_likelihood - 0.5 * n * self.log_det;
             if value - last < TOLERANCE {
                 return Ok(Some(value));
@@ -681,7 +825,9 @@ impl Mixture {
             self.weights = (&counts / n).to_vec();
             self.centres = &pass.sums / &counts.view().insert_axis(Axis(1));
             let within = (points.t().dot(&points) - self.centres.t().dot(&pass.sums)) / n;
-            let (values, axes) = within.eigh(Side::Lower).map_err(|error| format!("covariance of clusters: {error}"))?;
+            let (values, axes) = within
+                .eigh(Side::Lower)
+                .map_err(|error| format!("covariance of clusters: {error}"))?;
             if !values.iter().all(|&value| value > f64::EPSILON.sqrt()) {
                 return Ok(None);
             }
@@ -708,28 +854,53 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
         weights: vec![1.0],
     };
     let mut density = f64::NEG_INFINITY;
-    let mut clusters = Candidate { kind: ShapeKind::Clusters, count: 1, share: 1.0, score: f64::NEG_INFINITY, size: 0.0, noise: 0.0 };
+    let mut clusters = Candidate {
+        kind: ShapeKind::Clusters,
+        count: 1,
+        share: 1.0,
+        score: f64::NEG_INFINITY,
+        size: 0.0,
+        noise: 0.0,
+    };
     let mut failures = 0;
     while failures < 2 && 2 * (current.weights.len() + 2) * (b + 1) < n {
         let k = current.weights.len() + 1;
         let products = Array2::from_shape_fn((n, b * b), |(row, at)| {
             current.points[[row, at / b]] * current.points[[row, at % b]]
         });
-        let pass = e_step(current.points.view(), current.centres.view(), &current.log_weights(), 1.0, products.view(), None);
+        let pass = e_step(
+            current.points.view(),
+            current.centres.view(),
+            &current.log_weights(),
+            1.0,
+            products.view(),
+            None,
+        );
         let mut best: Option<(f64, Mixture)> = None;
         for split in 0..k - 1 {
             let centre = current.centres.row(split).to_owned();
             let scatter = Array2::from_shape_fn((b, b), |(i, j)| {
                 pass.sums[[split, i * b + j]] / pass.counts[split] - centre[i] * centre[j]
             });
-            let (values, axes) = scatter.eigh(Side::Lower).map_err(|error| format!("axes of a cluster: {error}"))?;
+            let (values, axes) = scatter
+                .eigh(Side::Lower)
+                .map_err(|error| format!("axes of a cluster: {error}"))?;
             let step = &axes.column(b - 1) * values[b - 1].max(0.0).sqrt();
-            let mut centres = concatenate![Axis(0), current.centres, (&centre + &step).insert_axis(Axis(0))];
+            let mut centres = concatenate![
+                Axis(0),
+                current.centres,
+                (&centre + &step).insert_axis(Axis(0))
+            ];
             centres.row_mut(split).assign(&(&centre - &step));
             let mut weights = current.weights.clone();
             weights[split] *= 0.5;
             weights.push(weights[split]);
-            let mut trial = Mixture { points: current.points.clone(), log_det: current.log_det, centres, weights };
+            let mut trial = Mixture {
+                points: current.points.clone(),
+                log_det: current.log_det,
+                centres,
+                weights,
+            };
             if let Some(value) = trial.fit()?
                 && best.as_ref().is_none_or(|(other, _)| value > *other)
             {
@@ -741,7 +912,14 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
         let score = value - price(n, b, b - 1, (k - 1) * (b + 1));
         failures = if score > density { 0 } else { failures + 1 };
         density = density.max(score);
-        let pass = e_step(current.points.view(), current.centres.view(), &current.log_weights(), 1.0, centred.view(), None);
+        let pass = e_step(
+            current.points.view(),
+            current.centres.view(),
+            &current.log_weights(),
+            1.0,
+            centred.view(),
+            None,
+        );
         if score + pass.certainty > clusters.score {
             let between: f64 = pass
                 .sums
@@ -782,9 +960,15 @@ pub fn unselected_codes(
 ) -> Result<Array2<f64>, String> {
     let (n, slots, size) = values.dim();
     if size != 2 {
-        return Err(format!("the selection can be taken out of blocks of two atoms; these have {size}"));
+        return Err(format!(
+            "the selection can be taken out of blocks of two atoms; these have {size}"
+        ));
     }
-    if blocks.dim() != (n, slots) || rows.dim() != (n, atoms.ncols()) || mean.len() != atoms.ncols() || atoms.nrows() % 2 != 0 {
+    if blocks.dim() != (n, slots)
+        || rows.dim() != (n, atoms.ncols())
+        || mean.len() != atoms.ncols()
+        || atoms.nrows() % 2 != 0
+    {
         return Err("rows, atoms and codes do not belong together".to_string());
     }
     let total = atoms.nrows() / 2;
@@ -796,9 +980,13 @@ pub fn unselected_codes(
     let codes: Vec<[f64; 2]> = (0..n)
         .into_par_iter()
         .filter_map(|row| {
-            let used = |other: usize| blocks.row(row).iter().zip(values.slice(s![row, .., ..]).rows()).any(|(&b, code)| {
-                b as usize == other && code.iter().any(|&v| v != 0.0)
-            });
+            let used = |other: usize| {
+                blocks
+                    .row(row)
+                    .iter()
+                    .zip(values.slice(s![row, .., ..]).rows())
+                    .any(|(&b, code)| b as usize == other && code.iter().any(|&v| v != 0.0))
+            };
             if !used(block) {
                 return None;
             }
@@ -820,14 +1008,17 @@ pub fn unselected_codes(
                 // Along `s · direction` the other block gets `s · slope + fixed`. It loses once `s² > |s slope + fixed|²`.
                 let (mut slope_square, mut product, mut fixed_square) = (0.0, 0.0, 0.0);
                 for atom in 2 * other..2 * other + 2 {
-                    let slope = (f64::from(overlap[[atom, 0]]) * code[0] + f64::from(overlap[[atom, 1]]) * code[1]) / length;
+                    let slope = (f64::from(overlap[[atom, 0]]) * code[0]
+                        + f64::from(overlap[[atom, 1]]) * code[1])
+                        / length;
                     let fixed = f64::from(reach[atom]) - length * slope;
                     slope_square += slope * slope;
                     product += slope * fixed;
                     fixed_square += fixed * fixed;
                 }
                 let lead = 1.0 - slope_square;
-                let start = (product + (product * product + lead * fixed_square).max(0.0).sqrt()) / lead;
+                let start =
+                    (product + (product * product + lead * fixed_square).max(0.0).sqrt()) / lead;
                 // Two blocks on one plane never beat each other.
                 threshold = threshold.max(if lead > 0.0 { start } else { f64::INFINITY });
             }

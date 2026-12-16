@@ -34,8 +34,10 @@ pub(crate) fn shape_of(
     seed: u64,
 ) -> PyResult<Shape> {
     let points = points.as_array();
-    let shape = detached(py, || gam_sae::shape::shape_of(points, false_positive_rate, seed))
-        .map_err(value_error)?;
+    let shape = detached(py, || {
+        gam_sae::shape::shape_of(points, false_positive_rate, seed)
+    })
+    .map_err(value_error)?;
     Ok(Shape {
         name: shape.kind.name(),
         count: shape.count,
@@ -59,7 +61,9 @@ pub(crate) fn unselected_codes<'py>(
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let (rows, mean, decoder) = (x.as_array(), mean.as_array(), decoder.as_array());
     let (blocks, codes) = (blocks.as_array(), codes.as_array());
-    detached(py, || gam_sae::shape::unselected_codes(rows, mean, decoder, blocks, codes, block))
-        .map(|codes| codes.into_pyarray(py))
-        .map_err(value_error)
+    detached(py, || {
+        gam_sae::shape::unselected_codes(rows, mean, decoder, blocks, codes, block)
+    })
+    .map(|codes| codes.into_pyarray(py))
+    .map_err(value_error)
 }

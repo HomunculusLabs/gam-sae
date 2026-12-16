@@ -55,11 +55,20 @@ fn each_shape_is_named_with_its_size_and_noise() {
 fn a_shape_is_the_same_after_a_turn_a_shift_and_a_change_of_scale() {
     let points = planted(ShapeKind::Ring, 300, 2, 0.2, 9);
     let (sin, cos) = 0.7_f64.sin_cos();
-    let moved = points.dot(&ndarray::array![[30.0 * cos, 30.0 * sin], [-30.0 * sin, 30.0 * cos]]) + 500.0;
-    let (one, other) = (shape_of(points.view(), RATE, 0).unwrap(), shape_of(moved.view(), RATE, 0).unwrap());
+    let moved = points.dot(&ndarray::array![
+        [30.0 * cos, 30.0 * sin],
+        [-30.0 * sin, 30.0 * cos]
+    ]) + 500.0;
+    let (one, other) = (
+        shape_of(points.view(), RATE, 0).unwrap(),
+        shape_of(moved.view(), RATE, 0).unwrap(),
+    );
     assert_eq!(one.kind, other.kind);
     assert!((one.gain - other.gain).abs() < 1e-3, "{one:?} {other:?}");
-    assert!((30.0 * one.size - other.size).abs() < 0.03 * other.size, "{one:?} {other:?}");
+    assert!(
+        (30.0 * one.size - other.size).abs() < 0.03 * other.size,
+        "{one:?} {other:?}"
+    );
 }
 
 #[test]
@@ -114,7 +123,9 @@ fn the_nodes_have_the_moments_of_their_law() {
     let moment = |law: Law, spacing: &[f64], axis: usize, power: i32| {
         let (nodes, log_weights, coarse) = law.nodes(spacing, 1 << 20);
         assert!(!coarse && (log_weights.iter().map(|w| w.exp()).sum::<f64>() - 1.0).abs() < 1e-9);
-        (0..nodes.nrows()).map(|i| log_weights[i].exp() * nodes[[i, axis]].powi(power)).sum::<f64>()
+        (0..nodes.nrows())
+            .map(|i| log_weights[i].exp() * nodes[[i, axis]].powi(power))
+            .sum::<f64>()
     };
     // The first axis of a disc or a ball, also when the others are too short to be resolved.
     for spacing in [[0.02, 0.02, 0.1], [0.02, 1.0, 1.0]] {
@@ -125,8 +136,14 @@ fn the_nodes_have_the_moments_of_their_law() {
             (Law::Sphere, 2, 1.0 / 2.0, 3.0 / 8.0),
             (Law::Sphere, 3, 1.0 / 3.0, 1.0 / 5.0),
         ] {
-            assert!((moment(law, &spacing[..q], 1, 2) - square).abs() < 1e-3, "{law:?} {q} {spacing:?}");
-            assert!((moment(law, &spacing[..q], 1, 4) - fourth).abs() < 1e-3, "{law:?} {q} {spacing:?}");
+            assert!(
+                (moment(law, &spacing[..q], 1, 2) - square).abs() < 1e-3,
+                "{law:?} {q} {spacing:?}"
+            );
+            assert!(
+                (moment(law, &spacing[..q], 1, 4) - fourth).abs() < 1e-3,
+                "{law:?} {q} {spacing:?}"
+            );
         }
     }
     assert!((moment(Law::Exponential, &[0.02], 1, 1) - 1.0).abs() < 0.02);
@@ -147,9 +164,13 @@ fn strongest_plane(rows: &Array2<f32>, atoms: &Array2<f32>) -> (Array2<u32>, nda
     let mut values = ndarray::Array3::zeros((rows.nrows(), 1, 2));
     for (row, code) in codes.rows().into_iter().enumerate() {
         let energy = |g: usize| code[2 * g].powi(2) + code[2 * g + 1].powi(2);
-        let best = (0..code.len() / 2).max_by(|&g, &h| energy(g).total_cmp(&energy(h))).unwrap();
+        let best = (0..code.len() / 2)
+            .max_by(|&g, &h| energy(g).total_cmp(&energy(h)))
+            .unwrap();
         blocks[[row, 0]] = best as u32;
-        values.slice_mut(s![row, 0, ..]).assign(&code.slice(s![2 * best..2 * best + 2]));
+        values
+            .slice_mut(s![row, 0, ..])
+            .assign(&code.slice(s![2 * best..2 * best + 2]));
     }
     (blocks, values)
 }
@@ -178,11 +199,27 @@ fn selection_gives_noise_a_shape_and_is_taken_out_again() {
     for (rows, after) in [(noise, ShapeKind::None), (ring, ShapeKind::Ring)] {
         let (blocks, values) = strongest_plane(&rows, &atoms);
         let shown: Vec<usize> = (0..n).filter(|&row| blocks[[row, 0]] == 0).collect();
-        let raw = values.select(Axis(0), &shown).remove_axis(Axis(1)).mapv(f64::from);
+        let raw = values
+            .select(Axis(0), &shown)
+            .remove_axis(Axis(1))
+            .mapv(f64::from);
         assert_ne!(shape_of(raw.view(), RATE, 0).unwrap().kind, ShapeKind::None);
         let rows = rows + &mean;
-        let cleared = unselected_codes(rows.view(), mean.view(), atoms.view(), blocks.view(), values.view(), 0).unwrap();
-        assert!(cleared.nrows() >= shown.len() - 2, "{} of {}", cleared.nrows(), shown.len());
+        let cleared = unselected_codes(
+            rows.view(),
+            mean.view(),
+            atoms.view(),
+            blocks.view(),
+            values.view(),
+            0,
+        )
+        .unwrap();
+        assert!(
+            cleared.nrows() >= shown.len() - 2,
+            "{} of {}",
+            cleared.nrows(),
+            shown.len()
+        );
         let shape = shape_of(cleared.view(), RATE, 0).unwrap();
         assert_eq!(shape.kind, after, "{shape:?}");
     }
