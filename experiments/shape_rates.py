@@ -5,6 +5,7 @@ python experiments/shape_rates.py [clouds without a shape per line] [clouds with
 
 import sys
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import numpy as np
@@ -57,12 +58,16 @@ SHAPES = {
 
 
 def names(draw, rows, draws, salt):
-    found = Counter()
-    for seed in range(draws):
+    """The names of `draws` clouds, and the largest margin of a shape over no shape, in nats."""
+
+    def judged(seed):
         points = draw(np.random.default_rng([salt, rows, seed]), rows)
-        shape = gam_sae.shape_of(points, false_positive_rate=RATE, seed=seed)
-        found[shape.name + (f" {shape.count}" if shape.name == "clusters" else "")] += 1
-    return found
+        return gam_sae.shape_of(points, false_positive_rate=RATE, seed=seed)
+
+    with ThreadPoolExecutor() as pool:
+        shapes = list(pool.map(judged, range(draws)))
+    found = Counter(s.name + (f" {s.count}" if s.name == "clusters" else "") for s in shapes)
+    return found, rows * max(shape.gain for shape in shapes)
 
 
 def codes_of_noise(active, dictionaries, fitted):
@@ -101,7 +106,9 @@ if __name__ == "__main__":
     empty, shaped = (int(value) for value in (*sys.argv[1:], "1000", "100")[:2])
     for salt, (what, draw) in enumerate(NONE.items()):
         for rows in (100, 500):
-            report(what, rows, names(draw, rows, empty, salt), "none")
+            found, margin = names(draw, rows, empty, salt)
+            report(what, rows, found, "none")
+            print(f"{'':38s} largest margin {margin:.1f} nats", flush=True)
     for fitted in (False, True):
         for active in (1, 4):
             raw, cleared, rows = codes_of_noise(active, -(-empty // 64), fitted)
@@ -117,5 +124,5 @@ if __name__ == "__main__":
 
             for rows in (100, 500):
                 right = "clusters 2" if what == "clusters" else what
-                found = names(noisy, rows, shaped, salt)
+                found, _ = names(noisy, rows, shaped, salt)
                 report(f"{what}, noise {noise}", rows, found, right)
