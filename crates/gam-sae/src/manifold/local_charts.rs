@@ -2874,7 +2874,7 @@ mod tests {
     /// signed width must be monotone in the planted width, read on one sheet of the double
     /// cover. The seed's coordinates identify `(s, w)` with its deck twin `(s + 1, −w)`, so a row
     /// the cut at `s = 0` separates from its column's first row carries the other
-    /// representative, and its width is read negated. Job 1198326 measured column 0 of this band
+    /// representative, and its width is read negated. One run measured column 0 of this band
     /// straddling the cut: row 0 at `(0, 0.5595)`, its neighbours at `s ≈ 0.99` with the
     /// opposite sign. The same read on
     /// `cylinder_strip(60, 14)`, whose handedness is a coboundary, must refuse. A seed that read

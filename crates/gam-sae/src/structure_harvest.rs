@@ -3301,7 +3301,7 @@ fn topology_candidates_for_dim(
     // structurally unreachable.
     //
     // The meridian phase is a METRIC reading, so it must come from ambient rows.
-    // Measured on the planted donut (cluster 14621146): on raw rows both phases close
+    // Measured on the planted donut: on raw rows both phases close
     // comfortably (major by 9x, minor by 5.7x); on the per-component standardized
     // seed the minor phase FAILS — the largest gap widens 0.050 -> 0.125 because
     // rescaling axes independently turns the meridian circle into an ellipse, and

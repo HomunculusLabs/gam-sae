@@ -2123,7 +2123,7 @@ pub fn run_sae_manifold_certify(
     // term in the state the native entry finalizes in. `Certified` is the only outcome that carries a
     // term, so the frame goes back on here and the reported reconstruction is lifted, exactly as the
     // native entry does. A refusal and an error carry no term, so no frame-less term leaves certify. A
-    // term without a frame passes through unchanged. (g4 job 1139818: the raw audit of a native p=2048
+    // term without a frame passes through unchanged. (The raw audit of a native p=2048
     // fit read |g| 5.2e3; the same term against `(Z − μ)/σ` certified at the native criterion.)
     let tier0_frame = request.base_term.detach_tier0_frame();
     tier0_frame.map_target_into_fit_frame(&mut request.target);
@@ -2174,7 +2174,7 @@ fn certify_installed_state_in_fit_frame(
     // reduction (#1117) and decoder frames (#972). An external state arrives full
     // width, and the frozen zero-iteration joint fit returns before those stages, so
     // without them the audit prices a different criterion than the fit it certifies
-    // (#2263: job 631598 priced the native certificate on border 2 and the audit on 6).
+    // (#2263: one run priced the native certificate on border 2 and the audit on 6).
     term.prepare_entry_stages().map_err(SaeFitError::Fit)?;
 
     let inner_audit = installed_inner_kkt_audit(&mut term, z.view(), &rho, &registry)?;

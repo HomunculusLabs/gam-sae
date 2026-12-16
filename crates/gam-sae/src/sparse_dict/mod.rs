@@ -418,7 +418,7 @@ pub fn fit_sparse_dictionary(
 ///
 /// Seeding makes one pass over every row per atom, `O(K·N·P)` host work with no device
 /// stage. At the #2283 acceptance shape (N = 96,000, K = 32,672, P = 2,048) it was still
-/// running after 41 minutes on 16 cores (job 1101752). A device fit therefore starts
+/// running after 41 minutes on 16 cores. A device fit therefore starts
 /// from a saved seed through [`fit_sparse_dictionary_from_seed`] instead of holding an
 /// accelerator while the seed runs.
 pub fn seed_sparse_dictionary_decoder(

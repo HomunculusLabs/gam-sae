@@ -126,7 +126,7 @@ pub fn solve_row_codes(
 /// side `vᵀDᵀx = (Dv)ᵀx` is itself a rounding-level quantity, so neither the data nor the
 /// prior identifies that coordinate. A solve that keeps it swings the split of the code
 /// between those atoms on rounding-level decoder changes while the reconstruction stays put
-/// (#2283, job 612377: routing residual 2.5e-4..7.8e-4 for 30 epochs at a fixed decoder,
+/// (#2283: routing residual 2.5e-4..7.8e-4 for 30 epochs at a fixed decoder,
 /// ρ = 1.07e-14). Resolved directions contribute their exact coordinate `vᵀb/(λ + ρ)`, and
 /// unresolved ones contribute nothing, which is the minimum-norm code on the resolved
 /// subspace. With zero ridge and exactly collinear atoms this is the Moore–Penrose joint

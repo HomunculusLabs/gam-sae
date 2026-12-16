@@ -1107,7 +1107,7 @@ fn a_retained_support_prices_its_stored_span_2502() {
     // Doubling one stored row is exact in binary floating point and leaves the block's
     // span bit for bit. A retained support must then price every row to the same loss
     // and gate, to the bit: the stream's trials priced through `UᵀU` moved with every
-    // f32 rewrite of a frame instead (#2502, lane job 1229606). The positive control is
+    // f32 rewrite of a frame instead (#2502). The positive control is
     // the `‖Ux‖` gate that pricing used, which the doubling moves.
     let (b, p, blocks, k) = (2usize, 6usize, 4usize, 3usize);
     let decoder = stored_frames(blocks, b, p, 0x2502);
@@ -1163,7 +1163,7 @@ fn backtracking_ends_at_the_baseline_bits_2502() {
     // Re-orthonormalising an f32-stored frame need not return its bits. The old
     // bisection re-orthonormalised every block of every midpoint, so on the Spark
     // layer-18 fit all 274 trials from epoch 2727 to 3000 were the same rewrite of all
-    // 1024 blocks and backtracking never returned to the baseline (#2502, run 1165180).
+    // 1024 blocks and backtracking never returned to the baseline (#2502).
     // Backtracking must leave unmoved blocks' bits alone and end at the baseline.
     let (b, p, blocks) = (2usize, 16usize, 32usize);
     let baseline = stored_frames(blocks, b, p, 0x2727);
@@ -1276,7 +1276,7 @@ fn a_frame_trial_commits_on_its_paired_decrease_over_the_rows_it_changes_2502() 
     // Those rows admit only the unmoved block 1 in both passes and are priced to the same
     // bits, so the trial is decided over the ten rows, where the decrease clears its band by
     // orders of magnitude. The corpus-wide rule refused such steps and cycled the Spark fit
-    // at a frame residual of 1.163e-4 (#2502, lane job 1248199).
+    // at a frame residual of 1.163e-4 (#2502).
     let mut x = Array2::<f32>::zeros((10_010, 4));
     for row in 0..10 {
         x[[row, 0]] = 1.0;

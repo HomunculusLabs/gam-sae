@@ -622,7 +622,7 @@ impl SupportBetaOperator {
 /// #2576: the support `H_ββ` states its own blocks and diagonal. Behind the
 /// closure adapter the block-Jacobi build probed it one column at a time, a full
 /// `apply` over every row per column: k = 7680 applies per coupled step on the
-/// 3000x48 chart (profile job 609002). Every method adds the same terms in the
+/// 3000x48 chart. Every method adds the same terms in the
 /// order `apply` accumulates them, so the preconditioner it builds is unchanged.
 impl gam_solve::arrow_schur::BetaPenaltyOp for SupportBetaOperator {
     fn dim(&self) -> usize {
@@ -4179,7 +4179,7 @@ impl SaeSupportSparseTerm {
     /// toward the row's residual. Where a coordinate's decoder tangent vanishes and
     /// its periodic prior sits at the antipode, `B_i` keeps no curvature while `A_i`
     /// does. On the two-circle Tier-2 witness one row had `B_i = 5.8e-14` against
-    /// `A_i = 12.4` (lane probe 1249076), so `B⁻¹` amplified that coordinate by
+    /// `A_i = 12.4`, so `B⁻¹` amplified that coordinate by
     /// 7.65e13 and flexible GMRES could not represent the gradient in the span it
     /// built. `B_i + (A_i − B_i)_+` majorizes `A_i`, equals `B_i` wherever `B_i`
     /// already does, and is positive definite wherever `A_i` has positive curvature.
@@ -4304,7 +4304,7 @@ impl SaeSupportSparseTerm {
     /// #2576: assembled from the arrow's blocks, not probed column by column. A column
     /// probe applies both operators to a unit vector, so each of the `dim` columns paid a
     /// full pass over every row and over the whole `H_ββ` operator, twice. At 3000x48
-    /// (`dim` 19680) job 1190710's stack samples of its 12-14 min terminal certificates sat
+    /// (`dim` 19680) one run's stack samples of its 12-14 min terminal certificates sat
     /// in that probe loop. Here each entry is the one term its probe reads,
     /// accumulated in the order the probe's sums take it:
     /// - `H_ββ` from the installed penalty operator's `to_dense`, the operator
@@ -4834,7 +4834,7 @@ impl SaeSupportSparseTerm {
         // fold in parallel over the length-only tree `schur_matvec` uses, and the
         // sum does not depend on thread count. On the 3000x48 chart the dense lane
         // hands this loop k = 7680 vectors. Serially it took about 125 s of one
-        // outer evaluation (job 635403: the gap between the evidence line and the
+        // outer evaluation (the gap between the evidence line and the
         // adjoint FGMRES start).
         let accumulate = |range: core::ops::Range<usize>| -> Result<SaeArrowVector, String> {
             let mut gamma = SaeArrowVector {
@@ -5496,7 +5496,7 @@ impl SaeSupportSparseTerm {
     /// noise of about `β_g`, and part of it need not lie in what `A` represents. The
     /// full Krylov space then leaves a residual of a few thousandths of `‖g‖`, and the
     /// solve refused the states the fixed point exists to return (every
-    /// `support_outer` test at 69befd10c5, job 1109683: ‖g‖ ≈ 2e-15, residual 1e-17).
+    /// `support_outer` test at 69befd10c5: ‖g‖ ≈ 2e-15, residual 1e-17).
     /// A gradient above its band keeps the `√ε` bar, so a displaced state still prices
     /// its displacement and refuses.
     fn exact_newton_solve(
@@ -7459,7 +7459,7 @@ impl SaeSupportSparseTerm {
         }
         // #2576: the Gauss-Newton gram drops the residual's second-jet term and clamps the
         // signed periodic ARD curvature, so a row whose residual does not vanish contracts
-        // only linearly near its fixed point. Job 609612's frozen-decoder polish lowered its
+        // only linearly near its fixed point. One run's frozen-decoder polish lowered its
         // raw coordinate KKT only from 1.02e-2 to 4.83e-3 between sweeps 64 and 200. Where
         // the row's exact Hessian is available and positive definite, the trust-region model
         // is that Hessian and the step is the exact Newton step.
@@ -8429,7 +8429,7 @@ impl SaeSupportSparseTerm {
         previous_step: &mut Option<SupportJointStepMemory>,
     ) -> Result<Option<f64>, String> {
         // #2576: a coupled cycle costs about 350 alternation cycles on the 3000x48
-        // chart (job 557966), so each step reports where its time went.
+        // chart, so each step reports where its time went.
         let step_start = std::time::Instant::now();
         let mut system = self.assemble_arrow_schur(target, lambda_smooth, ard_precisions)?;
         if system.k == 0 || self.n_obs() == 0 {
@@ -8567,7 +8567,7 @@ impl SaeSupportSparseTerm {
         let applied = self.support_outer_exact_hessian_apply(&system, &rows, &direction)?;
         let exact_curvature = direction.t.dot(&applied.t) + direction.beta.dot(&applied.beta);
         // #2576 — the exact first scale along `d` made the model predict the
-        // realised decrease (ratio 1.000 on the 3000x48 chart, job 442005), but
+        // realised decrease (ratio 1.000 on the 3000x48 chart), but
         // the terminal coupled steps then took s ≈ 0.43 cycle after cycle with a
         // decrease that GREW about 1.4% per cycle: the iterate walks a valley
         // along a direction `d` alone does not span. The last accepted
@@ -9080,7 +9080,7 @@ impl SaeSupportSparseTerm {
                         // state measurably. That does not prove that no later cycle
                         // reaches the certificate. Block Gauss–Seidel makes the objective
                         // monotone but not the KKT norm, and the 3000x48 harness state
-                        // this used to refuse (job 1264475, cycle 1654) had moved
+                        // this used to refuse (cycle 1654) had moved
                         // 1.05e-6 = 1.8·τP in its last cycle while its parameter-scaled
                         // KKT still fell. So the certificate itself is priced below, and
                         // only its own refusals end the solve.
@@ -9269,7 +9269,7 @@ impl SaeSupportSparseTerm {
                             // decrease on the actual objective and resets the recurrence, so a
                             // polish that descended without recurring is still a valid
                             // comparison; only an objective that cannot be evaluated rejects
-                            // the move. At the derived tolerance, job 604148 (3cf917ddf, 3000x48
+                            // the move. At the derived tolerance, one run (3cf917ddf, 3000x48
                             // chart) logged 20 proposals as unpolishable; its plateau proposals'
                             // polishes did not recur within 200 cycles, at relative coordinate
                             // KKT ~1e-6.
@@ -9550,7 +9550,7 @@ impl SaeSupportSparseTerm {
                 // cycle-1 objective until a proposal is made, and the scheme is
                 // monotone: once the opening cycles lower the objective by more
                 // than 0.5% this test can never pass again, and no plateau move
-                // is proposed for the rest of the solve. Job 557966 (zoo_micro
+                // is proposed for the rest of the solve. One run (zoo_micro
                 // 3000x48, K=60, s=4) logged none in 266 cycles; its first
                 // support move, at the coupled phase's certificate (cycle 239),
                 // took the objective from 1.632347e3 to 1.405881e3.

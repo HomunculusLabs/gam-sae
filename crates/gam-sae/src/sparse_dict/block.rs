@@ -489,7 +489,7 @@ pub(super) fn gram_schmidt_rows(block: &mut Array2<f32>) {
 /// each of 49 paired frame trials priced that way summed to between 6.8e-6 and
 /// 5.0e-4, against a 2.46e-6 bar. Priced through each block's orthogonal projector
 /// they summed to at most 3.3e-12, and every trial's fixed-support decrease was
-/// positive (#2502, lane job 1229606). The block's tied projector is therefore the
+/// positive (#2502). The block's tied projector is therefore the
 /// orthogonal projector of its stored span, `P = Uᵀ(UUᵀ)⁻¹U`, a function of the span
 /// alone, and a row's span coordinates `w = (UUᵀ)⁻¹Ux` are the coefficients of `Px`
 /// on the stored rows.

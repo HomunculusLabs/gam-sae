@@ -13,7 +13,7 @@ impl SaeManifoldTerm {
     /// The band admits any state with `‖g‖ ≤ tol`, so it admits a state error `A⁺g`
     /// as large as `‖A⁺‖·tol`. The loss is second order in that error, but `½log|A|`
     /// is first order in it, so where the band stopped a trajectory moved the value.
-    /// Pool job 642871 at `55e561270` read
+    /// One run at `55e561270` read
     /// `value_probe_refine_policy_ranks_same_criterion_as_full_policy`'s two lanes
     /// accept at `‖g‖` 3.8e-6 and 5.0e-6 (tol 3.0e-5, `‖Δ‖ ≈ 2e-6`) with losses
     /// 3.2e-11 apart and `½log|A|` 1.4e-5 apart.
@@ -34,7 +34,7 @@ impl SaeManifoldTerm {
     /// takes no step along a resolved negative direction, and the ridge-0 factorization
     /// refuses a non-positive pivot), so a step moves the penalized objective by
     /// `−½gᵀA⁻¹g` up to third order, under its round-off at every state this phase starts
-    /// from. The test it replaced could fire only on rounding, and did: Slurm 1288395
+    /// from. The test it replaced could fire only on rounding, and did: one run
     /// (`c28ea34406`) refused a trial whose gate contracted from `3.57e-11` to `2.35e-14`,
     /// past both bands, on an objective rise of `7.5e-13` on `58.488`. What catches a wrong
     /// step is the certificate the refined root must still pass on the exact information
@@ -47,7 +47,7 @@ impl SaeManifoldTerm {
     /// curvature sits under the gauge qualification bar, so `A⁺g` moves the state along it
     /// with unit gain while the residual barely responds. The inner step already fixes these
     /// directions by projection, not stiffness (`row_sub_floor_null_directions`). This phase
-    /// did not, and its gate kept their residual: job 1179477 at `b7525ec4bd` (the small-N
+    /// did not, and its gate kept their residual: one run at `b7525ec4bd` (the small-N
     /// circle under the production seed) read crawl steps whose Newton step was all
     /// coordinate, along pencil directions at `μ = 1.000`, with the linear model predicting
     /// `‖g + AΔ‖ ≈ 1e-20` while the trial left `‖r‖ = 4.057776e-9` from `4.057830e-9`
@@ -58,8 +58,8 @@ impl SaeManifoldTerm {
     /// ([`Self::root_gate`]): a commit's gate and its trial's gate are each known only to
     /// within their formation bands, so a contraction counts only when the two intervals
     /// are disjoint, and a gate inside its own band ends the phase with no step
-    /// ([`Self::evidence_root_step`]). Strict `<` alone committed rounding jitter: Slurm
-    /// 1255806 at `aaa0ddcfac` (the `sae_ev_vs_k_frontier` K = 1 fits, n = 1800) read 59
+    /// ([`Self::evidence_root_step`]). Strict `<` alone committed rounding jitter: one run
+    /// at `aaa0ddcfac` (the `sae_ev_vs_k_frontier` K = 1 fits, n = 1800) read 59
     /// commits, 31 of them leaving the penalized objective bit-identical, e.g. gate
     /// 1.368e-13 → 8.03e-14 → 7.32e-14 → 7.24e-14 → 6.86e-14 at objective
     /// 2.0876354128857729e3, each one a 13.5 s dense pencil eigendecomposition. The bands
@@ -326,9 +326,9 @@ impl SaeManifoldTerm {
     ///
     /// The evidence factor's Newton–Schur Tikhonov clamps a collapsed Schur eigenvalue up to
     /// `floor·λmax(S)` so the inner step's `Δβ` stays stable. A clamped solve is not `A⁻¹g`: on
-    /// the #2234 pin at ae0d368e20 (am12, job 1163931) 2221 of 2655 arrow trials clamped one
+    /// the #2234 pin at ae0d368e20 2221 of 2655 arrow trials clamped one
     /// Schur eigenvalue, exactly those were inexact (`‖A·step + g‖` 10³–10⁷ above band), and
-    /// without the clamp (am10 U, job 1162145) all 415 stepped trials were exact. The root step
+    /// without the clamp all 415 stepped trials were exact. The root step
     /// takes the exact Newton step or none, so this solve runs without the clamp.
     ///
     /// It is one factorization at ridge 0, never a ridge ladder. Every refusal the ladder
@@ -337,8 +337,8 @@ impl SaeManifoldTerm {
     /// found at a larger ridge is not one, so escalating only buys factorizations whose step
     /// is discarded. Through fe351790d4 the escalation ran anyway. On
     /// `planted_circle_multi_atom_threshold_gate_clears_startup_validation_1782` under an 1800 s
-    /// kill, 2233 arrow no-steps paid 16865 escalated factorizations (sw4s 1269414); as one
-    /// attempt they pay none and reach the same outer state (1269415).
+    /// kill, 2233 arrow no-steps paid 16865 escalated factorizations; as one attempt they pay none
+    /// and reach the same outer state.
     fn arrow_exact_root_step(
         exact: &ArrowSchurSystem,
         options: &ArrowSolveOptions,
@@ -649,7 +649,7 @@ impl SaeManifoldTerm {
     ///
     /// The refinement's gate asks only that each step contract the residual and not raise the
     /// objective past its cushion, so the phase can end at a state that is not a root. At
-    /// ae0d368e20 (am9, job 1161954, pre-search eval 18) it did: the committed step was exact,
+    /// ae0d368e20 (pre-search eval 18) it did: the committed step was exact,
     /// but at the refined state the weakest resolved curvature had fallen 33×, the next exact
     /// trial overshot, and the state published as the refined root had an exact `½λ²/scale`
     /// of 2.04e-8 while `½log|A|` fell 0.639. The refined state is therefore priced only if it
@@ -672,7 +672,7 @@ impl SaeManifoldTerm {
     /// (gam-ba) parked #2933 F08 stage-1 classification, applied at the refined root, without
     /// its weakly-identified-valley arm. That arm compares the gradient on directions below
     /// resolution with the rounding of their projection alone, `γ_dim·Σⱼ|Wⱼᵢgⱼ|`, and leaves
-    /// out the rounding of `g`'s own formation. Probe job 1245020 read what that omission does
+    /// out the rounding of `g`'s own formation. One run read what that omission does
     /// at the #2266 native fixture: states the refinement published at `‖g‖` 1e-19 to 1e-12
     /// (`½λ²/scale` ≤ 1e-31) carried a band coordinate equal to its own projection magnitude,
     /// `|cᵢ| ≈ Σⱼ|Wⱼᵢgⱼ|`, as rounding noise does, so the arm would have refused genuine roots.
@@ -952,7 +952,7 @@ mod evidence_root_gauge_projection_2822_tests {
     }
 
     /// The small-N circle's production seed, fitted at `θ = log λ_smooth = 15`: a decoder
-    /// smoothed nearly flat, so every row's phase curvature (≈ 7e-9, job 1186336) sits under
+    /// smoothed nearly flat, so every row's phase curvature (≈ 7e-9) sits under
     /// `factor_gauge_deflated_evidence_row`'s qualification bar and all 180 phase gauges are
     /// unit-pinned with no raw spectrum. Those pins stay in `A`, which is the configuration
     /// the crawl read. At `θ = 14` the rows are pinned spectrally instead, and `A` restores
@@ -1293,7 +1293,7 @@ mod evidence_root_gauge_projection_2822_tests {
     /// Negative control, the defect the band removes: from that root, the exact dense Newton
     /// step the phase would otherwise take leaves a gate that the strict `trial < gate`
     /// predicate calls a contraction, while the two gates' bands overlap. That is the commit
-    /// Slurm 1255806 measured 31 times in 59 on the `sae_ev_vs_k_frontier` K = 1 fits, with a
+    /// one run measured 31 times in 59 on the `sae_ev_vs_k_frontier` K = 1 fits, with a
     /// bit-identical objective, one dense pencil eigendecomposition each.
     #[test]
     fn root_phase_stops_at_its_gradient_rounding_floor_2822() {
@@ -1413,7 +1413,7 @@ mod evidence_root_gauge_projection_2822_tests {
     /// which never stops at a floor, so a floor stop here is the route's own band firing, and a
     /// finite positive band at a finite gate is the band existing. The state is the #2336
     /// `ard_saddle_state` (the tiny two-atom fixture with an amplitude-0.6 harmonic added to
-    /// its target), whose exact `A` is positive definite (probe 1336871), so the arrow route
+    /// its target), whose exact `A` is positive definite, so the arrow route
     /// has an exact Newton step to take.
     #[test]
     fn a_softmax_two_atom_root_ends_at_its_rounding_floor_2822() {

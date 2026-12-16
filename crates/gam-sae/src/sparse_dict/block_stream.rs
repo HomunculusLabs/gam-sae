@@ -513,7 +513,7 @@ fn profiled_scalar(old_gamma: f32, rss: f64, numerator: f64, denominator: f64) -
 /// span at `f32` rounding: on the Spark layer-18 fit
 /// every one of the 274 frame trials from epoch 2727 to 3000 was a rewrite of all
 /// 1024 blocks at projector displacement 6.19e-8, so backtracking never returned to
-/// the baseline and every residual stayed infinite (#2502, run 1165180). Here
+/// the baseline and every residual stayed infinite (#2502). Here
 /// backtracking ends at the baseline itself.
 fn bisect_frame_trial(
     baseline: &Array2<f32>,
@@ -1445,8 +1445,8 @@ impl BlockSparseStreamState {
             // the same band also counts the rounding of every row the passes share. On the
             // Spark layer-18 fit that bar (2.462e-6) refused, from epoch 3792 on, a step whose
             // paired decrease of 2.461e-6 cleared its own bar (7.7e-7) three times over, and
-            // the fit cycled at a frame residual of 1.163e-4 against 1e-4 (#2502, lane job
-            // 1248199). The profiled corpus decrease and its bar are still reported.
+            // the fit cycled at a frame residual of 1.163e-4 against 1e-4 (#2502).
+            // The profiled corpus decrease and its bar are still reported.
             let cells = (self.row_count * p).max(1) as f64;
             let resolution = cells.sqrt() * f64::EPSILON * baseline_rss.abs();
             let moves = &trial.moves;

@@ -177,7 +177,7 @@ fn large_k_sparse_fit_stays_fixed_width_and_never_materializes_dense_n_by_k() {
     // #2822: this used to be K = 256 into P = 8 with s = 4 over 96 rows. That shape
     // cannot become a model any more: every epoch the trainer revives the atoms no
     // row routes to, and a fit is returned only from an epoch with zero accepted
-    // births and a settled routing (the absolute fixed point, #2902). Pool job 578260
+    // births and a settled routing (the absolute fixed point, #2902). One run
     // at 078a8f339 read `InnerNonConvergence { epochs: 30, accepted_births: 12,
     // decoder_fixed_point_residual: 1.0, routing_residual: 1.048 }` on it, which is
     // production's intended answer to the K ≫ rank limit cycle. The storage contract

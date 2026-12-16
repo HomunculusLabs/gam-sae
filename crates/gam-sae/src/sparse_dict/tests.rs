@@ -298,7 +298,7 @@ fn fit_from_the_saved_seed_is_the_one_shot_fit_2283() {
 /// `1 − cos²` of order `(‖ε‖/‖x‖)² ≈ 1e-3`, against the `1e-9` tolerance. The earlier
 /// 3-epoch arm on the noise-free rows stopped being one once the code solve stopped
 /// amplifying rounding splits among their near-duplicate seeds. Those rows sit exactly
-/// on 16 lines and certify within three epochs (#2283, job 618419).
+/// on 16 lines and certify within three epochs (#2283).
 #[test]
 fn an_unconverged_over_complete_fit_is_refused_not_returned_2902() {
     let (k, p, n) = (64usize, 16usize, 1600usize);

@@ -23,8 +23,8 @@
 //! to 53.9 to 98.6, yet the criterion falls from 418.6 to 332.7 to −99.8. The
 //! outer search follows that fall to `log λ_smooth = 23.2`, where the inner solve
 //! stalls (`‖g‖ = 3.14` against tolerance 9.3e-5), so the terminal value-only
-//! certificate is `+∞` and nothing is minted (sae-finish probe 1338781 at
-//! `34ea9c6ca2`). ad-efs's design (#2822 comment 5721357089) attributes the
+//! certificate is `+∞` and nothing is minted (measured at `34ea9c6ca2`). The design in #2822
+//! (comment 5721357089) attributes the
 //! collapse preference to an unbounded per-row `½log κ` reward, which the bounded
 //! von Mises circle marginal removes; this pin is that marginal's acceptance case.
 

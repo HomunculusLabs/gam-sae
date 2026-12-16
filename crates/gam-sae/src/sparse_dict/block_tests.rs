@@ -1834,8 +1834,8 @@ fn a_block_fit_is_returned_only_from_a_certified_fixed_point_2902() {
 /// `f32` storage leaves frame rows orthonormal only to rounding. A coder that prices
 /// a block through `UᵀU` therefore moves whenever a frame is rewritten, even when the
 /// span does not, and on the Spark layer-18 fit that made the losing one-block swaps
-/// of every paired frame trial sum to up to 5.0e-4 against a 2.46e-6 bar (lane job
-/// 1229606). Doubling one stored row is exact in binary floating point and leaves the
+/// of every paired frame trial sum to up to 5.0e-4 against a 2.46e-6 bar.
+/// Doubling one stored row is exact in binary floating point and leaves the
 /// span bit for bit, so the coder must admit the same blocks and decode every row to
 /// the same loss, to the bit. The positive control prices the same supports through
 /// `UᵀU`, which the doubling moves.

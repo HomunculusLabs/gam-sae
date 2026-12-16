@@ -217,9 +217,9 @@ pub(crate) struct DecoderPriorBorderRemainderOp {
     /// the full β width, and the plan and projection those read never change after
     /// construction. `shifted_exact_newton_polish_trials` builds one exact-A system per
     /// polish step and every trial's Direct solve densifies its penalty operator, so
-    /// the trials of one step share this block. Job 623163 (`9908828ca`, the #2731
+    /// the trials of one step share this block. One run (`9908828ca`, the #2731
     /// cell, border 288) spent 16.1–17.5 s in each polish trial, against 0.86–1.12 s
-    /// in job 605564 at `b7945fab1`, before this remainder was composed.
+    /// in one run at `b7945fab1`, before this remainder was composed.
     dense: std::sync::OnceLock<Array2<f64>>,
     /// #2627 — the operator's norm majorant `max(|E|, |E|ᵀ) + max(|B|, |B|ᵀ)`, built
     /// once from the dense border forms of its exact leg `E` and majorizer leg `B`.
@@ -2714,7 +2714,7 @@ impl SaeManifoldTerm {
                 // only the live carriers, in the same order, is bit-identical. A border
                 // probe of the dense exact-A build lifts one border coordinate into one
                 // atom block, so it pays for the carriers incident to that atom instead
-                // of every realized edge's `2·M·p` run. Job 578261's dense perf window
+                // of every realized edge's `2·M·p` run. One run's dense perf window
                 // read this function at 21.33 % of self time.
                 let mut live_carriers: Vec<usize> = Vec::with_capacity(ne);
                 let mut dots: Vec<f64> = Vec::with_capacity(ne);
@@ -2786,7 +2786,7 @@ impl SaeManifoldTerm {
                 // entry bit-identical, and the edge is skipped. A border probe of the
                 // dense exact-A build lifts one border coordinate into one atom block,
                 // so it pays only the edges incident to that atom rather than every
-                // realized edge. Job 539190's dense perf window read `matrixmultiply`
+                // realized edge. One run's dense perf window read `matrixmultiply`
                 // kernels at 68.5 % and this function at 12.67 % of self time.
                 let live_j = *live_blocks[edge.j].get_or_insert_with(|| {
                     (off_j..off_j + edge.run_j.len()).any(|idx| v[idx] != 0.0)

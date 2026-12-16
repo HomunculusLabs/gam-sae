@@ -1460,7 +1460,7 @@ mod tests {
         // each f32 coordinate, and that perturbation can move where Geyer's initial
         // positive sequence truncates inside `autocorr_ess`, a step change in
         // `n_eff`: at 7ad913f69 a ×10 rescale moved the margin from 982.2667 to
-        // 983.2777 (census job 505903). That is sensitivity to input rounding, not
+        // 983.2777. That is sensitivity to input rounding, not
         // scale dependence.
         let mut scaled = coords.clone();
         scaled.mapv_inplace(|v| v * 16.0);

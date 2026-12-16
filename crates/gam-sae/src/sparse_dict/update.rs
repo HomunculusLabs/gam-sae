@@ -451,7 +451,7 @@ fn route_and_code_retaining_descent(
 /// by the solve's arithmetic, so a solve in another order (route order, or sorted
 /// order) moves the coordinates without moving the reconstruction. Rows at a
 /// routing tie then toggle between two splits every epoch, and the routing residual
-/// never settles at a fixed decoder (job 608885, `large_k_fit_reports_admitted_route_stats_and_is_reproducible`:
+/// never settles at a fixed decoder (`large_k_fit_reports_admitted_route_stats_and_is_reproducible`:
 /// decoder residual 3e-15, routing residual 5.6e-4..8.0e-4 over its continuation).
 fn descent_support(
     row: ArrayView1<'_, f32>,
@@ -885,7 +885,7 @@ fn run_from_decoder(
             // steps lower (#2283). Inside that band the two decoders are one state to
             // f32, and restarting there traded the MOD path for a single sweep from
             // the old rows on rounding noise: the continuation crawled at ~5e-9 EV per
-            // epoch and never certified (job 602679, returned_ev_is_fresh_code_ev).
+            // epoch and never certified (returned_ev_is_fresh_code_ev).
             let [certified, polished] =
                 fixed_code_losses(certified_decoder.view(), decoder.view(), &normal_eq);
             if certified.0 + certified.1 < polished.0 - polished.1 {
@@ -1742,7 +1742,7 @@ fn validate(
 /// already sit. Splitting an atom into two children along its members' leading residual
 /// direction starts both children inside the cluster they will share. Seeding new capacity
 /// on the largest-residual rows instead places atoms on outliers, and the relaxation then
-/// needs many epochs (job 648726: the torus K=8 rung of
+/// needs many epochs (the torus K=8 rung of
 /// `spectrometer_recovers_torus_dimension_two` is still reassigning rows after 30 epochs).
 ///
 /// For an atom `d` with members `x_i`, `v` is the leading direction of the residuals
@@ -2020,7 +2020,7 @@ fn complete_decoder_seed(x: ArrayView2<'_, f32>, decoder: &mut Array2<f32>, pref
                 // interleaved sum, so `projection` is exactly −1 and every residual
                 // coordinate is exactly zero. A fused multiply-add adds nothing to
                 // that, and without an `fma` target feature it was a libm call per
-                // coordinate (#2283, job 1101752).
+                // coordinate (#2283).
                 let projection = interleaved_dot(xi, prev) / previous_norm2;
                 let d2 = interleaved_residual_energy(xi, prev, projection);
                 if d2 < *md {
@@ -5548,7 +5548,7 @@ mod exact_solve_tests {
     /// block `A = [[1, 1], [1, 1]]`. A ridge inside the diagonal's own rounding
     /// band (`1 + ρ` rounds to `1`) leaves the second pivot at exactly zero, so
     /// the small-component Cholesky declines, as it did at the selected shared
-    /// ρ = 4.6e-16 on job 531890's fixture sweep. The same component must then be
+    /// ρ = 4.6e-16 on one run's fixture sweep. The same component must then be
     /// solved by block CG and certified by its own residual. The right-hand side
     /// lies in the range of `A`, and the seed is zero, which is what a no-op would
     /// leave behind.

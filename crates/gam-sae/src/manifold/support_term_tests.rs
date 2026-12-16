@@ -1168,7 +1168,7 @@ fn support_outer_fixture_2933() -> (SaeSupportSparseTerm, Array2<f64>, Vec<f64>,
 /// runs on to a state whose gradient is round-off. There `‖g − AΔ‖ ≤ √ε‖g‖` is
 /// unreachable: with the floor removed, `support_penalized_deviance_derivative_
 /// equals_penalty_energy` (same fixture and tolerance) refused at ‖g‖ 3.2e-15 against
-/// a rounding band of 1.7e-15, relative residual 3.3e-3 (job 1117261). Only the
+/// a rounding band of 1.7e-15, relative residual 3.3e-3. Only the
 /// rounding floor `β_g + γ_dim·‖A‖·‖Δ‖` certifies that state. At
 /// `fixed_point_tolerance()` the certificate already passed above round-off, so this
 /// test passed with the floor removed and did not pin it (same job).
@@ -1541,8 +1541,8 @@ fn dense_pencil_by_column_probes(
 /// 1.6e-13, while the exact block carries the residual curvature `−r·f'' = 4π²` less
 /// the prior's `1`. Preconditioned by `B⁻¹`, such a row was amplified by the
 /// reciprocal of its majorizer block, and flexible GMRES could not certify: the
-/// two-circle Tier-2 witness had `B = 5.8e-14` against `A = 12.4` (lane probe
-/// 1249076). The exact-A preconditioner's row block `B_i + (A_i − B_i)_+` is `A_i`
+/// two-circle Tier-2 witness had `B = 5.8e-14` against `A = 12.4`.
+/// The exact-A preconditioner's row block `B_i + (A_i − B_i)_+` is `A_i`
 /// there.
 #[test]
 fn exact_newton_displacement_solves_at_a_row_the_majorizer_does_not_curve_2933_f08() {

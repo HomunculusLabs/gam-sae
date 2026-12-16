@@ -336,7 +336,7 @@ fn a_band_direction_yields_the_complement_step_and_is_counted_by_the_root_refine
 /// the direction is retained and never priced as a basin. The same curvature along an
 /// undeclared direction, whose metric carries only its measured raw curvature, is a resolved
 /// negative direction, and without a clamp the basin refuses it. An exact symmetry is declared,
-/// not inferred from its sign. The curvature is the one routes' diagnostic 1149614 read on the
+/// not inferred from its sign. The curvature is the one a diagnostic of the routes read on the
 /// support fixture's frozen evidence leg (`h = 1e−5`, isotropic plane ARD `[1.0, 1.0]`), where
 /// an undeclared plane rotation refused as a saddle and `[1.0, 1.5]` removed the null.
 #[test]

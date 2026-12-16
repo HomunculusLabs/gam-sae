@@ -820,7 +820,7 @@ mod tests {
         // so it reports that head stationary. The REML evidence prices the unused
         // harmonics through their roughness instead of their count: measured on this
         // seed, the margin is +121 nats for the biased head and −31 nats for the
-        // stationary one, each against a resolution below 1e-9 (#2946, job 1170868).
+        // stationary one, each against a resolution below 1e-9 (#2946).
         let grid: Vec<f64> = (0..24).map(|index| index as f64 / 24.0).collect();
         let noise = seeded_standard_normals(grid.len() * grid.len(), 2946);
         let head = |bias: f64| {

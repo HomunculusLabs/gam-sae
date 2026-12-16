@@ -242,10 +242,10 @@ fn write_unit_columns(columns: ArrayView2<'_, f64>, mut rows: ArrayViewMut2<'_, 
 /// bring the certificate closer, since the block already passes it, but it shifts the
 /// conditional optimum of every block that shares its rows. On the Spark layer-18 fit
 /// 1021 of 1024 blocks sat below a 1e-4 bar (median 5.7e-7) while 89 to 517 blocks still
-/// moved per trial (lane job 1229606), and the largest residual above it fell only 0.17%
+/// moved per trial, and the largest residual above it fell only 0.17%
 /// per epoch. Moving only blocks above the bar certified the fit 8 epochs after the saved
-/// epoch-3360 state, against 530 epochs when every block moved (#2502, lane jobs 1255653
-/// and 1250595). A kept block's stationarity is read again every pass, so a block its
+/// epoch-3360 state, against 530 epochs when every block moved (#2502).
+/// A kept block's stationarity is read again every pass, so a block its
 /// neighbors push back above the bar moves again.
 pub(super) fn ritz_tied_frame_step(
     current: ArrayView2<'_, f32>,
@@ -372,8 +372,8 @@ pub(super) fn ritz_tied_frame_step(
     // stored frame is the same span rewritten at f32 rounding, not a step the stored
     // rows resolve, and a paired trial would price only that rewrite. Keep the stored
     // bits. On the Spark layer-18 fit the trials of epochs 2661-2672 rewrote 1013 to
-    // 1021 of the 1024 blocks (#2502, lane job 1196792); keeping the unresolved ones
-    // left 89 to 517 moved per trial (lane job 1229606).
+    // 1021 of the 1024 blocks (#2502); keeping the unresolved ones
+    // left 89 to 517 moved per trial.
     if stored_projector_distance(current, proposal.view())? <= STORED_FRAME_RESOLUTION {
         proposal.assign(&current);
         write_unit_columns(tangent.view(), next_directions.slice_mut(s![..b, ..]));

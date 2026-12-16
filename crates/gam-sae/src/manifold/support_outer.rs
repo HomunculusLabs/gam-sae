@@ -548,7 +548,7 @@ fn penalty_spectrum(
 /// #2576: the evidence quotient for atoms no row selects. Such an atom's decoder
 /// block in the reduced Schur is exactly `λ S ⊗ I_p`, decoupled from every row and
 /// every other atom, so its penalty's null space is a border direction nothing
-/// identifies (job 631950: spectrum [-2.26e-13, 1.40e3], atom 10 selected by no row).
+/// identifies (spectrum [-2.26e-13, 1.40e3], atom 10 selected by no row).
 /// The quotient pins those directions, where they add `log 1 = 0`. On its range the
 /// atom adds p times the log pseudo-determinant of `λS` to `log|S|`, and the penalty
 /// log pseudo-determinant adds the same amount, so it cancels. Null modes are counted on the rule
@@ -831,7 +831,7 @@ impl SaeSupportOuterObjective {
         // direction. Under `UnitDeflation` both lanes pin it to unit stiffness, `log 1 = 0`: the
         // dense route off its eigendecomposition (024816108), the rational route through its Ritz
         // conditioning (e8fa40de7). `PositiveDefinite` refused it instead: the pair-chart ring fit
-        // in job 623388 stopped on the spectrum [-6.161538e-16, 2.584721e1] (dim 24) (#2576).
+        // in one run stopped on the spectrum [-6.161538e-16, 2.584721e1] (dim 24) (#2576).
         let options = ArrowSolveOptions::inexact_pcg()
             .with_evidence_unit_deflation(gam_solve::arrow_schur::SPECTRAL_DEFLATION_REL_FLOOR);
         // #2731: where the dense `k × k` reduced Schur's complete eigensystem fits the
@@ -881,7 +881,7 @@ impl SaeSupportOuterObjective {
             Ok(evaluation) => (evaluation.log_det_tt, evaluation.log_det_schur),
             Err(error) => {
                 drop(lane.take_logdet_derivative_bundle());
-                // #2576: job 627150 refused here after an adopted support move, on a
+                // #2576: one run refused here after an adopted support move, on a
                 // reduced Schur with a null eigenvalue at roundoff. An atom no row
                 // selects leaves a decoder block that holds only its penalty, whose
                 // null space the data cannot identify, so the refusal names them.
@@ -2844,13 +2844,13 @@ mod tests {
     /// each exact reference certifies its inner fixed point to the tolerance production
     /// derives ([`SaeSupportSparseTerm::fixed_point_tolerance`]), as
     /// [`run_sae_support_outer`] does: the fixture's `1e-9` sits below this objective's
-    /// resolution (`√(√2·ε) ≈ 1.8e-8` for two response cells), and job 1144425 saw seed
+    /// resolution (`√(√2·ε) ≈ 1.8e-8` for two response cells), and one run saw seed
     /// 3 refuse there on a Newton displacement of `4.2e-8` against a bound of `4.9e-9`
     /// with decrement² `2.9e-17`.
     ///
     /// The fixture's border is 6, so a probe's gradient sample takes only a few values,
-    /// and an unseen block can land on the exact gradient by sign balance alone. Job
-    /// 1129657 found exactly that at the former single seed: one group's 64 samples took
+    /// and an unseen block can land on the exact gradient by sign balance alone. One run
+    /// found exactly that at the former single seed: one group's 64 samples took
     /// one value, the other's two, the unseen block balanced, and its estimate matched
     /// the exact gradient to 1e-9. The exact check was then a consequence of the
     /// acceptance, and its allowance `b + 3(‖Pσ_seen‖ + ‖Pσ'‖)` was wider than any error
@@ -2860,12 +2860,12 @@ mod tests {
     ///
     /// The claim concerns published points. A search whose inner fixed point stops at a
     /// resolved stationary saddle it cannot leave publishes nothing, and that typed
-    /// refusal is the inner solve's policy (#2634), not this lane's. Job 1148238 saw seed
+    /// refusal is the inner solve's policy (#2634), not this lane's. One run saw seed
     /// 3 end there on this two-row fixture (generalized curvature `-1.07e-7`, no
     /// representable decrease along either sign of the mode). Such seeds are printed and
     /// counted against an allowance of `seeds − 10`, because the nine-in-ten coverage bar
     /// admits a miss only from ten published points; every other error fails the test.
-    /// Job 1155191 printed the escape mode at each of the four refusals (seeds 3, 13, 14,
+    /// One run printed the escape mode at each of the four refusals (seeds 3, 13, 14,
     /// 27; curvature `-1.06e-7` to `-1.12e-7`): 97% of it is the plane atom's decoder and
     /// 24% the plane's coordinate, and its share inside the one rotation generator with a
     /// minimum-norm decoder compensation (rank 1/3 on the plane's single active row) is
