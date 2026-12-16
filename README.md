@@ -30,7 +30,7 @@ The Python package needs `gamfit` built from the same gam commit, and torch for
 `gam_sae.torch`:
 
 ```sh
-pip install "gamfit @ git+https://github.com/SauersML/gam.git@18b0e09240cc0fb6b232b95b76842aad89cfa80e"
+pip install "gamfit @ git+https://github.com/SauersML/gam.git@a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
 pip install .
 ```
 
