@@ -806,8 +806,7 @@ pub struct SaeManifoldTerm {
     /// weight) — the joint fit never reads it, so `None` is the ordinary path,
     /// bit-for-bit unchanged. Carried across clones like the behavior block.
     pub(crate) crosscoder_layout: Option<crate::manifold::CrosscoderLayout>,
-    /// #2023 C4 — the manifold-tier analogue of [`crate::tiered::Tier0Mean`]: the
-    /// single shared mean μ (length `p`) that carries the global DC for THIS term.
+    /// #2023 C4 — the single shared mean μ (length `p`) that carries the global DC for THIS term.
     /// `None` (the default) ⇒ the historical, bit-for-bit path (no Tier-0; every
     /// atom is free to smear a piece of the mean through its constant basis column).
     /// `Some(μ)` ⇒ the atoms are fit against the de-meaned target `Z − μ` and the

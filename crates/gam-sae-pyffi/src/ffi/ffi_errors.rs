@@ -331,8 +331,8 @@ where
 
 pub(crate) fn detach_py_result<T, F>(py: Python<'_>, context: &'static str, f: F) -> PyResult<T>
 where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send,
+    F: FnOnce() -> Result<T, String> + Send,
 {
     match detach_catching(py, f) {
         Ok(Ok(value)) => Ok(value),

@@ -17,7 +17,6 @@ pub mod corpus;
 pub mod description_length;
 pub mod dictionary;
 mod discrete_fourier;
-pub mod dual_certificate;
 pub mod effect_weight;
 pub mod encode;
 pub mod executed_transport;
@@ -35,15 +34,10 @@ pub mod native_code_source;
 pub mod null_battery;
 pub mod null_sampler;
 pub use gam_response as response;
-pub mod routability;
 pub mod row_jet_program;
 pub mod rows;
 pub mod saebench_metrics;
-pub mod sparse_dict;
-pub mod spectrometer;
 pub mod structure_harvest;
-pub mod super_resolution;
-pub mod tiered;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

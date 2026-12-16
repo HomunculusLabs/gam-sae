@@ -752,6 +752,9 @@ class TypeMapper:
             if dtype not in _NUMPY_DTYPE:
                 raise ValueError(f"{ty.origin}: no numpy dtype for array element {dtype}")
             return f"NDArray[{_NUMPY_DTYPE[dtype]}]"
+        if re.fullmatch(r"PyArrayLike(?:[0-6]|Dyn)?", name):
+            # Extraction calls `numpy.asarray`, with a cast if `AllowTypeChange` is given.
+            return "ArrayLike"
         if name in ("Vec", "[]"):
             (element,) = args
             if element.name == "u8":
@@ -894,7 +897,7 @@ from collections.abc import Sequence
 from typing import Any, ClassVar, final
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 '''
 
 PROTOCOL_HEADER = '''\
@@ -914,7 +917,7 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from . import _rust
 '''

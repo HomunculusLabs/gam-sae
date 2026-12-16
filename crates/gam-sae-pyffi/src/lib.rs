@@ -6,6 +6,7 @@
 //! dependency of this extension.
 
 mod dense_linalg_ffi;
+mod dictionary_ffi;
 mod ffi;
 mod inference;
 mod manifold;

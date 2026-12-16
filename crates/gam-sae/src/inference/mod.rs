@@ -17,7 +17,6 @@ pub mod contracts;
 pub mod cross_model_transport;
 pub use gam_response::intervention_shard;
 pub mod layer_transport;
-pub mod sparse_audit;
 pub mod steering;
 pub mod transport_class;
 

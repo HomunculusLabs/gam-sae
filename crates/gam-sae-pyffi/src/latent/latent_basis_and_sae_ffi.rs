@@ -284,7 +284,7 @@ fn sae_manifold_fit_inner<'py>(
         gam_sae::manifold::SaeFitOutcome::Null(report) => {
             let out = PyDict::new(py);
             out.set_item("model_kind", "tier0_null")?;
-            out.set_item("training_mean", report.tier0.mean.into_pyarray(py))?;
+            out.set_item("training_mean", report.training_mean.into_pyarray(py))?;
             out.set_item("fitted", report.fitted.into_pyarray(py))?;
             out.set_item("residual_sum_squares", report.residual_sum_squares)?;
             out.set_item("reconstruction_r2", report.reconstruction_r2)?;
