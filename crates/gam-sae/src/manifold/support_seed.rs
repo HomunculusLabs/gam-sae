@@ -62,8 +62,7 @@ pub struct SaeSupportTermSeedReport {
 fn planner_design_rows(kind: &SaeAtomBasisKind) -> usize {
     if matches!(
         kind,
-        SaeAtomBasisKind::Duchon
-            | SaeAtomBasisKind::Linear
+        SaeAtomBasisKind::Linear
             | SaeAtomBasisKind::EuclideanPatch
             | SaeAtomBasisKind::Poincare
     ) {
@@ -109,6 +108,15 @@ fn effective_atom(
                 ));
             }
             2
+        }
+        // No penalty reaches the constant and linear rows of its decoder, so its coordinate can
+        // shrink for ever while they grow: the fit stays, the prior falls, and no state is a
+        // minimum.
+        SaeAtomBasisKind::Duchon => {
+            return Err(format!(
+                "build_sae_support_seed: atom {atom}: a Duchon atom has no scale of its own; use \
+                 'euclidean'"
+            ));
         }
         SaeAtomBasisKind::Cylinder | SaeAtomBasisKind::FiniteSet => {
             return Err(format!(

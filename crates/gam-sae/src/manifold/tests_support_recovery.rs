@@ -463,26 +463,24 @@ fn support_term_keeps_the_scale_of_an_arc() {
     });
     let mut cases = Cases::default();
     for seed in SEEDS {
-        for basis in ["euclidean", "duchon"] {
-            cases.check(
-                &format!("arc {basis} seed={seed}"),
-                fit(arc.view(), basis, 1, 1, seed).map(|fit| {
-                    let ev = global_ev(arc.view(), fit.fitted.view());
-                    let coords = coordinates(&fit, 0);
-                    let rms = coords.std_axis(ndarray::Axis(0), 0.0)[0];
-                    let decoder = fit.outer.term.atoms[0].decoder_coefficients();
-                    let largest = decoder.iter().fold(0.0_f64, |top, value| top.max(value.abs()));
-                    (
-                        ev > 0.95 && rms > 0.05,
-                        format!(
-                            "ev={ev:.4} coordinate rms={rms:.3e} largest coefficient={largest:.3e} \
-                             precision={:?} smoothing={:?}",
-                            fit.outer.ard_precisions[0], fit.outer.lambda_smooth
-                        ),
-                    )
-                }),
-            );
-        }
+        cases.check(
+            &format!("arc seed={seed}"),
+            fit(arc.view(), "euclidean", 1, 1, seed).map(|fit| {
+                let ev = global_ev(arc.view(), fit.fitted.view());
+                let coords = coordinates(&fit, 0);
+                let rms = coords.std_axis(ndarray::Axis(0), 0.0)[0];
+                let decoder = fit.outer.term.atoms[0].decoder_coefficients();
+                let largest = decoder.iter().fold(0.0_f64, |top, value| top.max(value.abs()));
+                (
+                    ev > 0.95 && rms > 0.05,
+                    format!(
+                        "ev={ev:.4} coordinate rms={rms:.3e} largest coefficient={largest:.3e} \
+                         precision={:?} smoothing={:?}",
+                        fit.outer.ard_precisions[0], fit.outer.lambda_smooth
+                    ),
+                )
+            }),
+        );
     }
     cases.finish();
 }

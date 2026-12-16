@@ -61,10 +61,10 @@ def fit_manifold(
 ) -> ManifoldSAE:
     """Fit ``n_atoms`` curves and surfaces, of which ``active`` explain each row.
 
-    ``shape`` is one name for all atoms or one per atom: ``circle``, ``sphere``, ``torus``, ``projective_plane``,
-    ``klein_bottle``, ``mobius``, ``linear``, ``euclidean``, ``duchon``, ``poincare``, or
-    ``auto``, which starts equal parts linear, euclidean and circle. ``dim`` is the
-    dimension of the flat shapes and the number of harmonics of a circle. The smoothing
+    ``shape`` is one name for all atoms or one per atom: ``circle``, ``sphere``, ``torus``,
+    ``projective_plane``, ``klein_bottle``, ``mobius``, ``linear``, ``euclidean``,
+    ``poincare``, or ``auto``, which starts equal parts linear, euclidean and circle. ``dim``
+    is the dimension of the flat shapes and the number of harmonics of a circle. The smoothing
     of each atom is chosen by marginal likelihood.
     """
 
