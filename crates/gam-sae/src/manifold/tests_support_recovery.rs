@@ -351,6 +351,47 @@ fn support_term_recovers_the_circle_and_torus_fixtures() {
     cases.finish();
 }
 
+/// A curved arc drawn by one atom on a line. The fit does not change when the coordinate
+/// shrinks and the decoder's linear row grows to match, so only the penalty on that row stops
+/// the coordinate prior from shrinking the coordinate towards zero.
+#[test]
+fn support_term_keeps_the_scale_of_an_arc() {
+    let arc = Array2::from_shape_fn((160, 6), |(row, column)| {
+        let t = 3.0 * uniform(row, 7) - 1.5;
+        let signal = match column {
+            0 => t,
+            1 => 0.6 * t * t,
+            2 => 0.3 * (2.0 * t).sin(),
+            _ => 0.0,
+        };
+        signal + 0.03 * deterministic_circle_noise(row, column)
+    });
+    let mut cases = Cases::default();
+    for seed in SEEDS {
+        for basis in ["euclidean", "duchon"] {
+            cases.check(
+                &format!("arc {basis} seed={seed}"),
+                fit(arc.view(), basis, 1, 1, seed).map(|fit| {
+                    let ev = global_ev(arc.view(), fit.fitted.view());
+                    let coords = coordinates(&fit, 0);
+                    let rms = coords.std_axis(ndarray::Axis(0), 0.0)[0];
+                    let decoder = fit.outer.term.atoms[0].decoder_coefficients();
+                    let largest = decoder.iter().fold(0.0_f64, |top, value| top.max(value.abs()));
+                    (
+                        ev > 0.95 && rms > 0.05,
+                        format!(
+                            "ev={ev:.4} coordinate rms={rms:.3e} largest coefficient={largest:.3e} \
+                             precision={:?} smoothing={:?}",
+                            fit.outer.ard_precisions[0], fit.outer.lambda_smooth
+                        ),
+                    )
+                }),
+            );
+        }
+    }
+    cases.finish();
+}
+
 fn uniform(row: usize, stream: usize) -> f64 {
     let hash = splitmix64_hash(splitmix64_hash(row as u64) ^ stream as u64);
     (hash >> 11) as f64 / (1_u64 << 53) as f64
