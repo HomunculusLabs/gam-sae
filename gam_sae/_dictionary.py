@@ -50,21 +50,6 @@ class Dictionary:
         """``decode(encode(X))``."""
         return self.decode(self.encode(X))
 
-    def shapes(
-        self, X: ArrayLike, *, false_positive_rate: float = 0.01, seed: int = 0
-    ) -> dict[int, _rust.Shape]:
-        """What the codes of each block of two atoms trace: a ring, a line, or nothing.
-
-        See :func:`shape_of`. A block is only used on rows where its codes are large, which
-        alone would look like a ring. That effect is taken out first. On structureless
-        activations, a share ``false_positive_rate`` of the blocks is given a shape. Blocks
-        that fewer than 12 rows use are left out.
-        """
-        shapes = _rust.block_shapes(
-            X, self.mean, self.decoder, *self.encode(X), false_positive_rate, seed
-        )
-        return {block: shape for block, shape in enumerate(shapes) if shape is not None}
-
     def save(self, path: str | Path) -> None:
         """Write the model as a NumPy ``.npz`` archive."""
         with open(path, "wb") as file:

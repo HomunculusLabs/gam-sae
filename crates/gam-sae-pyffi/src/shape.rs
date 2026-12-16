@@ -1,7 +1,6 @@
 //! What a cloud of points traces.
 
 use crate::{Matrix, detached, value_error};
-use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::prelude::*;
 
 #[pyclass(module = "gam_sae", frozen, get_all)]
@@ -52,39 +51,5 @@ pub(crate) fn shape_of(
         gam_sae::shape::shape_of(points, false_positive_rate, seed)
     })
     .map(Shape::from)
-    .map_err(value_error)
-}
-
-/// The shape of every block, or `None` where it cannot be judged.
-#[pyfunction]
-pub(crate) fn block_shapes<'py>(
-    py: Python<'py>,
-    x: Matrix<'py, f32>,
-    mean: PyReadonlyArray1<'py, f32>,
-    decoder: PyReadonlyArray2<'py, f32>,
-    blocks: PyReadonlyArray2<'py, u32>,
-    codes: PyReadonlyArray3<'py, f32>,
-    false_positive_rate: f64,
-    seed: u64,
-) -> PyResult<Vec<Option<Shape>>> {
-    let (rows, mean, decoder) = (x.as_array(), mean.as_array(), decoder.as_array());
-    let (blocks, codes) = (blocks.as_array(), codes.as_array());
-    detached(py, || {
-        gam_sae::shape::block_shapes(
-            rows,
-            mean,
-            decoder,
-            blocks,
-            codes,
-            false_positive_rate,
-            seed,
-        )
-    })
-    .map(|shapes| {
-        shapes
-            .into_iter()
-            .map(|shape| shape.map(Shape::from))
-            .collect()
-    })
     .map_err(value_error)
 }

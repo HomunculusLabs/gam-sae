@@ -3,7 +3,7 @@
 :func:`fit_dictionary` explains each activation by a few blocks of atoms.
 :func:`fit_manifold` explains it by points on a few learned curves and surfaces,
 such as circles for days of the week, and can move a point along its curve.
-:func:`shape_of` tells what a cloud of codes traces, or that it traces nothing.
+:func:`shape_of` tells what a cloud of points traces, or that it traces nothing.
 :mod:`gam_sae.torch` reads activations out of a PyTorch model, writes changed ones
 back, and measures what the change does to the output.
 

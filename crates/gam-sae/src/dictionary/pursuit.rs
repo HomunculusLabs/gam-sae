@@ -12,7 +12,7 @@ use rayon::prelude::*;
 
 /// Below this share of its own squared length, what an atom adds to the atoms
 /// already picked is lost in single precision.
-pub(crate) const DEPENDENT: f64 = 1.0e-6;
+const DEPENDENT: f64 = 1.0e-6;
 
 /// Numbers handled together, so that they stay in the first-level cache.
 const CACHED: usize = 4096;

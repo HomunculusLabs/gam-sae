@@ -43,9 +43,6 @@ use rayon::prelude::*;
 use statrs::function::gamma::ln_gamma;
 use std::f64::consts::{PI, TAU};
 
-mod codes;
-pub use codes::block_shapes;
-
 /// An EM fit ends when a pass adds less than this to the log likelihood. Verdicts turn on whole nats.
 const TOLERANCE: f64 = 1e-3;
 
