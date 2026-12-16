@@ -37,7 +37,6 @@ fn fit_sparse(
         atom_dim: vec![dim; k],
         support_k,
         initial_smoothness: 1.0,
-        trust_radius: 1.0,
         random_state,
     })
 }
@@ -159,7 +158,6 @@ fn support_fit_is_the_same_in_any_units() {
                     centered.view(),
                     &fit.outer.ard_precisions,
                     fit.outer.noise_precision,
-                    1.0,
                 )
                 .map_err(|error| format!("new rows: {error}"))?;
             let new_rows_ev = global_ev(centered.view(), routed.reconstruct()?.view());
@@ -410,7 +408,6 @@ fn support_term_recovers_more_circles_than_columns() {
                         centered.view(),
                         &fit.outer.ard_precisions,
                         fit.outer.noise_precision,
-                        1.0,
                     )?;
                     let placed_ev = global_ev(centered.view(), placed.reconstruct()?.view());
                     let assignment = &fit.outer.term.assignment;

@@ -115,51 +115,62 @@ fn frozen_decoder_solve_keeps_a_row_no_step_can_improve_2469() {
     let tolerance = term.fixed_point_tolerance();
     let gradient = 1.0e8 * (target[[0, 0]] + target[[0, 1]]);
     assert!(gradient > 2.0 * tolerance, "the row must miss the tolerance; gradient {gradient:.3e}");
-    let sweeps = term
-        .solve_coordinates(target.view(), &[vec![0.0]], tolerance, 1.0)
+    term.solve_coordinates(target.view(), &[vec![0.0]])
         .expect("a row at the limit of its rounding is solved");
-    assert_eq!(sweeps, 1);
     assert_eq!(term.assignment.coords_row(0), [0.0]);
 }
 
-/// #2469 (SPEC rule 23): the frozen-decoder solve has no sweep budget. One row on a
-/// linear chart, decode `f(t) = t`, starts at `t = 0` against target `4`, and a trust
-/// radius of `1e-2` moves it at most `1e-2` per sweep. It cannot come near the
-/// minimizer before sweep 400, so it must certify well past the 256 sweeps the engine
-/// budget used to allow.
+/// The width of a Möbius band ends at 1. With this decoder its image is a disc of radius 1. A
+/// row beyond the rim must come to rest on it, at the angle nearest to the row, and must not
+/// count what still pulls it outward. A row inside must leave the rim.
 #[test]
-fn frozen_decoder_solve_certifies_a_slow_row_past_256_sweeps_2469() {
+fn a_coordinate_stops_at_the_end_of_its_interval_and_leaves_it_again() {
     let evaluator: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
+        Arc::new(crate::basis::MobiusHarmonicEvaluator::new(1, 1).expect("band"));
+    // The basis is `1`, `w sin πs` and `w cos πs`.
     let atoms = vec![atom(
-        "slow-line",
-        SaeAtomBasisKind::Linear,
-        1,
+        "band",
+        SaeAtomBasisKind::Mobius,
+        2,
         evaluator,
-        &[0.0],
-        array![[0.0], [1.0]],
+        &[0.0, 0.0],
+        array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
     )];
     let state = SaeAssignmentState::from_topk_support_heterogeneous(
+        2,
         1,
         1,
-        1,
-        vec![SaeAssignmentAtomSpec::euclidean(1)],
-        vec![vec![0]],
-        vec![vec![0.0]],
+        vec![SaeAssignmentAtomSpec {
+            latent_dim: 2,
+            manifold: SaeAtomBasisKind::Mobius.latent_manifold(2),
+            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+        }],
+        vec![vec![0]; 2],
+        vec![vec![0.2, 0.5], vec![0.6, 1.0]],
     )
     .expect("state");
     let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let target = array![[4.0_f64]];
-    let ard = vec![vec![1.0e-6_f64]];
-    let tolerance = term.fixed_point_tolerance();
-    let sweeps = term
-        .solve_coordinates(target.view(), &ard, tolerance, 1.0e-2)
-        .expect("a slow row is solved");
-    assert!(
-        sweeps > 256,
-        "a row limited to 1e-2 per sweep needs over 400 sweeps to reach t near 4; \
-         stopped after {sweeps}"
-    );
+    let (angles, radii) = ([0.3_f64, 0.7], [2.0_f64, 0.7]);
+    let target = Array2::from_shape_fn((2, 2), |(row, column)| {
+        let (sine, cosine) = (std::f64::consts::PI * angles[row]).sin_cos();
+        radii[row] * [sine, cosine][column]
+    });
+    let ard = vec![vec![0.0; 2]];
+    let left = term
+        .solve_coordinates(target.view(), &ard)
+        .expect("both rows are solved");
+    for (row, width) in [1.0_f64, 0.7].into_iter().enumerate() {
+        let point = term.assignment.coords_row(row);
+        assert!((point[0] - angles[row]).abs() < 1.0e-6, "row {row}: angle {}", point[0]);
+        assert!((point[1] - width).abs() < 1.0e-6, "row {row}: width {}", point[1]);
+    }
+    assert!((left[0] - 0.5).abs() < 1.0e-9 && left[1] < 1.0e-9, "{left:?}");
+    let gradient = term
+        .linearize(target.view(), &[1.0], &ard)
+        .expect("linearized fit")
+        .gradient()
+        .t;
+    assert!(gradient.iter().all(|value| value.abs() < 1.0e-5), "{gradient}");
 }
 
 /// #2634 second-order gate: a periodic chart can be first-order attracted
@@ -210,7 +221,7 @@ fn exact_generalized_mode_escapes_a_periodic_saddle_2634() {
         .penalized_objective(target.view(), &lambda, &ard)
         .expect("saddle objective");
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, 1.0e-8, 1.0)
+        .solve_fixed_point(target.view(), &lambda, &ard, 1.0e-8)
         .expect("the solve leaves the saddle");
     assert!(report.objective < before);
     let coordinate = term.assignment.coords_row(0)[0];
@@ -291,7 +302,7 @@ fn placed_rows_find_their_own_circles() {
     let target = build(0.03).reconstruct().expect("new rows");
     let prior = vec![vec![0.0]; circles];
     let place = |target: ArrayView2<'_, f64>| {
-        fitted.place_rows(target, &prior, 1.0e4, 1.0).expect("placed rows")
+        fitted.place_rows(target, &prior, 1.0e4).expect("placed rows")
     };
     let placed = place(target.view());
     for (row, support) in supports.iter().enumerate() {
@@ -569,7 +580,7 @@ fn fixed_point_certifies_the_orbit_optimum_not_its_crawl_2933_f08() {
     let (mut term, target, lambda, ard, slope) = scale_orbit_fixture_2933(alpha, 1.05);
     let tolerance = term.fixed_point_tolerance();
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
         .expect("the orbit optimum is certifiable");
     let parameter_scale = term.parameter_iterate_scale();
     assert!(
@@ -662,7 +673,7 @@ fn fixed_point_certifies_a_state_converged_to_roundoff_2933_f08() {
         "the control must ask for less than the fixture resolves, or it never reaches round-off",
     );
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
         .expect("a support fit converged to round-off must certify");
     let parameter_scale = term.parameter_iterate_scale();
     assert!(
@@ -679,7 +690,7 @@ fn fixed_point_certifies_a_state_converged_to_roundoff_2933_f08() {
 fn fixed_point_returns_when_the_tolerance_is_below_rounding_2576() {
     let (mut term, target, lambda, ard, _) = scale_orbit_fixture_2933(1.0, 1.5);
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, f64::MIN_POSITIVE, 1.0)
+        .solve_fixed_point(target.view(), &lambda, &ard, f64::MIN_POSITIVE)
         .expect("a solve at the arithmetic's resolution returns");
     assert!(
         report.newton_displacement.max_abs() <= 1.0e-12 && report.iterations < 40,
@@ -689,16 +700,16 @@ fn fixed_point_returns_when_the_tolerance_is_below_rounding_2576() {
     );
 }
 
-/// The coupled step does the travelling where sweeps would crawl (#2576). The scale-orbit
+/// The coupled step does the travelling where solving in turn would crawl (#2576). The scale-orbit
 /// fixture (`α = 1`) starts at orbit scale 2, so every row's coordinate sits at `|t| = 2` and
-/// the optimum is `|t| = 1`. The sweeps may move a row by at most `1e-3` each, which would take
-/// a thousand of them.
+/// the optimum is `|t| = 1`. Solving for coordinates and decoders in turn barely moves along the
+/// orbit, because the data hold the product of the two.
 #[test]
-fn fixed_point_does_not_crawl_where_the_sweeps_would_2576() {
+fn fixed_point_does_not_crawl_along_an_orbit_2576() {
     let (mut term, target, lambda, ard, slope) = scale_orbit_fixture_2933(1.0, 2.0);
     let tolerance = term.fixed_point_tolerance();
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0e-3)
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
         .expect("the orbit optimum is reached");
     assert!(report.iterations < 40, "{} rounds", report.iterations);
     let fitted_slope = term.atoms[0].decoder_coefficients()[[1, 0]];
@@ -760,7 +771,7 @@ fn fixed_point_leaves_a_saddle_only_the_coupling_shows_2576() {
         .expect("saddle objective");
     let tolerance = term.fixed_point_tolerance();
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
         .expect("the solve leaves the saddle");
     assert!(report.objective < saddle_objective);
     assert!(falling(&term).is_none(), "the returned state must curve up");
@@ -1046,7 +1057,7 @@ fn fixed_point_returns_where_an_exact_symmetry_makes_the_minimum_an_orbit_2576()
     ] {
         let tolerance = term.fixed_point_tolerance();
         let report = term
-            .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
+            .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         let parameter_scale = term.parameter_iterate_scale();
         assert!(
@@ -1200,10 +1211,8 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
     let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
     let ard = vec![vec![0.0_f64; 3]];
     let tolerance = term.fixed_point_tolerance();
-    let sweeps = term
-        .solve_coordinates(target.view(), &ard, tolerance, 0.25)
+    term.solve_coordinates(target.view(), &ard)
         .expect("a Riemannian stationary sphere row certifies");
-    assert_eq!(sweeps, 1);
     for row in 0..n {
         assert_eq!(
             term.assignment.coords_row(row),

@@ -275,7 +275,6 @@ pub struct SaeSupportOuterRequest {
     /// log-precision coordinate starts at the geometric mean of those it prices,
     /// and a periodic axis keeps its value ([`SaeSupportArdLayout`]).
     pub ard_precisions: Vec<Vec<f64>>,
-    pub trust_radius: f64,
 }
 
 pub struct SaeSupportOuterReport {
@@ -445,7 +444,6 @@ struct SaeSupportOuterObjective {
     penalties: Vec<AtomPenalty>,
     ard_layout: SaeSupportArdLayout,
     inner_tolerance: f64,
-    trust_radius: f64,
     last_evaluation: Option<CachedSupportOuterEvaluation>,
     /// Identity of the mutable fitted term underlying `last_evaluation`.
     /// Every uncached solve and reset advances it before touching the state, so
@@ -640,7 +638,6 @@ impl SaeSupportOuterObjective {
                 &lambda_smooth,
                 &ard,
                 self.inner_tolerance,
-                self.trust_radius,
             )
             .map_err(outer_error)?;
         let timer = std::time::Instant::now();
@@ -1091,7 +1088,6 @@ pub fn run_sae_support_outer(
         penalties,
         ard_layout,
         inner_tolerance,
-        trust_radius: request.trust_radius,
         last_evaluation: None,
         state_revision: 0,
         uncached_evaluations: 0,
@@ -1240,8 +1236,6 @@ pub struct SaeSupportSparseFitRequest<'a> {
     pub support_k: usize,
     /// Initial isotropic smoothing strength seeding the outer LAML search.
     pub initial_smoothness: f64,
-    /// Inner coordinate trust radius.
-    pub trust_radius: f64,
     /// Deterministic seed for the support routing.
     pub random_state: u64,
 }
@@ -1330,7 +1324,6 @@ pub fn fit_sae_support_sparse(
         target: centered,
         initial_smoothness: request.initial_smoothness,
         ard_precisions,
-        trust_radius: request.trust_radius,
     })
     .map_err(|error| error.to_string())?;
     let used = outer.drop_unused_atoms()?;
@@ -1475,7 +1468,6 @@ mod tests {
             penalties,
             ard_layout,
             inner_tolerance: 1.0e-9,
-            trust_radius: 1.0,
             last_evaluation: None,
             state_revision: 0,
             uncached_evaluations: 0,
@@ -1607,7 +1599,6 @@ mod tests {
                 &lambda,
                 &ard,
                 objective.inner_tolerance,
-                objective.trust_radius,
             )
             .expect("inner fixed point");
         let deviance = 2.0
@@ -1652,7 +1643,6 @@ mod tests {
                 &lambda_base,
                 &ard_base,
                 objective.inner_tolerance,
-                objective.trust_radius,
             )
             .expect("base inner fixed point");
         let energy = objective.penalty_energy_by_group(&lambda_base);
@@ -1902,7 +1892,6 @@ mod tests {
             penalties,
             ard_layout,
             inner_tolerance: 1.0e-9,
-            trust_radius: 1.0,
             last_evaluation: None,
             state_revision: 0,
             uncached_evaluations: 0,

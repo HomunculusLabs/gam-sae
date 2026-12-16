@@ -12,6 +12,7 @@
 //! prior where that is negative.
 
 use super::*;
+use gam_linalg::roundoff::accumulation_growth;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{ArrayViewMut2, Axis, s};
 
@@ -35,6 +36,9 @@ pub(super) struct LinearRow {
     /// `J`, coordinate by output.
     pub(super) jacobian: Array2<f64>,
     pub(super) residual: Array1<f64>,
+    /// `½|residual|²` and the coordinates' priors, and how far rounding can move that.
+    pub(super) objective: f64,
+    pub(super) rounding: f64,
     /// The gradient of the coordinates' priors.
     prior_gradient: Array1<f64>,
     /// The row's block of `H`: `JJᵀ` and what the priors curve up.
@@ -78,11 +82,11 @@ impl Modes {
             *value /= root[row] * root[column];
         }
         if scaled.iter().any(|value| !value.is_finite()) {
-            return Err("the curvature of the decoders is not finite".to_string());
+            return Err("a curvature of the fit is not finite".to_string());
         }
         let (mut values, vectors) = scaled
             .eigh(Side::Lower)
-            .map_err(|error| format!("the curvature of the decoders: {error}"))?;
+            .map_err(|error| format!("a curvature of the fit: {error}"))?;
         let largest = values.iter().fold(0.0_f64, |largest, &value| largest.max(value));
         let zero = (terms + values.len()) as f64 * f64::EPSILON * largest;
         values.mapv_inplace(|value| if value > zero { value } else { 0.0 });
@@ -91,6 +95,10 @@ impl Modes {
             values,
             vectors,
         })
+    }
+
+    pub(super) fn all_curve_up(&self) -> bool {
+        self.values.iter().all(|&value| value > 0.0)
     }
 
     /// The solution for each column of `rhs`. It has no part along a zero direction.
@@ -150,6 +158,22 @@ impl LinearSlot {
 }
 
 impl LinearRow {
+    /// The step, to be subtracted, down to where a model of the row's objective on fixed
+    /// decoders is least, and the decrease that the model promises. The model curves as the
+    /// objective does if that is up in every direction, and by the majorizer otherwise.
+    pub(super) fn step(&self) -> Result<(Array1<f64>, f64), String> {
+        let gradient = &self.prior_gradient - &self.jacobian.dot(&self.residual);
+        let mut modes = Modes::of(&self.exact, self.residual.len())?;
+        if !modes.all_curve_up() {
+            modes = Modes::of(&self.majorizer, self.residual.len())?;
+        }
+        let step = modes
+            .solve(&gradient.clone().insert_axis(Axis(1)))
+            .remove_axis(Axis(1));
+        let promised = 0.5 * gradient.dot(&step);
+        Ok((step, promised))
+    }
+
     /// The slot's columns of `C` in `H`: `φ_m·J_p` for basis function `m` and output `p`.
     pub(super) fn flat_coupling(&self, slot: &LinearSlot) -> Array2<f64> {
         let outputs = self.residual.len();
@@ -264,12 +288,7 @@ impl SaeSupportSparseTerm {
         }
         self.validate_smoothing(lambda_smooth)?;
         self.validate_ard(ard_precisions)?;
-        let mut width = 0;
-        let mut atoms = Vec::with_capacity(self.k_atoms());
-        for (atom, uses) in self.atoms.iter().zip(&self.atom_rows) {
-            atoms.push((width..width + atom.basis_size(), uses.clone()));
-            width += atom.basis_size();
-        }
+        let bases = self.bases();
         let mut end = 0;
         let mut places = Vec::with_capacity(self.n_obs());
         for row in 0..self.n_obs() {
@@ -281,9 +300,16 @@ impl SaeSupportSparseTerm {
             .into_par_iter()
             .enumerate()
             .map_init(ActiveAtomScratch::default, |scratch, (row, place)| {
-                self.linear_row(target.row(row), ard_precisions, &atoms, row, place, scratch)
+                let coordinates = self.assignment.coords_row(row);
+                let target = target.row(row);
+                self.linear_row(target, ard_precisions, &bases, row, place, coordinates, scratch)
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let width = bases.last().map_or(0, |basis| basis.end);
+        let atoms = bases
+            .into_iter()
+            .zip(self.atom_rows.iter().cloned())
+            .collect::<Vec<_>>();
         let mut gram = Array2::<f64>::zeros((width, width));
         strips(&mut gram, &atoms, 1)
             .into_par_iter()
@@ -317,17 +343,36 @@ impl SaeSupportSparseTerm {
         })
     }
 
-    fn linear_row(
+    /// Each atom's basis functions among those of all atoms.
+    pub(super) fn bases(&self) -> Vec<Range<usize>> {
+        let mut end = 0;
+        self.atoms
+            .iter()
+            .map(|atom| {
+                let start = end;
+                end += atom.basis_size();
+                start..end
+            })
+            .collect()
+    }
+
+    /// One row to second order at `coordinates`, which need not be its own.
+    pub(super) fn linear_row(
         &self,
         target: ArrayView1<'_, f64>,
         ard_precisions: &[Vec<f64>],
-        atoms: &[(Range<usize>, Vec<(usize, usize)>)],
+        bases: &[Range<usize>],
         row: usize,
         place: Range<usize>,
+        coordinates: &[f64],
         scratch: &mut ActiveAtomScratch,
     ) -> Result<LinearRow, String> {
         let support = self.assignment.support_indices(row);
         let mut fitted = Array1::<f64>::zeros(self.output_dim);
+        // The sizes of the terms of each residual, and how many terms the objective has.
+        let mut sizes = target.mapv(f64::abs);
+        let mut terms = self.output_dim + place.len();
+        let mut objective = 0.0;
         let mut jacobian = Array2::<f64>::zeros((place.len(), self.output_dim));
         let mut prior_gradient = Array1::<f64>::zeros(place.len());
         let mut prior_majorizer = Array1::<f64>::zeros(place.len());
@@ -335,18 +380,20 @@ impl SaeSupportSparseTerm {
         let mut exact = Array2::<f64>::zeros((place.len(), place.len()));
         let mut slots = Vec::with_capacity(support.len());
         let mut end = 0;
-        for (slot, &atom) in support.iter().enumerate() {
+        for &atom in support {
             let atom = atom as usize;
             let (m, d) = (self.atoms[atom].basis_size(), self.atoms[atom].latent_dim());
             let axes = end..end + d;
             end += d;
-            self.fill_active(row, slot, scratch)?;
+            let coordinates = &coordinates[axes.clone()];
+            self.evaluate(atom, coordinates, scratch)?;
             fitted += &scratch.decoded;
+            sizes.zip_mut_with(&scratch.decoded, |size, value| *size += value.abs());
+            terms += 2 * m;
             jacobian
                 .slice_mut(s![axes.clone(), ..])
                 .assign(&scratch.jacobian);
 
-            let coordinates = self.assignment.coords_for_slot(row, slot);
             let point = ArrayView2::from_shape((1, d), coordinates)
                 .map_err(|error| format!("the coordinates of row {row} on atom {atom}: {error}"))?;
             let second_jet = self.slot_second_jet(atom, point)?.ok_or_else(|| {
@@ -367,6 +414,7 @@ impl SaeSupportSparseTerm {
             for axis in 0..d {
                 let own = axes.start + axis;
                 let prior = ArdAxisPrior::eval(precisions[axis], coordinates[axis], periods[axis]);
+                objective += prior.value;
                 prior_gradient[own] = prior.grad;
                 prior_majorizer[own] = prior.psd_majorizer_hess();
                 excess[[axis, axis]] = prior.negative_hessian_remainder();
@@ -403,13 +451,35 @@ impl SaeSupportSparseTerm {
             slots.push(LinearSlot {
                 atom,
                 axes,
-                basis: atoms[atom].0.clone(),
+                basis: bases[atom].clone(),
                 phi: scratch.phi_row().to_owned(),
                 jet: scratch.jet.slice(s![0, .., ..]).to_owned(),
                 second_jet: second_jet.slice(s![0, .., .., ..]).to_owned(),
             });
         }
         let residual = &target - &fitted;
+        objective += 0.5 * residual.dot(&residual);
+        let growth = accumulation_growth(terms);
+        let mut rounding = growth * objective;
+        for (left, size) in residual.iter().zip(&sizes) {
+            rounding += growth * size * (left.abs() + growth * size);
+        }
+
+        // A coordinate that is pulled outward at the end of its interval stays there. Like the
+        // outward direction on a sphere it is then no coordinate, and keeps its prior's stiffness.
+        let downhill = jacobian.dot(&residual) - &prior_gradient;
+        for slot in &mut slots {
+            let point = &coordinates[slot.axes.clone()];
+            let pull = downhill.slice(s![slot.axes.clone()]);
+            for axis in self.assignment.stopped_axes(slot.atom, point, pull) {
+                jacobian.row_mut(slot.axes.start + axis).fill(0.0);
+                prior_gradient[slot.axes.start + axis] = 0.0;
+                slot.jet.column_mut(axis).fill(0.0);
+                slot.second_jet.slice_mut(s![.., axis, ..]).fill(0.0);
+                slot.second_jet.slice_mut(s![.., .., axis]).fill(0.0);
+            }
+        }
+
         let mut majorizer = jacobian.dot(&jacobian.t());
         majorizer.diag_mut().scaled_add(1.0, &prior_majorizer);
         exact += &majorizer;
@@ -425,6 +495,8 @@ impl SaeSupportSparseTerm {
             slots,
             jacobian,
             residual,
+            objective,
+            rounding,
             prior_gradient,
             majorizer,
             prior_majorizer_derivative,

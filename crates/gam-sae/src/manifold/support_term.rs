@@ -76,69 +76,6 @@ impl ActiveAtomScratch {
     }
 }
 
-/// Reusable storage for ONE row's coordinate solve (#2575).
-///
-/// Held per rayon worker and reused across every row that worker takes. The
-/// row solve's working set is a function of the row's SUPPORT SHAPE — the
-/// number of active slots, each slot's `(m, d)`, the compact coordinate width
-/// `q` — and on this lane those are the same for almost every row (one support
-/// width, one atom portfolio), so [`Self::fit`] resizes on the first row and is
-/// a no-op thereafter.
-#[derive(Debug, Default, Clone)]
-struct RowSolveScratch {
-    /// Per-slot offsets into the row's compact coordinate block.
-    offsets: Vec<Range<usize>>,
-    /// The row's support, in slot order.
-    support: Vec<u32>,
-    /// Per-slot `(basis width, latent dim)`.
-    dims: Vec<(usize, usize)>,
-    /// Per-slot evaluation at the CURRENT coordinates.
-    current: Vec<ActiveAtomScratch>,
-    /// Per-slot evaluation at the line search's trial coordinates.
-    trial: Vec<ActiveAtomScratch>,
-    fitted: Array1<f64>,
-    /// `(q, P)` coordinate-major row Jacobian.
-    jacobian: Array2<f64>,
-    trial_fitted: Array1<f64>,
-    trial_residual: Array1<f64>,
-    trial_delta: Vec<f64>,
-    fitted_delta: Vec<CompensatedSum>,
-    old_coords: Vec<f64>,
-}
-
-impl RowSolveScratch {
-    fn fit(&mut self, term: &SaeSupportSparseTerm, row: usize, q: usize, p: usize) {
-        term.slot_offsets_into(row, &mut self.offsets);
-        self.support.clear();
-        self.support
-            .extend_from_slice(term.assignment.support_indices(row));
-        self.dims.clear();
-        self.dims.extend(self.support.iter().map(|&atom| {
-            let atom = atom as usize;
-            (term.atoms[atom].basis_size(), term.atoms[atom].latent_dim())
-        }));
-        let slots = self.dims.len();
-        self.current.resize_with(slots, ActiveAtomScratch::default);
-        self.trial.resize_with(slots, ActiveAtomScratch::default);
-        for (slot, &(m, d)) in self.dims.iter().enumerate() {
-            self.current[slot].fit(m, d, p);
-            self.trial[slot].fit(m, d, p);
-        }
-        if self.fitted.len() != p {
-            self.fitted = Array1::zeros(p);
-            self.trial_fitted = Array1::zeros(p);
-            self.trial_residual = Array1::zeros(p);
-            self.fitted_delta = vec![CompensatedSum::default(); p];
-        }
-        if self.jacobian.dim() != (q, p) {
-            self.jacobian = Array2::zeros((q, p));
-        }
-        self.trial_delta.clear();
-        self.trial_delta.resize(q, 0.0);
-        self.old_coords.clear();
-    }
-}
-
 /// One row's atoms and their coordinates, slot by slot.
 type RowSupport = (Vec<u32>, Vec<f64>);
 
@@ -154,7 +91,7 @@ pub struct SaeSupportSparseTerm {
     ///
     /// `SaeAssignmentState::atom_axis_periods` builds a fresh `Vec` on every
     /// call, and the ARD prior needs it at every `(row, slot, axis)` — including
-    /// inside the coordinate line search, so up to 25 times per row per sweep.
+    /// each time a row's coordinates are tried.
     /// It is a property of the atom's declared manifold and retraction, both of
     /// which are fixed when the assignment state is built and are never
     /// mutated after, so resolving it per call was re-deriving a constant.
@@ -498,7 +435,8 @@ impl SaeSupportSparseTerm {
             let width = self.assignment.atom_coord_dim(atom);
             let mut atom_ranges = vec![(f64::INFINITY, 0.0_f64); width];
             for &(row, slot) in &self.atom_rows[atom] {
-                self.fill_active(row, slot, &mut scratch)?;
+                let point = self.assignment.coords_for_slot(row, slot);
+                self.evaluate(atom, point, &mut scratch)?;
                 if scratch.jacobian.nrows() != width {
                     return Err(format!(
                         "support ARD curvature: atom {atom} Jacobian spans {} axes but its \
@@ -530,71 +468,6 @@ impl SaeSupportSparseTerm {
         Ok(ranges)
     }
 
-    /// Apply one compact step to `T`, retracting each row onto its atoms'
-    /// manifolds — the same retraction the coordinate sweep's line search uses,
-    /// so an extrapolated step lands on the manifold by construction rather
-    /// than by being projected back afterwards.
-    fn retract_coordinates(&mut self, step: &[f64]) -> Result<(), String> {
-        let mut coords_rows = self.assignment.take_coords();
-        let mut cursor = 0usize;
-        let mut outcome = Ok(());
-        for (row, coords_row) in coords_rows.iter_mut().enumerate() {
-            let end = cursor + coords_row.len();
-            if end > step.len() {
-                outcome = Err(format!(
-                    "SaeSupportSparseTerm::retract_coordinates: step width {} is short of \
-                     row {row}'s block end {end}",
-                    step.len()
-                ));
-                break;
-            }
-            if let Err(error) =
-                self.assignment
-                    .retract_row_coords(row, coords_row, &step[cursor..end])
-            {
-                outcome = Err(error);
-                break;
-            }
-            cursor = end;
-        }
-        self.assignment.restore_coords(coords_rows)?;
-        outcome?;
-        if cursor != step.len() {
-            return Err(format!(
-                "SaeSupportSparseTerm::retract_coordinates: step width {} != compact \
-                 coordinate width {cursor}",
-                step.len()
-            ));
-        }
-        Ok(())
-    }
-
-    /// Install a whole `T`, projecting each row onto its atoms' manifolds.
-    /// Used to restore a rejected extrapolation, where the target state is an
-    /// absolute snapshot rather than a step.
-    fn install_coordinates(&mut self, values: &[f64]) -> Result<(), String> {
-        let mut cursor = 0usize;
-        for row in 0..self.n_obs() {
-            let width = self.assignment.coords_row(row).len();
-            let end = cursor + width;
-            if end > values.len() {
-                return Err(format!(
-                    "SaeSupportSparseTerm::install_coordinates: state width {} is short of                      row {row}'s block end {end}",
-                    values.len()
-                ));
-            }
-            self.assignment.set_row_coords(row, &values[cursor..end])?;
-            cursor = end;
-        }
-        if cursor != values.len() {
-            return Err(format!(
-                "SaeSupportSparseTerm::install_coordinates: state width {} != compact                  coordinate width {cursor}",
-                values.len()
-            ));
-        }
-        Ok(())
-    }
-
     pub fn n_obs(&self) -> usize {
         self.assignment.n_obs()
     }
@@ -619,9 +492,8 @@ impl SaeSupportSparseTerm {
     /// near a minimum `f − f* ≈ ½·h·δ²`, so a displacement below `√(2·r·|f|/h)` moves
     /// the objective by less than its resolution, and the curvature-scaled first-order
     /// residual `g/h = δ` carries the same bound. Every limb of the certificate
-    /// (objective recurrence, first-order residual, state recurrence), the per-row
-    /// coordinate skip and the coupled step's linear solve are asked for `√r` and no
-    /// finer.
+    /// (objective recurrence, first-order residual, state recurrence) and the coupled
+    /// step's linear solve are asked for `√r` and no finer.
     pub fn fixed_point_tolerance(&self) -> f64 {
         let cells = (self.n_obs() * self.output_dim()).max(1) as f64;
         (cells.sqrt() * f64::EPSILON).sqrt()
@@ -1223,36 +1095,6 @@ impl SaeSupportSparseTerm {
         Ok(Some(second))
     }
 
-    /// Evaluate one active `(row, slot)` pair into caller-owned storage.
-    ///
-    /// It delegates to [`Self::fill_active_eval`], the one place that reads the evaluator and
-    /// folds the decoder.
-    fn fill_active(
-        &self,
-        row: usize,
-        slot: usize,
-        scratch: &mut ActiveAtomScratch,
-    ) -> Result<(), String> {
-        let atom_idx = self.assignment.support_indices(row)[slot] as usize;
-        let atom = &self.atoms[atom_idx];
-        scratch.fit(atom.basis_size(), atom.latent_dim(), self.output_dim);
-        let ActiveAtomScratch {
-            phi,
-            jet,
-            decoded,
-            jacobian,
-        } = scratch;
-        self.fill_active_eval(
-            row,
-            slot,
-            self.assignment.coords_for_slot(row, slot),
-            phi,
-            jet,
-            decoded,
-            jacobian,
-        )
-    }
-
     /// Decode one atom's image at caller coordinates: `Φ(t)·B_k`, shape
     /// `(n, P)`. The atom's own evaluator is the single source of truth for
     /// the chart convention — callers never re-derive the basis.
@@ -1289,8 +1131,9 @@ impl SaeSupportSparseTerm {
         fitted: &mut Array1<f64>,
     ) -> Result<(), String> {
         fitted.fill(0.0);
-        for slot in 0..self.assignment.support_indices(row).len() {
-            self.fill_active(row, slot, scratch)?;
+        for (slot, &atom) in self.assignment.support_indices(row).iter().enumerate() {
+            let point = self.assignment.coords_for_slot(row, slot);
+            self.evaluate(atom as usize, point, scratch)?;
             *fitted += &scratch.decoded;
         }
         Ok(())
@@ -1447,7 +1290,8 @@ impl SaeSupportSparseTerm {
         let mut gram = Array2::<f64>::zeros((m, m));
         let mut scratch = ActiveAtomScratch::default();
         for &(row, slot) in &self.atom_rows[atom_idx] {
-            self.fill_active(row, slot, &mut scratch)?;
+            let point = self.assignment.coords_for_slot(row, slot);
+            self.evaluate(atom_idx, point, &mut scratch)?;
             let phi = scratch.phi_row();
             for left in 0..m {
                 for right in 0..m {
@@ -1458,107 +1302,31 @@ impl SaeSupportSparseTerm {
         Ok(gram)
     }
 
-    /// One step of every row's coordinates on fixed decoders. Returns whether any row moved.
-    fn coordinate_sweep(
-        &mut self,
-        target: ArrayView2<'_, f64>,
-        ard_precisions: &[Vec<f64>],
-        trust_radius: f64,
-        stationarity_tolerance: f64,
-    ) -> Result<bool, String> {
-        self.validate_ard(ard_precisions)?;
-        if !(trust_radius.is_finite() && trust_radius > 0.0) {
-            return Err(format!(
-                "SaeSupportSparseTerm::coordinate_sweep: trust_radius must be finite and positive; got {trust_radius}"
-            ));
-        }
-        if !(stationarity_tolerance.is_finite() && stationarity_tolerance > 0.0) {
-            return Err(format!(
-                "SaeSupportSparseTerm::coordinate_sweep: stationarity tolerance must be finite and positive; got {stationarity_tolerance}"
-            ));
-        }
-        // Rows are independent given the frozen decoder: each owns a disjoint
-        // coordinate block. Take the storage so rows solve in parallel with
-        // `self` shared-read, then put it back (also on a row error).
-        let mut coords_rows = self.assignment.take_coords();
-        // #2575: one scratch per rayon worker, not one per row. The row solve's
-        // working set is ~18 allocations sized by the row's support shape, which
-        // is identical for almost every row on this lane, so a worker allocates
-        // once and reuses across every row it takes.
-        let moved: Vec<Result<bool, String>> = coords_rows
-            .par_iter_mut()
-            .enumerate()
-            .map_init(RowSolveScratch::default, |scratch, (row, coords_row)| {
-                self.row_coordinate_solve(
-                    row,
-                    coords_row,
-                    scratch,
-                    target,
-                    ard_precisions,
-                    trust_radius,
-                    stationarity_tolerance,
-                )
-            })
-            .collect();
-        self.assignment.restore_coords(coords_rows)?;
-        moved
-            .into_iter()
-            .try_fold(false, |any, moved| Ok(any | moved?))
-    }
-
-    /// Per-slot offset ranges into a row's compact coordinate block.
-    fn slot_offsets_into(&self, row: usize, out: &mut Vec<Range<usize>>) {
-        out.clear();
-        let mut cursor = 0usize;
-        for &atom in self.assignment.support_indices(row) {
-            let d = self.assignment.atom_coord_dim(atom as usize);
-            out.push(cursor..cursor + d);
-            cursor += d;
-        }
-    }
-
-    /// Fill one active slot's basis row, jet, decoded image, and coordinate
-    /// Jacobian into caller-owned buffers: allocating them for every trial of every row was
-    /// once most of a fit's time.
-    fn fill_active_eval(
+    /// Evaluate one atom at one point into caller-owned storage: its basis functions and their
+    /// derivatives, and its image and the derivatives of that.
+    fn evaluate(
         &self,
-        row: usize,
-        slot: usize,
-        slot_coords: &[f64],
-        phi: &mut Array2<f64>,
-        jet: &mut ndarray::Array3<f64>,
-        decoded: &mut Array1<f64>,
-        jacobian: &mut Array2<f64>,
+        atom: usize,
+        point: &[f64],
+        scratch: &mut ActiveAtomScratch,
     ) -> Result<(), String> {
-        let atom_idx = self.assignment.support_indices(row)[slot] as usize;
-        let atom = &self.atoms[atom_idx];
-        let d = atom.latent_dim();
-        let m = atom.basis_size();
-        if slot_coords.len() != d
-            || phi.dim() != (1, m)
-            || jet.dim() != (1, m, d)
-            || decoded.len() != self.output_dim
-            || jacobian.dim() != (d, self.output_dim)
-        {
-            return Err(format!(
-                "SaeSupportSparseTerm::fill_active_eval: atom {atom_idx} buffer shapes \
-                 coords={}, phi={:?}, jet={:?}, decoded={}, jacobian={:?} do not match \
-                 (m={m}, d={d}, p={})",
-                slot_coords.len(),
-                phi.dim(),
-                jet.dim(),
-                decoded.len(),
-                jacobian.dim(),
-                self.output_dim
-            ));
-        }
-        let coords = ndarray::ArrayView2::from_shape((1, d), slot_coords)
-            .map_err(|error| format!("SaeSupportSparseTerm::fill_active_eval: {error}"))?;
-        let evaluator = atom.basis_evaluator.as_ref().ok_or_else(|| {
-            format!("SaeSupportSparseTerm::fill_active_eval: atom {atom_idx} has no evaluator")
-        })?;
-        evaluator.evaluate_into(phi, jet, coords)?;
-        if let Some(tangent) = self.slot_tangent(atom_idx, slot_coords) {
+        let own = &self.atoms[atom];
+        let (m, d) = (own.basis_size(), own.latent_dim());
+        scratch.fit(m, d, self.output_dim);
+        let ActiveAtomScratch {
+            phi,
+            jet,
+            decoded,
+            jacobian,
+        } = scratch;
+        let at = ArrayView2::from_shape((1, d), point)
+            .map_err(|error| format!("a point on atom {atom}: {error}"))?;
+        let evaluator = own
+            .basis_evaluator
+            .as_ref()
+            .ok_or_else(|| format!("atom {atom} ('{}') has no evaluator", own.name))?;
+        evaluator.evaluate_into(phi, jet, at)?;
+        if let Some(tangent) = self.slot_tangent(atom, point) {
             let along = jet.index_axis(ndarray::Axis(0), 0).dot(&tangent);
             jet.index_axis_mut(ndarray::Axis(0), 0).assign(&along);
         }
@@ -1568,7 +1336,7 @@ impl SaeSupportSparseTerm {
         // loop cost `m * P` accessor calls and a bounds-checked 2-D index per
         // element; `scaled_add` over a contiguous decoder row is the same
         // arithmetic as an axpy, with one bounds check per row.
-        let decoder = atom.decoder_coefficients();
+        let decoder = own.decoder_coefficients();
         decoded.fill(0.0);
         for basis in 0..m {
             decoded.scaled_add(phi[[0, basis]], &decoder.row(basis));
@@ -1581,472 +1349,6 @@ impl SaeSupportSparseTerm {
             }
         }
         Ok(())
-    }
-
-    /// The exact Hessian of one row's frozen-decoder coordinate objective
-    /// `½‖y − Σ_s f_s(t_s)‖² + Σ V_ard(t)`: the Gauss-Newton gram `J Jᵀ`, less the
-    /// residual's second-jet term `Σ_o r_o ∂²f_o/∂t_a∂t_b` within each slot (the slots'
-    /// decodes add, so cross-slot second derivatives vanish), plus each axis's exact
-    /// prior curvature. `None` when a slot's retraction does not add the step, so a
-    /// coordinate Newton step is not the motion the retraction takes, or when a slot's
-    /// basis exposes no analytic second jet.
-    fn exact_row_coordinate_hessian(
-        &self,
-        row: usize,
-        coords_row: &[f64],
-        offsets: &[Range<usize>],
-        support: &[u32],
-        jacobian: &Array2<f64>,
-        residual: &Array1<f64>,
-        ard_precisions: &[Vec<f64>],
-    ) -> Result<Option<Array2<f64>>, String> {
-        let mut hessian = jacobian.dot(&jacobian.t());
-        for (slot, &atom_index) in support.iter().enumerate() {
-            let atom_index = atom_index as usize;
-            if !self.assignment.atom_retraction_adds_the_step(atom_index) {
-                return Ok(None);
-            }
-            let atom = &self.atoms[atom_index];
-            let d = atom.latent_dim();
-            let m = atom.basis_size();
-            let start = offsets[slot].start;
-            let coordinates = ArrayView2::from_shape((1, d), &coords_row[offsets[slot].clone()])
-                .map_err(|error| {
-                    format!(
-                        "support row {row} exact coordinate Hessian: atom {atom_index} \
-                         coordinate view: {error}"
-                    )
-                })?;
-            let Some(second) = self.slot_second_jet(atom_index, coordinates)? else {
-                return Ok(None);
-            };
-            if second.dim() != (1, m, d, d) {
-                return Err(format!(
-                    "support row {row} exact coordinate Hessian: atom {atom_index} second jet \
-                     shape {:?} != (1, {m}, {d}, {d})",
-                    second.dim()
-                ));
-            }
-            // `D_basis · r` once per basis function, so the residual curvature of an axis
-            // pair is one pass over the basis.
-            let decoder = atom.decoder_coefficients();
-            let weighted: Vec<f64> = (0..m)
-                .map(|basis| decoder.row(basis).dot(residual))
-                .collect();
-            let periods = self.atom_ard_axis_periods(atom_index);
-            for axis_a in 0..d {
-                for axis_b in 0..d {
-                    let residual_curvature: f64 = (0..m)
-                        .map(|basis| second[[0, basis, axis_a, axis_b]] * weighted[basis])
-                        .sum();
-                    hessian[[start + axis_a, start + axis_b]] -= residual_curvature;
-                }
-                hessian[[start + axis_a, start + axis_a]] += ArdAxisPrior::eval(
-                    ard_precisions[atom_index][axis_a],
-                    coords_row[start + axis_a],
-                    periods[axis_a],
-                )
-                .hess;
-            }
-        }
-        Ok(Some(hessian))
-    }
-
-    /// Whether a row Hessian makes the trust-region model strictly convex: every
-    /// eigenvalue above the REML positive-eigenspace band, the rank rule the support
-    /// lane's penalty spectra use.
-    fn row_hessian_is_positive_definite(hessian: &Array2<f64>) -> Result<bool, String> {
-        let (eigenvalues, _) = hessian
-            .eigh(Side::Lower)
-            .map_err(|error| format!("support row coordinate Hessian eigh: {error}"))?;
-        let values = eigenvalues.to_vec();
-        let threshold =
-            gam_solve::estimate::reml::reml_outer_engine::positive_eigenvalue_threshold(&values);
-        Ok(values.iter().all(|&value| value > threshold))
-    }
-
-    /// One row's coordinate step with manifold-aware backtracking, on the row's
-    /// caller-held coordinate block. Semantically the serial sweep's row iteration.
-    /// The trust-region model is the row's exact Hessian where every slot's retraction
-    /// adds the step and that Hessian is positive definite, and the Gauss-Newton
-    /// majorizer otherwise. Returns whether the row moved.
-    ///
-    /// Storage-wise: the Gauss-Newton path allocates nothing. The scratch is the CALLER's, held
-    /// per rayon worker and reused across every row that worker takes (#2575).
-    /// It used to be per-row — eighteen allocations per row, `N` rows per
-    /// sweep, hundreds of sweeps per fit — and the doc comment's claim that
-    /// "the line-search halvings allocate nothing" was true within a row and
-    /// misleading across them; the profiled 12.4% of self time in
-    /// `malloc`/`free`/`memmove` is what that cost.
-    ///
-    /// A row that takes a step also evaluates each slot's analytic second jet for the exact
-    /// Hessian (#2576): one allocation per active slot, which buys a quadratic local rate
-    /// where the majorizer contracts linearly.
-    fn row_coordinate_solve(
-        &self,
-        row: usize,
-        coords_row: &mut Vec<f64>,
-        scratch: &mut RowSolveScratch,
-        target: ArrayView2<'_, f64>,
-        ard_precisions: &[Vec<f64>],
-        trust_radius: f64,
-        stationarity_tolerance: f64,
-    ) -> Result<bool, String> {
-        let q = coords_row.len();
-        let p = self.output_dim;
-        scratch.fit(self, row, q, p);
-        let RowSolveScratch {
-            offsets,
-            support,
-            dims,
-            current,
-            trial,
-            fitted,
-            jacobian,
-            trial_fitted,
-            trial_residual,
-            trial_delta,
-            fitted_delta,
-            old_coords,
-        } = scratch;
-        let n_slots = offsets.len();
-        fitted.fill(0.0);
-        jacobian.fill(0.0);
-
-        for slot in 0..n_slots {
-            let slot_scratch = &mut current[slot];
-            self.fill_active_eval(
-                row,
-                slot,
-                &coords_row[offsets[slot].clone()],
-                &mut slot_scratch.phi,
-                &mut slot_scratch.jet,
-                &mut slot_scratch.decoded,
-                &mut slot_scratch.jacobian,
-            )?;
-            *fitted += &slot_scratch.decoded;
-            for axis in 0..dims[slot].1 {
-                jacobian
-                    .row_mut(offsets[slot].start + axis)
-                    .assign(&slot_scratch.jacobian.row(axis));
-            }
-        }
-        let residual = &target.row(row) - &*fitted;
-        let mut row_objective_scale =
-            1.0 + 0.5 * residual.iter().map(|value| value * value).sum::<f64>();
-        let mut rhs_vector = jacobian.dot(&residual);
-        let mut gram = jacobian.dot(&jacobian.t());
-        // Each raw gradient component's rounding band is γ over the terms it sums: the
-        // residual-weighted jet cells and the prior gradient (#2469).
-        let gradient_ops = p + 1;
-        let gradient_gamma = gam_linalg::roundoff::accumulation_growth(gradient_ops);
-        let mut raw_gradient_band = 0.0_f64;
-        let mut prior_cursor = 0usize;
-        for (slot, &atom) in support.iter().enumerate() {
-            let atom = atom as usize;
-            let periods = self.atom_ard_axis_periods(atom);
-            for axis in 0..self.assignment.atom_coord_dim(atom) {
-                let prior = ArdAxisPrior::eval(
-                    ard_precisions[atom][axis],
-                    coords_row[offsets[slot].start + axis],
-                    periods[axis],
-                );
-                row_objective_scale += prior.value.abs();
-                rhs_vector[prior_cursor] -= prior.grad;
-                let terms = jacobian
-                    .row(prior_cursor)
-                    .iter()
-                    .zip(residual.iter())
-                    .map(|(jet, residual_cell)| (jet * residual_cell).abs())
-                    .sum::<f64>()
-                    + prior.grad.abs();
-                raw_gradient_band = raw_gradient_band.max(gradient_gamma * terms);
-                gram[[prior_cursor, prior_cursor]] += prior.psd_majorizer_hess();
-                prior_cursor += 1;
-            }
-        }
-        // The certified measure is each slot's feasible-direction gradient `P g`, the
-        // same one the solve-level certificate reads (#4006); `rhs = -g`.
-        let mut raw_gradient_max = 0.0_f64;
-        for (slot, &atom) in support.iter().enumerate() {
-            let gradient = rhs_vector
-                .slice(ndarray::s![offsets[slot].clone()])
-                .mapv(|value| -value);
-            let (_, projected) = self.slot_feasible_gradient(
-                atom as usize,
-                &coords_row[offsets[slot].clone()],
-                &gradient,
-            )?;
-            raw_gradient_max = projected
-                .iter()
-                .fold(raw_gradient_max, |max, value| max.max(value.abs()));
-        }
-        // A row already satisfying the caller's KKT request is a certified
-        // fixed point of this coordinate block. The row gradient scales
-        // with the row's own residual energy, so the skip threshold is
-        // relative to the row objective (mirroring the solve-level
-        // certificate); an absolute threshold left every near-converged
-        // row re-solving its trust region on every cycle.
-        if raw_gradient_max <= stationarity_tolerance * row_objective_scale {
-            return Ok(false);
-        }
-        // #2576: the Gauss-Newton gram drops the residual's second-jet term and clamps the
-        // signed periodic ARD curvature, so a row whose residual does not vanish contracts
-        // only linearly near its fixed point. Job 609612's frozen-decoder polish lowered its
-        // raw coordinate KKT only from 1.02e-2 to 4.83e-3 between sweeps 64 and 200. Where
-        // the row's exact Hessian is available and positive definite, the trust-region model
-        // is that Hessian and the step is the exact Newton step.
-        let curvature = match self.exact_row_coordinate_hessian(
-            row,
-            coords_row,
-            offsets,
-            support,
-            jacobian,
-            &residual,
-            ard_precisions,
-        )? {
-            Some(hessian) if Self::row_hessian_is_positive_definite(&hessian)? => hessian,
-            _ => gram,
-        };
-        // `retract_row_coords` moves the point with the manifold exponential map,
-        // which travels only the TANGENT component of a step -- anything radial is
-        // discarded. So a step certified in the full ambient chart space is not the
-        // step taken. MEASURED on a failing row: one axis asked to move 7.12e-1 --
-        // the largest component of the whole step -- realized exactly 0.0, while
-        // every other axis realized its request to rel ~1e-9. That is why intrinsic
-        // dimension >= 2 had never fitted, while every 1-D chart was fine: on a flat
-        // chart the tangent space is everything and the projector is the identity.
-        //
-        // The trust-region model is therefore posed ON the row's linearized feasible
-        // update space `range(P)` (#3746): curvature `P H P`, right-hand side
-        // `P rhs`. `(PHP + λI)` maps `range(P)` to itself, so the exact PSD
-        // trust-region solution lies in `range(P)` and has norm `<= trust_radius`
-        // in the metric the retraction travels. Its certificate
-        // `rhsᵀ delta = (P rhs)ᵀ delta` is positive by the PSD construction, so no
-        // ascent-direction repair is needed. The projector is linearized at `rhs`
-        // (the descent direction) only for interval endpoints, which hold a
-        // coordinate exactly when descent points outward; the gradient itself is
-        // never passed through the sign-reversed gradient projection, which
-        // zeroed genuine inward components (-6.08 at a coordinate pinned at pi/2).
-        let tangent_projector = self.assignment.row_tangent_projector(
-            row,
-            coords_row,
-            rhs_vector
-                .as_slice()
-                .expect("row right-hand side is contiguous"),
-        )?;
-        let tangent_curvature = tangent_projector.dot(&curvature).dot(&tangent_projector);
-        let tangent_rhs = tangent_projector.dot(&rhs_vector);
-        // SPEC-22: the exact PSD trust-region subproblem is general outer
-        // optimizer machinery and lives in `opt`. gam kept a private copy
-        // until #2574.
-        let mut delta =
-            opt::solve_psd_trust_region(tangent_curvature.view(), tangent_rhs.view(), trust_radius)
-                .map_err(|error| format!("SaeSupportSparseTerm::coordinate_sweep: {error}"))?;
-        // `range(P)` membership is exact in real arithmetic; the velocity
-        // projection removes the rounding-level normal component (and, at an
-        // interval endpoint, an outward component the Hessian coupling can put on a
-        // coordinate whose own descent is inward, which only raises `rhsᵀ delta`),
-        // so the certified step and the travelled step are the same vector.
-        self.assignment.project_row_tangent(
-            row,
-            coords_row,
-            delta
-                .as_slice_mut()
-                .expect("trust-region step is contiguous"),
-        )?;
-        let directional = rhs_vector.dot(&delta);
-
-        let delta_max = delta
-            .iter()
-            .map(|value| value.abs())
-            .fold(0.0_f64, f64::max);
-        if !directional.is_finite() || directional < 0.0 {
-            return Err(format!(
-                "SaeSupportSparseTerm::coordinate_sweep: trust-region step is not a finite descent direction (rhs_dot_delta={directional})"
-            ));
-        }
-        // `rhsᵀ delta` is quadratic in the gradient near a stationary point.
-        // Comparing it with an absolute machine epsilon therefore invents a
-        // sqrt(EPSILON) gradient floor (~1.5e-8 for f64), preventing tighter
-        // KKT tolerances from ever being reached. Exact zero is the only
-        // no-direction case; any positive value remains a valid descent
-        // certificate regardless of magnitude.
-        if directional == 0.0 {
-            return Ok(false);
-        }
-        old_coords.clear();
-        old_coords.extend_from_slice(coords_row);
-        let mut moved = false;
-        let mut best_step = 0.0_f64;
-        let mut best_objective_delta = f64::INFINITY;
-        let evaluation_ops = 1usize + p + q + dims.iter().map(|&(m, _)| m * p).sum::<usize>();
-        let gamma = gam_linalg::roundoff::accumulation_growth(evaluation_ops);
-        let objective_resolution = gamma * row_objective_scale;
-        let mut step = 1.0_f64;
-        loop {
-            self.assignment
-                .project_row_coords(row, old_coords, coords_row)?;
-            for (target_slot, value) in trial_delta.iter_mut().zip(delta.iter()) {
-                *target_slot = step * value;
-            }
-            self.assignment
-                .retract_row_coords(row, coords_row, trial_delta)?;
-            // Evaluate f(trial) - f(old) directly. Near stationarity the
-            // decrease is O(||g||^2), so subtracting two O(1) objective
-            // values loses the Armijo signal at exactly sqrt(EPSILON).
-            // For r = y-f and prediction change d, the data-loss increment
-            // is -r'd + 1/2 d'd; the prior authority supplies equally stable
-            // per-axis energy increments. Kahan accumulation preserves their
-            // first-order cancellation in a wide output/coordinate block.
-            let mut objective_delta = CompensatedSum::default();
-            for accumulator in fitted_delta.iter_mut() {
-                *accumulator = CompensatedSum::default();
-            }
-            for slot in 0..n_slots {
-                let atom = support[slot] as usize;
-                let slot_trial = &mut trial[slot];
-                self.fill_active_eval(
-                    row,
-                    slot,
-                    &coords_row[offsets[slot].clone()],
-                    &mut slot_trial.phi,
-                    &mut slot_trial.jet,
-                    &mut slot_trial.decoded,
-                    &mut slot_trial.jacobian,
-                )?;
-                for basis in 0..dims[slot].0 {
-                    // Subtract basis values before multiplying by decoder
-                    // coefficients. This cancels shared constant/intercept
-                    // components before rounding, instead of subtracting two
-                    // already-decoded O(1) predictions to recover an O(step)
-                    // difference.
-                    let phi_delta = trial[slot].phi[[0, basis]] - current[slot].phi[[0, basis]];
-                    for output in 0..p {
-                        fitted_delta[output].add(
-                            phi_delta * self.atoms[atom].decoder_coefficients()[[basis, output]],
-                        );
-                    }
-                }
-            }
-            for (output, delta_sum) in fitted_delta.iter().enumerate() {
-                let fitted_delta = delta_sum.value();
-                objective_delta
-                    .add(fitted_delta.mul_add(0.5 * fitted_delta - residual[output], 0.0));
-            }
-            let mut coord_cursor = 0usize;
-            for (slot, &atom) in support.iter().enumerate() {
-                let atom = atom as usize;
-                let periods = self.atom_ard_axis_periods(atom);
-                for axis in 0..self.assignment.atom_coord_dim(atom) {
-                    objective_delta.add(ArdAxisPrior::value_delta(
-                        ard_precisions[atom][axis],
-                        old_coords[coord_cursor],
-                        coords_row[offsets[slot].start + axis],
-                        periods[axis],
-                    ));
-                    coord_cursor += 1;
-                }
-            }
-            let objective_delta = objective_delta.value();
-            if objective_delta.is_finite() && objective_delta < best_objective_delta {
-                best_objective_delta = objective_delta;
-                best_step = step;
-            }
-            trial_fitted.fill(0.0);
-            for slot_trial in trial.iter() {
-                *trial_fitted += &slot_trial.decoded;
-            }
-            trial_residual.assign(&target.row(row));
-            *trial_residual -= &*trial_fitted;
-            let mut trial_gradient_max = 0.0_f64;
-            let mut trial_gradient_band = 0.0_f64;
-            for (slot, &atom) in support.iter().enumerate() {
-                let atom = atom as usize;
-                let periods = self.atom_ard_axis_periods(atom);
-                let mut slot_gradient = Array1::<f64>::zeros(dims[slot].1);
-                for axis in 0..dims[slot].1 {
-                    let jacobian_row = trial[slot].jacobian.row(axis);
-                    let prior_gradient = ArdAxisPrior::eval(
-                        ard_precisions[atom][axis],
-                        coords_row[offsets[slot].start + axis],
-                        periods[axis],
-                    )
-                    .grad;
-                    slot_gradient[axis] = -jacobian_row.dot(&*trial_residual) + prior_gradient;
-                    let terms = jacobian_row
-                        .iter()
-                        .zip(trial_residual.iter())
-                        .map(|(jet, residual_cell)| (jet * residual_cell).abs())
-                        .sum::<f64>()
-                        + prior_gradient.abs();
-                    trial_gradient_band = trial_gradient_band.max(gradient_gamma * terms);
-                }
-                // Compared with `raw_gradient_max`, so measured the same way (#4006).
-                let (_, projected) = self.slot_feasible_gradient(
-                    atom,
-                    &coords_row[offsets[slot].clone()],
-                    &slot_gradient,
-                )?;
-                trial_gradient_max = projected
-                    .iter()
-                    .fold(trial_gradient_max, |max, value| max.max(value.abs()));
-            }
-            // A step is taken only on a resolved change: the row objective falls by more than
-            // its rounding band, or it ties inside that band while the gradient falls by more
-            // than the two gradients' rounding bands. No fraction of the predicted decrease is
-            // asked for (#2469).
-            let resolved_decrease =
-                objective_delta.is_finite() && objective_delta < -objective_resolution;
-            let resolved_gradient_tie = objective_delta.is_finite()
-                && objective_delta.abs() <= objective_resolution
-                && trial_gradient_max
-                    < raw_gradient_max - (raw_gradient_band + trial_gradient_band);
-            if resolved_decrease || resolved_gradient_tie {
-                moved = true;
-                break;
-            }
-            // Past this rung the step's whole first-order change `step·rhsᵀδ` is within
-            // the objective's round-off resolution, so neither test can tell a smaller
-            // step from the current point. The negated comparison also stops on NaN.
-            if !(step * directional > objective_resolution) {
-                break;
-            }
-            step *= 0.5;
-        }
-        if !moved {
-            self.assignment
-                .project_row_coords(row, old_coords, coords_row)?;
-            log::trace!(
-                "coordinate row {row}: no step shows (rhs_dot_delta={directional:.3e}, \
-                 delta_max={delta_max:.3e}, objective resolution {objective_resolution:.3e}, \
-                 best_step={best_step:.3e}, best_objective_delta={best_objective_delta:.3e}, \
-                 gradient={raw_gradient_max:.3e})"
-            );
-        }
-        Ok(moved)
-    }
-
-    /// One support slot's coordinate first-order optimality measure `P g` and its
-    /// projector `P`: the ambient coordinate gradient `gradient` of an `atom` block
-    /// at `point`, restricted to the block's linearized feasible update space.
-    ///
-    /// On a sphere or at an interval endpoint the ambient gradient keeps the
-    /// constraint's normal (multiplier) component, which stays non-zero at a
-    /// constrained stationary point whose residual does not vanish. Certifying it
-    /// refused a Riemannian stationary sphere row forever (#4006: ambient
-    /// `|g| = 1.40e-3`, tangent `6.0e-16`). A flat chart has `P = I`.
-    fn slot_feasible_gradient(
-        &self,
-        atom: usize,
-        point: &[f64],
-        gradient: &Array1<f64>,
-    ) -> Result<(Array2<f64>, Array1<f64>), String> {
-        let projector =
-            self.assignment
-                .atom_gradient_tangent_projector(atom, point, gradient.view())?;
-        let projected = projector.dot(gradient);
-        Ok((projector, projected))
     }
 
     /// The prior energy of a point on an atom.
@@ -2081,34 +1383,6 @@ impl SaeSupportSparseTerm {
             .enumerate()
             .map(|(row, left)| 0.5 * left.dot(&left) + self.row_prior(row, ard_precisions))
             .collect()
-    }
-
-    /// Solve these rows' coordinates on fixed decoders, and return the number of sweeps.
-    ///
-    /// No row depends on another, so the sweeps go on until none moves. A row rests when its
-    /// gradient is within `tolerance` of its own scale, or when no step changes its objective
-    /// or its gradient by more than their rounding. Every step makes such a change and the
-    /// objective is bounded below, so the sweeps end without a budget (#2469, SPEC rule 23).
-    fn solve_coordinates(
-        &mut self,
-        target: ArrayView2<'_, f64>,
-        ard_precisions: &[Vec<f64>],
-        tolerance: f64,
-        trust_radius: f64,
-    ) -> Result<usize, String> {
-        if target.dim() != (self.n_obs(), self.output_dim) {
-            return Err(format!(
-                "SaeSupportSparseTerm::solve_coordinates: target {:?} != ({}, {})",
-                target.dim(),
-                self.n_obs(),
-                self.output_dim
-            ));
-        }
-        let mut sweeps = 1;
-        while self.coordinate_sweep(target, ard_precisions, trust_radius, tolerance)? {
-            sweeps += 1;
-        }
-        Ok(sweeps)
     }
 }
 

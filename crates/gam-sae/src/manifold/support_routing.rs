@@ -84,7 +84,6 @@ impl SaeSupportSparseTerm {
         target: ArrayView2<'_, f64>,
         ard_precisions: &[Vec<f64>],
         noise_precision: f64,
-        trust_radius: f64,
     ) -> Result<Self, String> {
         if target.ncols() != self.output_dim || target.nrows() == 0 {
             return Err(format!(
@@ -111,19 +110,13 @@ impl SaeSupportSparseTerm {
             lambda_smooth: &[],
             ard_precisions: &ard_precisions,
             tolerance: self.fixed_point_tolerance(),
-            trust_radius,
         };
         let mut fitted = self.clone();
         fitted.scale_decoders(unit);
         let places = fitted.places(&ard_precisions)?;
         let mut placed =
             fitted.with_supports(places.pick(problem.target, self.assignment.support_k()))?;
-        placed.solve_coordinates(
-            problem.target,
-            problem.ard_precisions,
-            problem.tolerance,
-            problem.trust_radius,
-        )?;
+        placed.solve_coordinates(problem.target, problem.ard_precisions)?;
         placed.improve_supports(&places, &problem, 0.0)?;
         placed.scale_decoders(unit.recip());
         Ok(placed)
@@ -143,8 +136,8 @@ impl SaeSupportSparseTerm {
         for (atom, uses) in self.atom_rows.iter().enumerate() {
             let start = places.costs.len();
             for &(row, slot) in uses {
-                self.fill_active(row, slot, &mut scratch)?;
                 let point = self.assignment.coords_for_slot(row, slot);
+                self.evaluate(atom, point, &mut scratch)?;
                 let image = &scratch.decoded;
                 places.images.row_mut(places.costs.len()).assign(image);
                 places
@@ -176,14 +169,7 @@ impl SaeSupportSparseTerm {
             }
             let own = problem.target.select(Axis(0), &at);
             let mut offered = self.with_supports(supports)?;
-            offered.solve_coordinates(
-                own.view(),
-                problem.ard_precisions,
-                problem.tolerance,
-                problem.trust_radius,
-            )?;
-            let new =
-                offered.row_objectives(&offered.raw_residual(own.view())?, problem.ard_precisions);
+            let new = offered.solve_coordinates(own.view(), problem.ard_precisions)?;
             let kept =
                 self.row_objectives(&self.raw_residual(problem.target)?, problem.ard_precisions);
             let mut supports = (0..self.n_obs())
@@ -223,8 +209,9 @@ impl SaeSupportSparseTerm {
                 let mut images = vec![Array2::<f64>::zeros(shape); self.assignment.support_k()];
                 for (local, &row) in rows.iter().enumerate() {
                     residual.row_mut(local).assign(&problem.target.row(row));
-                    for slot in 0..self.assignment.support_indices(row).len() {
-                        self.fill_active(row, slot, &mut scratch)?;
+                    for (slot, &atom) in self.assignment.support_indices(row).iter().enumerate() {
+                        let point = self.assignment.coords_for_slot(row, slot);
+                        self.evaluate(atom as usize, point, &mut scratch)?;
                         images[slot].row_mut(local).assign(&scratch.decoded);
                         residual.row_mut(local).scaled_add(-1.0, &scratch.decoded);
                     }

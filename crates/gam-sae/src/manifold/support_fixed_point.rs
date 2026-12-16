@@ -1,7 +1,7 @@
 //! The inner solve of a support-sparse term: coordinates, decoders and supports at fixed
 //! smoothing strengths and prior precisions.
 //!
-//! One round solves for the decoders given the coordinates, moves the coordinates once given the
+//! One round solves for the decoders given the coordinates, for the coordinates given the
 //! decoders, and then takes one Newton step on both together with the exact Hessian. The first
 //! two are cheap but cannot move along a direction that couples the two, so on their own they
 //! crawl. The step is damped only by curvature its last model turned out to lack. At a minimum
@@ -49,7 +49,6 @@ pub(super) struct Problem<'a> {
     pub(super) lambda_smooth: &'a [f64],
     pub(super) ard_precisions: &'a [Vec<f64>],
     pub(super) tolerance: f64,
-    pub(super) trust_radius: f64,
 }
 
 /// The continuous state of a term.
@@ -83,7 +82,6 @@ impl SaeSupportSparseTerm {
         lambda_smooth: &[f64],
         ard_precisions: &[Vec<f64>],
         tolerance: f64,
-        trust_radius: f64,
     ) -> Result<SaeSupportFixedPointReport, String> {
         if !(tolerance.is_finite() && tolerance > 0.0) {
             return Err(format!(
@@ -96,7 +94,6 @@ impl SaeSupportSparseTerm {
             lambda_smooth,
             ard_precisions,
             tolerance,
-            trust_radius,
         };
         let mut damping = Damping {
             lacking: 0.0,
@@ -107,7 +104,7 @@ impl SaeSupportSparseTerm {
         loop {
             iterations += 1;
             self.solve_decoders(&problem)?;
-            self.coordinate_sweep(target, ard_precisions, trust_radius, tolerance)?;
+            self.solve_coordinates(target, ard_precisions)?;
             self.profile_periodic_phase_origins(ard_precisions)?;
             self.profile_linear_affine_gauges(lambda_smooth, ard_precisions)?;
             self.profile_euclidean_patch_affine_gauges(lambda_smooth, ard_precisions)?;
@@ -155,6 +152,77 @@ impl SaeSupportSparseTerm {
             atom.set_decoder_coefficients(decoder)?;
         }
         Ok(())
+    }
+
+    /// Solve every row's coordinates on fixed decoders, and return what is then left of each
+    /// row's own part of the objective.
+    pub(super) fn solve_coordinates(
+        &mut self,
+        target: ArrayView2<'_, f64>,
+        ard_precisions: &[Vec<f64>],
+    ) -> Result<Vec<f64>, String> {
+        if target.dim() != (self.n_obs(), self.output_dim) {
+            return Err(format!(
+                "the target is {:?}, the fit ({}, {})",
+                target.dim(),
+                self.n_obs(),
+                self.output_dim
+            ));
+        }
+        self.validate_ard(ard_precisions)?;
+        let bases = self.bases();
+        let solved = (0..self.n_obs())
+            .into_par_iter()
+            .map_init(ActiveAtomScratch::default, |scratch, row| {
+                self.solve_row(target.row(row), ard_precisions, &bases, row, scratch)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut objectives = Vec::with_capacity(solved.len());
+        for (row, (coordinates, objective)) in solved.into_iter().enumerate() {
+            if self.assignment.coords_row(row) != coordinates.as_slice() {
+                self.assignment.set_row_coords(row, &coordinates)?;
+            }
+            objectives.push(objective);
+        }
+        Ok(objectives)
+    }
+
+    /// The coordinates that are best for one row near those it has, and its objective there.
+    ///
+    /// A step is halved until the objective falls by more than its rounding. The row rests when
+    /// no step promises that. The objective is bounded below, so it does.
+    fn solve_row(
+        &self,
+        target: ArrayView1<'_, f64>,
+        ard_precisions: &[Vec<f64>],
+        bases: &[Range<usize>],
+        row: usize,
+        scratch: &mut ActiveAtomScratch,
+    ) -> Result<(Vec<f64>, f64), String> {
+        let mut linear = |coordinates: &[f64]| {
+            let place = 0..coordinates.len();
+            self.linear_row(target, ard_precisions, bases, row, place, coordinates, scratch)
+        };
+        let mut coordinates = self.assignment.coords_row(row).to_vec();
+        let mut at = linear(&coordinates)?;
+        loop {
+            let (step, promised) = at.step()?;
+            let mut scale = 1.0;
+            (coordinates, at) = loop {
+                // Not a number promises nothing either.
+                if !(scale * promised > at.rounding) {
+                    return Ok((coordinates, at.objective));
+                }
+                let part = step.iter().map(|value| -scale * value).collect::<Vec<_>>();
+                let mut moved = coordinates.clone();
+                self.assignment.retract_row_coords(row, &mut moved, &part)?;
+                let reached = linear(&moved)?;
+                if at.objective - reached.objective > at.rounding {
+                    break (moved, reached);
+                }
+                scale *= 0.5;
+            };
+        }
     }
 
     fn objective(&self, problem: &Problem<'_>) -> Result<f64, String> {
@@ -327,9 +395,17 @@ impl SaeSupportSparseTerm {
         direction: &SaeArrowVector,
         scale: f64,
     ) -> Result<(), String> {
-        self.install_coordinates(&state.coordinates)?;
-        if scale != 0.0 {
-            self.retract_coordinates(&direction.t.mapv(|value| scale * value).to_vec())?;
+        let mut start = 0;
+        for row in 0..self.n_obs() {
+            let end = start + self.assignment.coords_row(row).len();
+            let mut own = state.coordinates[start..end].to_vec();
+            if scale != 0.0 {
+                let step = direction.t.slice(s![start..end]).mapv(|value| scale * value);
+                self.assignment
+                    .retract_row_coords(row, &mut own, &step.to_vec())?;
+            }
+            self.assignment.set_row_coords(row, &own)?;
+            start = end;
         }
         let mut start = 0;
         for (atom, decoder) in self.atoms.iter_mut().zip(&state.decoders) {

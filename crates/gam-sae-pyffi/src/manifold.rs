@@ -15,11 +15,9 @@ use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Where the smoothing search starts and how far one coordinate step may go. The
-/// fitted model does not depend on them: the search selects its own strengths and
-/// a fit is returned only from a certified optimum.
+/// Where the smoothing search starts. It selects its own strengths, and a fit is
+/// returned only from a certified optimum.
 const INITIAL_SMOOTHNESS: f64 = 1.0;
-const TRUST_RADIUS: f64 = 1.0;
 
 /// Atom indices `(n, active)` and their coordinates `(n, active, width)`.
 type Codes<'py> = (Bound<'py, PyArray2<u32>>, Bound<'py, PyArray3<f64>>);
@@ -127,7 +125,6 @@ pub(crate) fn fit_manifold(
             atom_dim,
             support_k: active,
             initial_smoothness: INITIAL_SMOOTHNESS,
-            trust_radius: TRUST_RADIUS,
             random_state: seed,
         })
     })
@@ -194,7 +191,6 @@ impl ManifoldSae {
             target.view(),
             &summary.ard_precisions,
             summary.noise_precision,
-            TRUST_RADIUS,
         )
     }
 
