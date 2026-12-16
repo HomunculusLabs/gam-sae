@@ -1463,32 +1463,4 @@ mod tests {
         assert_eq!(plan.delta.len(), 2);
         assert!(plan.predicted_nats.is_none());
     }
-
-    #[test]
-    fn pyffi_oos_boundary_stays_marshalling_only() {
-        let source = include_str!("../../../gam-sae-pyffi/src/latent/latent_basis_and_sae_ffi_tail.rs");
-        assert!(
-            !source.contains("fn predict_oos_from_arrays"),
-            "OOS orchestration must not be reintroduced into gam-pyffi"
-        );
-        let start = source
-            .find("fn sae_manifold_predict_oos")
-            .expect("OOS pyfunction exists");
-        let rest = &source[start..];
-        // The binding ends at its own column-0 closing brace; nested blocks are indented.
-        let end = rest.find("\n}\n").expect("the OOS pyfunction body closes at column 0");
-        let binding = &rest[..end];
-        assert!(binding.contains("run_sae_manifold_oos"));
-        assert!(!binding.contains("SaeOosRegularization::Scalar"));
-        for forbidden in [
-            "run_fixed_decoder_arrow_schur(",
-            "term_from_padded_blocks_with_mode(",
-            "seed_coords_by_decoder_projection(",
-        ] {
-            assert!(
-                !binding.contains(forbidden),
-                "binding contains engine orchestration primitive {forbidden}"
-            );
-        }
-    }
 }

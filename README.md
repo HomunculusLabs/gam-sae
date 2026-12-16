@@ -1,48 +1,61 @@
 # gam-sae
 
-Sparse autoencoders with manifold-valued latents, dictionaries, crosscoders and
-the torch bridge, built on the [gam](https://github.com/SauersML/gam) engine.
-Each latent atom carries smooth coordinates on a circle, sphere, torus or
-Euclidean patch, and gam's penalized likelihood (REML) chooses the smoothing
-and sparsity strengths.
+Sparse dictionaries and manifold atoms for the activations of a neural network,
+fitted by the [gam](https://github.com/SauersML/gam) engine in Rust, with a small
+Python package on top.
 
-| Path | What it is |
-| --- | --- |
-| `crates/gam-sae` | Manifold SAE terms, sparse and block-sparse dictionaries, layer transport, spectral audits |
-| `crates/gam-response` | Finite-response calculus of known network blocks |
-| `crates/gam-sae-cli` | The `gam-sae` command (`gam-sae crosscoder`) |
-| `crates/gam-sae-pyffi`, `gam_sae/` | The `gam_sae` Python package, on top of `gamfit` |
-| `docs/` | [Manifold SAEs](docs/manifold-sae.md), [the torch bridge](docs/torch.md), [curved frames](docs/inframe-curved-frames.md) |
-| `experiments/` | [An overcomplete dictionary on a language model](experiments/overcomplete_llm/README.md) with its results, and the block exporter of `crates/gam-response` |
+A sparse autoencoder explains an activation by a few directions. Some features are not
+directions: the days of the week lie on a circle, and a dictionary of directions cuts
+that circle into pieces. This repository has two fits that keep such a feature whole.
 
-## Build
+| Fit | An activation is | Use it for |
+| --- | --- | --- |
+| `fit_dictionary` | a sum of a few blocks, each a small subspace with free coordinates | many features on many tokens; blocks of one atom are the usual TopK dictionary |
+| `fit_manifold` | a sum of points on a few curves or surfaces: circles, spheres, tori, lines, patches | reading the coordinate of a feature and moving along it |
 
-The Rust crates take gam from one pinned commit of its repository (see
-`[workspace.dependencies]` in `Cargo.toml`), so `cargo` needs network access
-the first time.
+A fit is returned only when it met its stopping rule. Otherwise it raises
+`gam_sae.ConvergenceError`.
 
-```sh
-cargo check --workspace
-cargo test -p gam-response
-```
+## Example
 
-The Python package needs `gamfit` built from the same gam commit, and torch for
-`gam_sae.torch`:
-
-```sh
-pip install "gamfit @ git+https://github.com/SauersML/gam.git@a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
-pip install .
-```
+[`examples/quickstart.py`](examples/quickstart.py) runs in seconds on a CPU. It plants six
+circles in five dimensions, finds them, and turns one point by three hours:
 
 ```python
-import gam_sae
-
-fit = gam_sae.sae_manifold_fit(activations, K=32, d_atom=1)
-print(fit.reconstruction_r2)
-fit.save("sae.json")
+sae = gam_sae.fit_manifold(activations, 6, active=1, shape="circle")
+atoms, turns = sae.encode(activations)
+moved = activations[row] + sae.steer(atom, turns[row], turns[row] + 1 / 8)[0]
 ```
 
-There are no published packages yet.
+With PyTorch, `gam_sae.torch` reads the activations of any module, runs the model on
+changed ones, predicts what a change does to the output, and measures it:
+
+```python
+from gam_sae.torch import HookSite, measure_kl, output_fisher
+
+site = HookSite(model, model.model.layers[12], tokens)
+sae = gam_sae.fit_dictionary(site.acts.float().cpu(), 4096, active=16)
+```
+
+## Install
+
+There is no published package yet. Building needs Rust; `cargo` fetches gam at the
+commit that `Cargo.toml` names.
+
+```sh
+pip install "gam-sae[torch] @ git+https://github.com/SauersML/gam-sae"
+```
+
+## What is where
+
+| Path | Content |
+| --- | --- |
+| `crates/gam-sae` | Both fits |
+| `crates/gam-response` | Exact statistics of the response of a known MLP block |
+| `crates/gam-sae-cli` | The `gam-sae` command |
+| `crates/gam-sae-pyffi`, `gam_sae` | The Python package |
+| `experiments/overcomplete_llm` | [A dictionary on a language model](experiments/overcomplete_llm/README.md): scripts and recorded results |
+| `experiments/finite_response` | Exports an MLP block for the examples of `crates/gam-response` |
 
 ## License
 

@@ -19,22 +19,7 @@
   cum@K64=0.737 — a long-tailed signal whose leading axes are dominated by cross-layer
   nuisance variation.
 - **Use:** real-data e2e *stress* regression for the manifold-SAE on a hard,
-  ill-conditioned cross-layer cloud (`tests/test_sae_manifold_olmo_real_recon_ev.py`).
-
-## olmo_l18_qualia_635.npz — the principled SINGLE-LAYER fixture, shape (635, 64)
-
-`X` = (635, 64) float32 — PCA-64 of OLMo-3-32B **layer-18** residual stream (the
-best-qualia layer, probe AUC 0.95), **one vector per prompt** (635 rows = 635 prompts,
-the single-layer tell). `experiential` = (635,) int8 — 1 if the prompt frames the entity
-as having subjective experience ("genuinely feels…"), 0 if not ("feels nothing…").
-
-This is the CORRECT single-layer manifold-SAE input: one semantic layer across prompts.
-(The cross-layer `olmo_mixedlayer_pca64_768.npy` mixed across all 64 layers, which is
-ill-posed — see #1189/#1199: the SAE pins at cost=1e12 on the cross-layer mixture but
-converges within a single layer to a curved Θ≈2π atom with held-out ΔEV≈0.27.)
-
-> A genuine single-layer L25 slice can be regenerated with `tests/sae/extract_olmo_fixture.py`
-> (`--layer 25`), which produces a **635-row** `olmo_l25_pca64.npy` — note 635, not 768.
+  ill-conditioned cross-layer cloud (`crates/gam-sae/src/manifold/tests_olmo.rs`).
 
 ## olmo_l18_pair_pca64_635.npy + olmo_l19_pair_pca64_635.npy — the ROW-ALIGNED crosscoder pair, shape (635, 64) float32 each
 

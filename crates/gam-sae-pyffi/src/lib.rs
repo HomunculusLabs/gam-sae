@@ -1,44 +1,44 @@
-//! PyO3 boundary for the `gam-sae` crates: the `gam_sae._rust` extension.
-//!
-//! The entry-point files are `include!`d at the crate root and share one
-//! namespace; `manifold/geometry_ffi.rs` holds the `#[pymodule]`. Errors are
-//! raised as gamfit's own exception classes, so `gamfit` is a runtime
-//! dependency of this extension.
+//! The `gam_sae._rust` extension: the two fits, their models, and the operators
+//! behind `gam_sae.torch`.
 
-mod dense_linalg_ffi;
-mod ffi;
-mod inference;
+mod dictionary;
 mod manifold;
-#[path = "latent/topology_persistence_ffi.rs"]
-mod topology_persistence_ffi;
+mod operators;
+mod python_log;
 
-/// The interpreter every `cargo test` of this crate attaches to. pyo3's
-/// `auto-initialize` feature refuses an interpreter that embeds statically, so
-/// the tests initialize explicitly.
-#[cfg(test)]
-mod test_support {
-    use pyo3::Python;
+use numpy::{AllowTypeChange, PyArrayLike2};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
 
-    pub(crate) fn attach<R>(f: impl for<'py> FnOnce(Python<'py>) -> R) -> R {
-        Python::initialize();
-        Python::attach(f)
-    }
+pyo3::create_exception!(
+    gam_sae,
+    ConvergenceError,
+    PyRuntimeError,
+    "The fit did not reach its stopping rule, so there is no model to return."
+);
+
+/// Any two-dimensional array-like, converted to `T` when it holds another type.
+type Matrix<'py, T> = PyArrayLike2<'py, T, AllowTypeChange>;
+
+fn value_error(message: impl ToString) -> PyErr {
+    PyValueError::new_err(message.to_string())
 }
 
-pub(crate) use ffi::ffi_errors::*;
-pub(crate) use ffi::ffi_prelude;
-pub(crate) use ffi::ffi_prelude::*;
-pub(crate) use inference::inference_instruments;
+/// Run engine work on gam's worker pool with the interpreter released.
+fn detached<R: Send>(py: Python<'_>, work: impl FnOnce() -> R + Send) -> R {
+    py.detach(|| gam::parallel::install(work))
+}
 
-include!("model/model_ffi.rs");
-include!("latent/latent_basis_and_sae_ffi.rs");
-include!("latent/latent_basis_and_sae_ffi_tail.rs");
-include!("latent/reml_latent_fit_ffi.rs");
-include!("latent/sae_spectral_ffi.rs");
-include!("manifold/crosscoder_ffi.rs");
-include!("manifold/geometry_ffi.rs");
-include!("manifold/manifold_and_posterior_ffi.rs");
-
-#[cfg(test)]
-#[path = "../tests/src_modules/lib_tests.rs"]
-mod lib_tests;
+#[pymodule(name = "_rust", gil_used = false)]
+fn rust_extension(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    gam::init_parallelism();
+    module.add("ConvergenceError", module.py().get_type::<ConvergenceError>())?;
+    module.add_class::<manifold::ManifoldSae>()?;
+    module.add_function(wrap_pyfunction!(manifold::fit_manifold, module)?)?;
+    module.add_function(wrap_pyfunction!(dictionary::fit_dictionary, module)?)?;
+    module.add_function(wrap_pyfunction!(dictionary::encode_dictionary, module)?)?;
+    module.add_function(wrap_pyfunction!(dictionary::decode_dictionary, module)?)?;
+    module.add_function(wrap_pyfunction!(operators::psd_top_eigenpairs, module)?)?;
+    module.add_function(wrap_pyfunction!(operators::psd_deflated_trace, module)?)?;
+    module.add_function(wrap_pyfunction!(operators::kl_rounding_band, module)?)
+}

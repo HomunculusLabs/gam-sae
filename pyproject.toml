@@ -5,23 +5,22 @@ build-backend = "maturin"
 [project]
 name = "gam-sae"
 version = "0.1.0"
-description = "Manifold sparse autoencoders, dictionaries and a torch bridge on the gam engine"
+description = "Sparse dictionaries and manifold atoms for neural network activations"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
-dependencies = ["numpy>=1.26", "gamfit"]
+dependencies = ["numpy>=1.26"]
 classifiers = ["Private :: Do Not Upload"]
 
 [project.optional-dependencies]
-torch = ["torch>=2.1", "safetensors"]
-plot = ["matplotlib>=3.8"]
+torch = ["torch>=2.1"]
 
 [project.urls]
 Source = "https://github.com/SauersML/gam-sae"
 
 [dependency-groups]
-test = ["pytest>=8", "pandas>=2.0", "matplotlib>=3.8"]
+test = ["pytest>=8"]
 
 [tool.maturin]
 manifest-path = "crates/gam-sae-pyffi/Cargo.toml"
@@ -29,7 +28,8 @@ module-name = "gam_sae._rust"
 locked = true
 
 [tool.pytest.ini_options]
-# importlib mode keeps tests/torch from shadowing the torch package.
 addopts = "--import-mode=importlib"
 testpaths = ["tests"]
-markers = ["slow: a full fit that takes minutes"]
+
+[tool.ruff]
+line-length = 100
