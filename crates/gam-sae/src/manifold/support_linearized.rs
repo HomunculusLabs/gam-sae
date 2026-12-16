@@ -221,6 +221,14 @@ impl Linearized {
         gradient
     }
 
+    /// Leave the residual out, so that `A` becomes `H`.
+    pub(super) fn flatten(&mut self) {
+        for row in &mut self.rows {
+            row.residual.fill(0.0);
+            row.exact.assign(&row.majorizer);
+        }
+    }
+
     /// Decoders as a matrix, basis function by output.
     pub(super) fn folded<'v>(&self, decoders: &'v Array1<f64>) -> ArrayView2<'v, f64> {
         decoders
