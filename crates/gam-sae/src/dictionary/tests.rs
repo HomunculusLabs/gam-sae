@@ -127,6 +127,17 @@ fn planted_subspaces_are_found() {
     }
 }
 
+/// As many atoms as columns explain every row exactly, so nothing is left to start from.
+#[test]
+fn rows_that_are_explained_exactly_end_the_fit() {
+    let (_, rows) = planted(200, 4, 3, 2, 1, 0.0);
+    for (blocks, b, active) in [(1, 4, 1), (4, 1, 4), (3, 2, 3)] {
+        let fitted = fit(&rows.view(), &config(blocks, b, active)).unwrap();
+        let explained = fitted.explained_variance();
+        assert!(explained > 1.0 - 1.0e-5, "{blocks} blocks of {b}: {explained}");
+    }
+}
+
 #[test]
 fn the_error_never_rises_and_is_the_error_of_the_returned_model() {
     let (_, rows) = planted(3000, 24, 40, 2, 3, 0.3);

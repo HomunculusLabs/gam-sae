@@ -254,6 +254,9 @@ impl State {
     fn exchange(&mut self, rows: &impl Rows) -> bool {
         let seed = splitmix64(&mut self.seed);
         let from = draw(&self.losses, self.margins.len(), seed);
+        if from.is_empty() {
+            return false;
+        }
         let mut directions = Array2::<f32>::zeros((from.len(), rows.width()));
         for (&row, mut direction) in from.iter().zip(directions.outer_iter_mut()) {
             self.without_least(rows, row, direction.view_mut().insert_axis(Axis(0)));
