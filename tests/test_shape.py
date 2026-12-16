@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -35,9 +37,11 @@ def test_only_a_planted_block_of_a_dictionary_has_a_shape():
     rng = np.random.default_rng(2)
     planes = np.linalg.qr(rng.normal(size=(6, 10, 2)))[0]
     decoder = planes.transpose(0, 2, 1).reshape(12, 10).astype(np.float32)
-    sae = gam_sae.Dictionary(decoder, np.zeros(10, np.float32), 2, 2, 0.0)
     activations = rng.normal(size=(5000, 10))
     activations[:600] += 7 * ring(rng, 600, 0) @ decoder[:2]
+    # A dictionary of known planes instead of fitted ones.
+    fitted = gam_sae.fit_dictionary(activations[:600], 2, active=2)
+    sae = replace(fitted, decoder=decoder, mean=np.zeros(10, np.float32))
     codes = sae.encode(activations)
     raw = [codes.values[codes.blocks == block] for block in range(6)]
     points = [sae.points(activations, codes, block) for block in range(6)]

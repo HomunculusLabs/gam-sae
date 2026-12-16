@@ -5,6 +5,7 @@ python experiments/shape_rates.py [clouds without a shape per line] [clouds with
 
 import sys
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 
@@ -75,8 +76,9 @@ def codes_of_noise(active, dictionaries):
         rng = np.random.default_rng([active, seed])
         planes = np.linalg.qr(rng.normal(size=(64, 32, 2)))[0]
         decoder = planes.transpose(0, 2, 1).reshape(128, 32).astype(np.float32)
-        sae = gam_sae.Dictionary(decoder, np.zeros(32, np.float32), 2, 2 * active, 0.0)
         noise = rng.normal(size=(32000 // active, 32)) / np.sqrt(np.arange(1, 33))
+        fitted = gam_sae.fit_dictionary(noise[:500], 2, active=2)
+        sae = replace(fitted, decoder=decoder, mean=np.zeros(32, np.float32), active=2 * active)
         codes = sae.encode(noise)
         for block in range(64):
             shown = codes.values[codes.blocks == block]
