@@ -5,7 +5,7 @@
 //! a time, starting from the current atoms. The rows enter only through `Σ c xᵀ`: the
 //! descent keeps what the atoms rebuild of each row, never the row.
 
-use super::{CONTIGUOUS, EMPTY};
+use super::{CONTIGUOUS, EMPTY, wide};
 use gam_runtime::resource::process_memory_availability;
 use ndarray::{Array2, ArrayView2, Axis};
 use pulp::Arch;
@@ -70,11 +70,12 @@ pub(super) fn correlate(
                 for (r, mut sums) in sums.outer_iter_mut().enumerate() {
                     let code = f64::from(codes[[slot / active, slot % active * b + r]]);
                     let sums = sums.as_slice_mut().expect(CONTIGUOUS);
-                    arch.dispatch(|| {
+                    wide!(
+                        arch,
                         for (sum, &value) in sums.iter_mut().zip(row) {
                             *sum += code * f64::from(value);
                         }
-                    });
+                    );
                 }
             }
         });
@@ -167,7 +168,7 @@ pub(super) fn update(
                     .map(|sums| lane(size, |c| sums[first + c]))
                     .collect();
                 let enough = enough * size as f64 / width as f64;
-                arch.dispatch(|| descend(&mut part, &cross, &codes, rows, enough));
+                wide!(arch, descend(&mut part, &cross, &codes, rows, enough));
                 part
             })
             .collect();
