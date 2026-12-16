@@ -1,5 +1,5 @@
 //! Real-model composition receipt for #2946: the MLP of GPT-NeoX block `l` composed into the MLP of block `l + 1`, on
-//! the arrays `experiments/issue-2946/finite_response_teacher/export_block.py pair` writes. The torch side only runs one
+//! the arrays `experiments/finite_response/export_block.py pair` writes. The torch side only runs one
 //! forward pass with hooks; every number here is computed in Rust, through the landed owners: `raw_block` for the torch
 //! layout and the declared-law absorption, `compose` for the composition, `state_blocks` for the common block
 //! decomposition, and gam-math for the activation and the standard-normal draws.

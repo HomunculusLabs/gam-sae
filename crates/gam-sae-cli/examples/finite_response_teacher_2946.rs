@@ -1,6 +1,6 @@
 //! Teacher receipts for #2946 on an EXECUTED real MLP block (Pythia exact GELU,
 //! Qwen3 SwiGLU). The torch side,
-//! `experiments/issue-2946/finite_response_teacher/export_block.py`, only runs
+//! `experiments/finite_response/export_block.py`, only runs
 //! forward passes and writes arrays; every number here is computed in Rust.
 //!
 //! Stages, in pipeline order:

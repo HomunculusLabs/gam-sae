@@ -18,7 +18,7 @@ accounting. The Python here only moves bytes: `transformers` forward passes
 | causal judge | `splice_eval.py --acts-dir $A --arm over=$F/over/eval_recon.f32 ... --out splice.json` |
 | interpretation | `interpret_atoms.py --fit-dir $F/over --acts-dir $A --topk k --block-size b --n-blocks G --out interp.json` |
 | steering | `steer.py --fit-dir $F/over --acts-dir $A --atoms K --topk k --block-size b --out steer.json` |
-| figures | `figures.py --fit-dir $F/over --acts-dir $A --arms-json arms.json ... --out-dir artifacts/issue_2502_overcomplete_llm` |
+| figures | `figures.py --fit-dir $F/over --acts-dir $A --arms-json arms.json ... --out-dir results` |
 
 ## The four arms, all from the same engine
 

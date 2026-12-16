@@ -50,10 +50,6 @@ path = "../../tests/sae/main.rs"
 name = "sae_perf_harness"
 path = "../../examples/sae_perf_harness.rs"
 
-[[example]]
-name = "full_color_fit_1017"
-path = "../../examples/full_color_fit_1017.rs"
-
 [[bench]]
 name = "sae_arrow_schur_bench"
 path = "../../bench/cargo_benches/sae_arrow_schur_bench.rs"

@@ -16,7 +16,7 @@
 //! Everything numeric happens here, in Rust: centring, the alternating
 //! block-TopK fit (`gam_sae::sparse_dict`), the held-out transform, the
 //! reconstruction, the explained variance and the rate accounting. The Python in
-//! `experiments/issue-2502/overcomplete_llm/` only moves bytes (activation
+//! `experiments/overcomplete_llm/` only moves bytes (activation
 //! harvest through PyTorch, plots, token lookups).
 //!
 //! Usage:

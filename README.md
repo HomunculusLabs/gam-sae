@@ -13,7 +13,7 @@ and sparsity strengths.
 | `crates/gam-sae-cli` | The `gam-sae` command (`gam-sae crosscoder`) |
 | `crates/gam-sae-pyffi`, `gam_sae/` | The `gam_sae` Python package, on top of `gamfit` |
 | `docs/` | [Manifold SAEs](docs/manifold-sae.md), [the torch bridge](docs/torch.md), [curved frames](docs/inframe-curved-frames.md) |
-| `experiments/`, `artifacts/`, `bench/` | Research drivers, recorded results and benchmarks |
+| `experiments/` | [An overcomplete dictionary on a language model](experiments/overcomplete_llm/README.md) with its results, and the block exporter of `crates/gam-response` |
 
 ## Build
 
