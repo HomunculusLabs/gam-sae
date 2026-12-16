@@ -711,82 +711,74 @@ fn e_step(
     carried: ArrayView2<'_, f64>,
     elsewhere: Option<&Array1<f64>>,
 ) -> Pass {
-    let b = points.ncols();
     let (m, width) = (centres.nrows(), carried.ncols());
-    let centres: Vec<f64> = centres.iter().copied().collect();
-    let front = 0.5 * b as f64 * (TAU * noise).ln();
-    let empty = |rows: usize| Pass {
-        log_likelihood: 0.0,
-        certainty: 0.0,
-        counts: Array1::zeros(m),
-        sums: Array2::zeros((m, width)),
-        members: Array1::ones(rows),
-    };
-    let parts: Vec<Pass> = points
+    // One axis after the other, so that the loops over the centres run on plain slices.
+    let centres: Vec<f64> = centres.t().iter().copied().collect();
+    let front = 0.5 * points.ncols() as f64 * (TAU * noise).ln();
+    let scale = 0.5 / noise;
+    // A share below this part of the largest one is lost in the sum.
+    let negligible = f64::EPSILON.ln();
+    let parts: Vec<_> = points
         .axis_chunks_iter(Axis(0), CHUNK)
         .into_par_iter()
         .zip(carried.axis_chunks_iter(Axis(0), CHUNK))
         .enumerate()
         .map(|(chunk, (points, carried))| {
-            let mut part = empty(points.nrows());
+            let (mut log_likelihood, mut certainty) = (0.0, 0.0);
+            let (mut counts, mut sums) = (vec![0.0; m], vec![0.0; m * width]);
+            let mut members = vec![1.0; points.nrows()];
             let mut shares = vec![0.0; m];
             for (row, (point, carry)) in points.rows().into_iter().zip(carried.rows()).enumerate() {
-                let point: Vec<f64> = point.iter().copied().collect();
-                let mut top = f64::NEG_INFINITY;
-                for ((share, centre), log_weight) in shares
-                    .iter_mut()
-                    .zip(centres.chunks_exact(b))
-                    .zip(log_weights)
-                {
-                    let square: f64 = point
-                        .iter()
-                        .zip(centre)
-                        .map(|(x, c)| (x - c) * (x - c))
-                        .sum();
-                    *share = log_weight - 0.5 * square / noise;
-                    top = top.max(*share);
+                shares.copy_from_slice(log_weights);
+                for (x, centres) in point.iter().zip(centres.chunks_exact(m)) {
+                    for (share, centre) in shares.iter_mut().zip(centres) {
+                        *share -= scale * (x - centre) * (x - centre);
+                    }
                 }
+                let top = shares.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let (mut total, mut weighted) = (0.0, 0.0);
                 for share in &mut shares {
                     let log = *share - top;
-                    *share = log.exp();
+                    *share = if log > negligible { log.exp() } else { 0.0 };
                     total += *share;
                     weighted += log * *share;
                 }
                 let mut density = top + total.ln() - front;
-                part.certainty += weighted / total - total.ln();
+                certainty += weighted / total - total.ln();
                 if let Some(elsewhere) = elsewhere {
                     let other = elsewhere[chunk * CHUNK + row];
-                    let member = 1.0 / (1.0 + (other - density).exp());
+                    members[row] = 1.0 / (1.0 + (other - density).exp());
                     density = log_sum(density, other);
-                    part.members[row] = member;
-                    total /= member.max(f64::MIN_POSITIVE);
                 }
-                part.log_likelihood += density;
-                for ((share, count), mut sum) in shares
-                    .iter()
-                    .zip(&mut part.counts)
-                    .zip(part.sums.rows_mut())
-                {
-                    let share = share / total;
-                    *count += share;
-                    sum.scaled_add(share, &carry);
+                log_likelihood += density;
+                let part = members[row] / total;
+                for (count, share) in counts.iter_mut().zip(&shares) {
+                    *count += part * share;
+                }
+                for (sums, x) in sums.chunks_exact_mut(m).zip(carry) {
+                    for (sum, share) in sums.iter_mut().zip(&shares) {
+                        *sum += part * x * share;
+                    }
                 }
             }
-            part
+            (log_likelihood, certainty, Array1::from(counts), Array1::from(sums), members)
         })
         .collect();
-    let mut all = empty(0);
-    all.members = parts
-        .iter()
-        .flat_map(|part| part.members.iter().copied())
-        .collect();
-    for part in parts {
-        all.log_likelihood += part.log_likelihood;
-        all.certainty += part.certainty;
-        all.counts += &part.counts;
-        all.sums += &part.sums;
+    let mut all = Pass {
+        log_likelihood: 0.0,
+        certainty: 0.0,
+        counts: Array1::zeros(m),
+        sums: Array2::zeros((0, width)),
+        members: parts.iter().flat_map(|part| part.4.iter().copied()).collect(),
+    };
+    let mut sums = Array1::<f64>::zeros(m * width);
+    for (log_likelihood, certainty, counts, part, _) in &parts {
+        all.log_likelihood += log_likelihood;
+        all.certainty += certainty;
+        all.counts += counts;
+        sums += part;
     }
+    all.sums = Array2::from_shape_fn((m, width), |(centre, axis)| sums[axis * m + centre]);
     all
 }
 
