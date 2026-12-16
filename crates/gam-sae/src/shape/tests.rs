@@ -99,6 +99,27 @@ fn two_separate_clusters_are_found_on_every_draw() {
 }
 
 #[test]
+fn clusters_are_counted() {
+    // Corners of a square, where every pair looks like one long cluster, and clusters of very different sizes in a row.
+    let square = |i: usize| [(i % 2) as f64, (i / 2 % 2) as f64];
+    let row = |i: usize| [[0.0, 1.0, 2.0, 4.0, 8.0][[0, 0, 0, 0, 1, 1, 2, 2, 3, 4][i % 10]], 0.0];
+    let places: [(usize, &dyn Fn(usize) -> [f64; 2]); 2] = [(4, &square), (5, &row)];
+    for (count, place) in places {
+        for seed in 0..5 {
+            let mut points = planted(ShapeKind::None, 600, 2, 0.12, 2000 + seed);
+            for (i, mut point) in points.rows_mut().into_iter().enumerate() {
+                let [x, y] = place(i);
+                point[0] += x;
+                point[1] += y;
+            }
+            let shape = shape_of(points.view(), RATE, seed).unwrap();
+            let found = (shape.kind, shape.count);
+            assert_eq!(found, (ShapeKind::Clusters, count), "seed {seed}: {shape:?}");
+        }
+    }
+}
+
+#[test]
 fn a_ring_is_found_around_a_tight_cloud() {
     // More than half of the points lie in a blob at the centre, as narrow as the noise of the ring.
     let on = planted(ShapeKind::Ring, 600, 2, 0.15, 33);

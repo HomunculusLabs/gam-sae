@@ -952,10 +952,10 @@ impl Mixture {
 
 /// The best score of a mixture of two or more components as a density, and the best one as clusters.
 ///
-/// Each number of components starts from the fit with one fewer, with one component split along its longest axis; every
-/// component is tried. A single one is as long in every direction, in coordinates in which its covariance is the identity,
-/// so it is split along each principal axis of the points. The search ends when two more components in a row have not
-/// improved the density.
+/// Each number of components starts from the fit with one fewer. The component is split whose points lose the most
+/// likelihood along its longest axis by sharing a covariance with the others. A single one is its own covariance and loses
+/// nothing, so it is split along each principal axis of the points, and the best of these fits is kept. The search ends
+/// when two more components in a row have not improved the density.
 fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Candidate), String> {
     let (n, b) = points.dim();
     let centred = &points - &moments.mean;
@@ -991,6 +991,7 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
         );
         let mut best: Option<(f64, Mixture)> = None;
         let mut splits: Vec<(usize, Array1<f64>)> = Vec::new();
+        let mut most = f64::NEG_INFINITY;
         for split in 0..k - 1 {
             let centre = current.centres.row(split);
             let scatter = Array2::from_shape_fn((b, b), |(i, j)| {
@@ -999,10 +1000,13 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
             let (values, axes) = scatter
                 .eigh(Side::Lower)
                 .map_err(|error| format!("axes of a cluster: {error}"))?;
-            splits.push((
-                split,
-                &axes.column(b - 1) * values[b - 1].max(0.0).sqrt(),
-            ));
+            // Twice the likelihood that these points gain with a variance of their own on this axis instead of 1.
+            let longest = values[b - 1].max(f64::MIN_POSITIVE);
+            let loss = pass.counts[split] * (longest - 1.0 - longest.ln()) * (longest - 1.0).signum();
+            if loss > most {
+                most = loss;
+                splits = vec![(split, &axes.column(b - 1) * longest.sqrt())];
+            }
         }
         if k == 2 {
             splits = Array2::<f64>::eye(b)
