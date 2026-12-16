@@ -50,9 +50,32 @@ pub use fit::{DictionaryConfig, DictionaryFit, fit};
 use crate::rows::Rows;
 use faer::linalg::matmul::matmul;
 use faer::{Accum, MatMut, MatRef, get_global_parallelism};
-use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, ArrayViewMut2, s};
+use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, ArrayViewMut2, Axis, s};
 use pursuit::Pursuit;
 use rayon::prelude::*;
+
+/// A piece of work for [`wide!`].
+struct Wide<F>(F);
+
+impl<R, F: FnMut() -> R> pulp::WithSimd for Wide<F> {
+    type Output = R;
+
+    #[inline(always)]
+    fn with_simd<S: pulp::Simd>(mut self, _: S) -> R {
+        (self.0)()
+    }
+}
+
+/// Evaluate an expression with the widest vectors that this processor has.
+///
+/// `Arch::dispatch` calls a plain closure through a function that is not inlined. That
+/// function is compiled for the oldest x86-64 processors, and so are its loops.
+macro_rules! wide {
+    ($arch:expr, $work:expr) => {
+        $arch.dispatch(super::Wide(#[inline(always)] || $work))
+    };
+}
+use wide;
 
 /// Marks a slot of [`Codes::support`] that holds no block. Such slots come last.
 pub const EMPTY: u32 = u32::MAX;
@@ -235,8 +258,13 @@ fn code_rows(
     for start in (0..n).step_by(batch) {
         let taken = start..(start + batch).min(n);
         let mut part = centred.slice_mut(s![..taken.len(), ..]);
-        rows.read(start, part.view_mut());
-        part -= &dictionary.mean;
+        part.axis_chunks_iter_mut(Axis(0), 64)
+            .into_par_iter()
+            .enumerate()
+            .for_each(|(chunk, mut part)| {
+                rows.read(start + 64 * chunk, part.view_mut());
+                part -= &dictionary.mean;
+            });
         let part = part.view();
         let mut support = codes.support.slice_mut(s![taken.clone(), ..]);
         let mut values = codes.values.slice_mut(s![taken.clone(), ..]);
