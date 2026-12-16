@@ -69,50 +69,6 @@ impl Tail {
     }
 }
 
-/// Plus-one-corrected Monte Carlo tail probability and its sampling uncertainty.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EmpiricalPValue {
-    pub p_value: f64,
-    pub monte_carlo_standard_error: f64,
-    pub extreme_draws: usize,
-    pub draws: usize,
-}
-
-/// Evaluate a scalar statistic against an explicit Monte Carlo null distribution.
-///
-/// This is the single plus-one correction used by every native null-calibrated
-/// report. Ties count as extreme in the requested tail, so a null statistic equal
-/// to the observation is evidence against rejection rather than a free win.
-pub fn empirical_p_value(
-    observed: f64,
-    null_samples: &[f64],
-    tail: Tail,
-) -> Result<EmpiricalPValue, String> {
-    require_finite(observed, "observed statistic")?;
-    if null_samples.is_empty() {
-        return Err("empirical p-value requires at least one null draw".to_string());
-    }
-    for (draw, &sample) in null_samples.iter().enumerate() {
-        require_finite(sample, &format!("null statistic draw {draw}"))?;
-    }
-    let extreme_draws = null_samples
-        .iter()
-        .filter(|&&sample| match tail {
-            Tail::Larger => sample >= observed,
-            Tail::Smaller => sample <= observed,
-        })
-        .count();
-    let draws = null_samples.len();
-    let p_value = (extreme_draws as f64 + 1.0) / (draws as f64 + 1.0);
-    let monte_carlo_standard_error = (p_value * (1.0 - p_value) / (draws as f64 + 1.0)).sqrt();
-    Ok(EmpiricalPValue {
-        p_value,
-        monte_carlo_standard_error,
-        extreme_draws,
-        draws,
-    })
-}
-
 /// Row order of label-shuffle draw `draw`: a uniform permutation of `0..n_rows`
 /// seeded only by `(seed, draw)`, so every draw is reproducible on its own and
 /// independent of how many draws the caller runs.
@@ -256,13 +212,6 @@ pub struct NullSummary {
     /// Statistic values in draw order. Keeping seed order (rather than sorting
     /// this ledger for quantiles) makes a persisted null artifact replayable.
     pub samples: Vec<f64>,
-}
-
-/// Complete null-battery result for one scalar audit statistic.
-#[derive(Clone, Debug)]
-pub struct NullBatteryReport {
-    pub observed: f64,
-    pub summaries: Vec<NullSummary>,
 }
 
 /// Synthetic topology planted into residual activations for spike-in calibration.
@@ -2243,69 +2192,6 @@ fn mix_seed(a: u64, b: u64, c: u64) -> u64 {
     gam_linalg::utils::splitmix64_hash(a ^ b.rotate_left(17) ^ c.rotate_left(41))
 }
 
-/// Summarize an explicit Monte Carlo null distribution with the native
-/// plus-one tail calibration.
-///
-/// `samples` remains in draw order in the returned artifact. Quantiles are
-/// computed from a separate sorted copy so a seed and draw index can reproduce
-/// every persisted statistic exactly.
-pub(crate) fn summarize_null_distribution(
-    kind: NullKind,
-    observed: f64,
-    samples: Vec<f64>,
-    tail: Tail,
-) -> Result<NullSummary, String> {
-    let calibration = empirical_p_value(observed, &samples, tail)?;
-    let mut sorted = samples.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let n = samples.len();
-    let sample_matrix = ArrayView2::from_shape((n, 1), samples.as_slice())
-        .map_err(|error| format!("could not construct null-summary sample view: {error}"))?;
-    let location = stable_column_location(sample_matrix)?;
-    let mean = location.absolute_mean()?[0];
-    let mut residual_squares = ScaledSumSquares::default();
-    for &sample in &samples {
-        residual_squares.add(location.centered_value(sample, 0)?)?;
-    }
-    let sd = if n > 1 {
-        residual_squares.rms(n - 1)?
-    } else {
-        0.0
-    };
-    let observed_residual = location.centered_value(observed, 0)?;
-    let z = if sd > 0.0 {
-        observed_residual / sd
-    } else if observed_residual == 0.0 {
-        0.0
-    } else {
-        return Err(
-            "null z-score is undefined because a constant null differs from the observation"
-                .to_string(),
-        );
-    };
-    if !(mean.is_finite() && sd.is_finite() && z.is_finite()) {
-        return Err("null summary moments are not representable in float64".to_string());
-    }
-    Ok(NullSummary {
-        kind,
-        tail,
-        observed,
-        n,
-        mean,
-        sd,
-        min: sorted[0],
-        q25: sorted[n / 4],
-        median: sorted[n / 2],
-        q75: sorted[(3 * n) / 4],
-        max: sorted[n - 1],
-        z,
-        p_value: calibration.p_value,
-        monte_carlo_standard_error: calibration.monte_carlo_standard_error,
-        extreme_draws: calibration.extreme_draws,
-        samples,
-    })
-}
-
 fn random_orthogonal(p: usize, seed: u64) -> Result<Array2<f64>, String> {
     if p == 0 {
         return Err("random orthogonal matrix needs positive dimension".to_string());
@@ -2543,21 +2429,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn null_summary_moments_do_not_overflow_on_large_finite_location() {
-        let samples = vec![1.0e307, 1.0e307 + 2.0e292, 1.0e307 - 2.0e292];
-        let summary = summarize_null_distribution(
-            NullKind::PerDimensionShuffle,
-            1.0e307,
-            samples,
-            Tail::Larger,
-        )
-        .unwrap();
-        assert!(summary.mean.is_finite());
-        assert!(summary.sd.is_finite());
-        assert!(summary.z.is_finite());
     }
 
     #[test]
