@@ -22,7 +22,10 @@ def model(X: np.ndarray) -> gam_sae.ManifoldSAE:
 
 
 def rebuild(model: gam_sae.ManifoldSAE, atoms: np.ndarray, coords: np.ndarray) -> np.ndarray:
-    points = [model.atom_points(int(a), c[None])[0] for a, c in zip(atoms[:, 0], coords[:, 0])]
+    points = [
+        model.atom_points(int(a), c[None])[0]
+        for a, c in zip(atoms[:, 0], coords[:, 0], strict=True)
+    ]
     return model.mean + np.array(points)
 
 

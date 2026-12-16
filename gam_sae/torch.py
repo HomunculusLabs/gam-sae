@@ -159,7 +159,7 @@ def output_fisher(
         def outputs(value: torch.Tensor, row: int = row, at: slice = positions) -> torch.Tensor:
             return site.logits([row], value[None])[at].to(dtype)
 
-        logits, pullback = torch.func.vjp(outputs, x)
+        logits, pullback, *_ = torch.func.vjp(outputs, x)
         probabilities = logits.detach().softmax(-1)[..., None]
 
         def centred_jvp(block: NDArray[np.float64]) -> torch.Tensor:
