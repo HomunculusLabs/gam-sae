@@ -37,7 +37,7 @@
 use faer::Side;
 use gam_linalg::faer_ndarray::{FaerCholesky, FaerEigh};
 use gam_linalg::utils::{splitmix64, splitmix64_hash};
-use gam_math::probability::standard_normal_from_uniform_bits;
+use gam_math::probability::standard_normal_quantile;
 use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate, s};
 use rayon::prelude::*;
 use statrs::function::gamma::ln_gamma;
@@ -191,7 +191,8 @@ fn judge(
 fn gaussian(rows: usize, columns: usize, state: &mut u64) -> Result<Array2<f64>, String> {
     let mut out = Array2::zeros((rows, columns));
     for value in &mut out {
-        *value = standard_normal_from_uniform_bits(splitmix64(state))
+        let uniform = ((splitmix64(state) >> 12) as f64 + 0.5) * f64::EPSILON;
+        *value = standard_normal_quantile(uniform)
             .map_err(|error| error.to_string())?;
     }
     Ok(out)

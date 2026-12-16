@@ -20,7 +20,7 @@
 //! * `Euclidean` — translation `t + δ`.
 //! * `Interval { lo, hi }` — clamped translation (the bounded-patch action).
 //! * `Sphere` — the embedded normalized retraction `(t + δ)/‖t + δ‖`.
-//! * `Product` / `ProductWithMetric` — the group action applied blockwise per
+//! * `Product` — the group action applied blockwise per
 //!   factor.
 //!
 //! The steered contribution keeps the fitted per-row gate `a_{ik}` untouched:

@@ -11,7 +11,7 @@
 use super::{CoordinateFormation, CovarianceFormation, KnownBlock, covariance_rounding_band};
 use crate::reader_gram::upper_tile_rows;
 use gam_linalg::roundoff::accumulation_growth;
-use gam_math::gaussian_activation::{GaussianActivation, PreactivationPair, pair_kernel};
+use crate::gaussian_activation::{GaussianActivation, PreactivationPair, pair_kernel};
 use ndarray::{Array1, Array2, array};
 
 /// The fixture width: three reader-Gram tiles, the last one short.

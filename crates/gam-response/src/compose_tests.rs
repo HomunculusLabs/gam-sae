@@ -14,10 +14,11 @@ use super::{
     relu_two_moment_bound, residual_block_energies, residual_stack_response,
 };
 use crate::subspace::{KnownBlock, smoothing};
-use gam_math::gaussian_activation::GaussianActivation;
+use crate::gaussian_activation::GaussianActivation;
 use gam_linalg::roundoff::accumulation_growth;
 use gam_linalg::utils::splitmix64;
-use gam_math::probability::{normal_cdf, normal_pdf, standard_normal_from_uniform_bits, standard_normal_quantile};
+use crate::compile::standard_normal_from_uniform_bits;
+use gam_math::probability::{normal_cdf, normal_pdf, standard_normal_quantile};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array, s};
 use std::f64::consts::{PI, TAU};
 

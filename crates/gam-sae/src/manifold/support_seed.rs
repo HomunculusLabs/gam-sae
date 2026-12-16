@@ -10,7 +10,7 @@ use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
 use crate::front_door::{SaeFitAdmission, SaeFitLane};
 use gam_linalg::faer_ndarray::{fast_ata, fast_atb};
 use gam_linalg::utils::splitmix64_hash;
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2, Array3, ArrayView2, Axis, s};
 use rayon::prelude::*;
 use std::f64::consts::TAU;
@@ -135,7 +135,6 @@ fn effective_atom(
         SaeAssignmentAtomSpec {
             latent_dim,
             manifold: kind.latent_manifold(latent_dim),
-            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         },
     ))
 }
@@ -219,7 +218,7 @@ fn solve_resolved(gram: &Array2<f64>, rhs: &Array2<f64>) -> Result<Array2<f64>, 
 /// The columns of an atom's embedded coordinates: cosine and sine of a periodic axis, the
 /// coordinate itself of any other.
 fn embedded_width(spec: &SaeAssignmentAtomSpec) -> usize {
-    let periods = spec.manifold.axis_periods();
+    let periods = spec.manifold.axis_periods(spec.latent_dim);
     (0..spec.latent_dim)
         .map(|axis| 1 + usize::from(periods.get(axis).copied().flatten().is_some()))
         .sum()
@@ -297,7 +296,7 @@ fn start_coordinates(
     if rows.is_empty() {
         return Ok(Array2::zeros((0, spec.latent_dim)));
     }
-    let axis_periods = spec.manifold.axis_periods();
+    let axis_periods = spec.manifold.axis_periods(spec.latent_dim);
     let periods = (0..spec.latent_dim)
         .map(|axis| axis_periods.get(axis).copied().flatten())
         .collect::<Vec<_>>();

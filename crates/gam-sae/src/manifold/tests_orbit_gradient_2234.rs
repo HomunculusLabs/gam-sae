@@ -124,7 +124,6 @@ pub(super) fn displaced(term: &SaeManifoldTerm, step: &SaeArrowVector, scale: f6
         Array2::from_shape_vec(coords.dim(), step.t.to_vec()).expect("row-major coordinate layout");
     moved.assignment.coords[0] = LatentCoordValues::from_matrix_with_manifold(
         (&coords + &(coordinate_step * scale)).view(),
-        LatentIdMode::None,
         manifold,
     );
     let decoder = moved.atoms[0].decoder_coefficients().clone();
@@ -426,7 +425,7 @@ pub(super) fn displaced_compact(
         }
         let manifold = moved.assignment.coords[atom].manifold().clone();
         moved.assignment.coords[atom] =
-            LatentCoordValues::from_matrix_with_manifold(coords.view(), LatentIdMode::None, manifold);
+            LatentCoordValues::from_matrix_with_manifold(coords.view(), manifold);
     }
     let offsets = moved.factored_border_offsets();
     for atom in 0..moved.k_atoms() {

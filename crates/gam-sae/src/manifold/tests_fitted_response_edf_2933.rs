@@ -19,7 +19,7 @@
 use super::*;
 use crate::manifold::arrow_solver::SaeArrowVector;
 use crate::manifold::construction::FittedResponseDivergence;
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2, ArrayView2};
 
 /// Largest number of exact-A Newton steps one re-solve may take.

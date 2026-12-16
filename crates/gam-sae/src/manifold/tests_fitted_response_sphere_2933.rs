@@ -16,7 +16,7 @@ use super::tests_fitted_response_edf_2933::{
 };
 use super::tests_fitted_response_frames_2933::rademacher_quadratic_form_variance;
 use super::*;
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2};
 
 /// Fit from the term's current state, hold the gates the fit's last assembly

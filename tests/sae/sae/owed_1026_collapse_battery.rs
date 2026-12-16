@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use ndarray::{Array1, Array2, Array3, ArrayView2, array};
 
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::manifold::{AssignmentMode, PeriodicHarmonicEvaluator, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
 
 // ---------------------------------------------------------------------------

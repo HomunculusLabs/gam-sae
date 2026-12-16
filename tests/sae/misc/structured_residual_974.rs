@@ -37,7 +37,7 @@ use ndarray::{Array1, Array2, Array3};
 use gam::inference::residual_factor::{ResidualFactorInput, StructuredResidualModel};
 use gam::inference::row_metric::{MetricProvenance, RowMetric};
 use gam::solver::arrow_schur::ArrowSchurSystem;
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::manifold::{
     AssignmentMode, SaeAssignment, SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldRho,
     SaeManifoldTerm,

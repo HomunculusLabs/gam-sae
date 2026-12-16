@@ -142,7 +142,7 @@ pub enum SaeReferenceMetricPlan {
     /// `kappa` is carried rather than assumed. `kappa < 0` is the hyperbolic
     /// (Poincare) member, `kappa = 0` the flat one, `kappa > 0` the spherical
     /// one — one family, not three special cases. The weight is
-    /// `gam_geometry::constant_curvature_dirichlet_penalty`, which reduces
+    /// `crate::curvature_penalty::constant_curvature_dirichlet_penalty`, which reduces
     /// EXACTLY to the former hyperbolic-only penalty at `kappa = -1` (asserted
     /// in that crate), so freeing the parameter changed no existing fit.
     ConstantCurvatureChart {
@@ -691,7 +691,7 @@ impl SaeAtomGeometryPlan {
         };
         let evaluator = self.build_evaluator()?;
         let (_, reference_jacobian) = evaluator.evaluate(reference_coords.view())?;
-        let declared = gam_geometry::constant_curvature_dirichlet_penalty_kappa_derivative(
+        let declared = crate::curvature_penalty::constant_curvature_dirichlet_penalty_kappa_derivative(
             reference_coords.view(),
             reference_jacobian.view(),
             *kappa,
@@ -816,7 +816,7 @@ impl SaeAtomGeometryPlan {
                 SaeReferenceMetricPlan::FlatDirichletPolynomial { reference_coords },
             ) => {
                 let (_, reference_jacobian) = evaluator.evaluate(reference_coords.view())?;
-                gam_geometry::constant_curvature_dirichlet_penalty(
+                crate::curvature_penalty::constant_curvature_dirichlet_penalty(
                     reference_coords.view(),
                     reference_jacobian.view(),
                     0.0,
@@ -835,7 +835,7 @@ impl SaeAtomGeometryPlan {
                 },
             ) => {
                 let (_, reference_jacobian) = evaluator.evaluate(reference_coords.view())?;
-                gam_geometry::constant_curvature_dirichlet_penalty(
+                crate::curvature_penalty::constant_curvature_dirichlet_penalty(
                     reference_coords.view(),
                     reference_jacobian.view(),
                     *kappa,

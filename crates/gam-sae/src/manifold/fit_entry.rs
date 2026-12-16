@@ -1113,7 +1113,7 @@ mod vanished_stage_tests {
     use super::*;
     use crate::basis::EuclideanPatchEvaluator;
     use crate::manifold::{AssignmentMode, SaeAssignment, SaeAtomBasisKind, SaeManifoldAtom};
-    use gam_terms::latent::LatentManifold;
+    use crate::latent_manifold::LatentManifold;
     use ndarray::Array3;
 
     fn fixed_boundary_term(k: usize, live_first: bool) -> (SaeManifoldTerm, SaeManifoldRho) {

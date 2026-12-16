@@ -4,7 +4,7 @@ use ndarray::{Array1, Array2};
 
 use gam_sae::manifold::EuclideanPatchEvaluator;
 use gam_sae::manifold::{AssignmentMode, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 
 enum CurveKind {
     Line,
@@ -75,7 +75,7 @@ fn fit_euclidean_curve(kind: CurveKind) -> f64 {
     // β₀ − 2β₁ + β₂ rather than any derivative of the function, so the inner solve this
     // test graded was not production's.
     let smooth_penalty =
-        gam::geometry::constant_curvature_dirichlet_penalty(coords.view(), jet.view(), 0.0)
+        gam_sae::curvature_penalty::constant_curvature_dirichlet_penalty(coords.view(), jet.view(), 0.0)
             .unwrap_or_else(|error| panic!("flat Dirichlet penalty: {error}"));
     let atom = SaeManifoldAtom::new_with_provided_function_gram(
         "euclidean_curve",

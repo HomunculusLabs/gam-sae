@@ -106,7 +106,7 @@ use gam_solve::{
     select_topology_with_fit,
 };
 use gam_terms::inference::structure_evidence::{ClaimKind, StructureLedger};
-use gam_terms::latent::{LatentIdMode, LatentManifold};
+use crate::latent_manifold::LatentManifold;
 use gam_terms::structure::anova_atom::{
     BindingTestUnavailable, CarveReport, FissionDecision, carve, carve_input_from_fitted_atom,
     fission_decision,
@@ -6856,9 +6856,8 @@ fn born_atom(
             // Coordinate block matched to the winning evaluator's intrinsic dim,
             // carrying the winning chart manifold so the joint refit retracts on
             // the right geometry.
-            let coord_block = gam_terms::latent::LatentCoordValues::from_matrix_with_manifold(
+            let coord_block = crate::latent_manifold::LatentCoordValues::from_matrix_with_manifold(
                 fit.coords.view(),
-                LatentIdMode::None,
                 fit.manifold.clone(),
             );
             (atom, coord_block)
@@ -6994,9 +6993,8 @@ pub(crate) fn born_circle_atom(
     .with_basis_second_jet(bundle.evaluator)
     .with_geometry_plan(geometry)?;
 
-    let born_coord_block = gam_terms::latent::LatentCoordValues::from_matrix_with_manifold(
+    let born_coord_block = crate::latent_manifold::LatentCoordValues::from_matrix_with_manifold(
         phase_coords.view(),
-        LatentIdMode::None,
         LatentManifold::Circle { period: 1.0 },
     );
 

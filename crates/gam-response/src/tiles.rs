@@ -23,7 +23,7 @@
 //! # Columns come from their owner
 //!
 //! The coefficients, their error bounds and the tail bounds are one block's per-unit columns, produced by the
-//! coefficient owner (the normalized coefficients of `gam_math::gaussian_activation`, wrapped per block by
+//! coefficient owner (the normalized coefficients of `crate::gaussian_activation`, wrapped per block by
 //! `response::hermite`). Nothing here produces them. [`PairChaosTable::for_columns`] reads them from a block's
 //! `HermiteColumns`; [`PairChaosTable::from_columns`] takes `a_{j,n}` for `n = 0..=N`
 //! with `a_{j,0} = m_j`, a bound on each entry's absolute error, and banded upper bounds on the tails
@@ -75,7 +75,7 @@
 
 use super::hermite::HermiteColumns;
 use gam_linalg::roundoff::accumulation_growth;
-use gam_math::gaussian_activation::{GaussianActivation, GaussianActivationError, PreactivationPair, pair_kernel};
+use crate::gaussian_activation::{GaussianActivation, GaussianActivationError, PreactivationPair, pair_kernel};
 use ndarray::ArrayView2;
 use std::fmt;
 

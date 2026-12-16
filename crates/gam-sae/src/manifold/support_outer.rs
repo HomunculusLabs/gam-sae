@@ -1102,7 +1102,6 @@ mod tests {
             SaeAssignmentAtomSpec {
                 latent_dim: 1,
                 manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-                retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
             },
             SaeAssignmentAtomSpec::euclidean(2),
         ];
@@ -1489,7 +1488,6 @@ mod tests {
             SaeAssignmentAtomSpec {
                 latent_dim: 1,
                 manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-                retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
             },
             SaeAssignmentAtomSpec::euclidean(2),
         ];

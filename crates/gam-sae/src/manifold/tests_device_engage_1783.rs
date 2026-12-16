@@ -43,7 +43,7 @@ use super::tests::{TestPeriodicEvaluator, periodic_basis};
 use super::tests_factored_htbeta::{factored_htbeta_rho, low_rank_factored_htbeta_term};
 use super::*;
 use crate::assignment::{AssignmentMode, SaeAssignment};
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::array;
 use std::sync::Arc;
 

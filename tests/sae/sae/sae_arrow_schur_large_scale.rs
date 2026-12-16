@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use gam::solver::arrow_schur::ArrowSolveOptions;
 use gam_sae::manifold::{AssignmentMode, EuclideanPatchEvaluator, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 
 /// Deterministic pseudo-random f64 ∈ (-1, 1) via LCG.
 fn lcg_f64(state: &mut u64) -> f64 {

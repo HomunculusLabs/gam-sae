@@ -26,7 +26,7 @@ use std::sync::Arc;
 use ndarray::{Array1, Array2};
 
 use gam_sae::manifold::{AssignmentMode, PeriodicHarmonicEvaluator, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 
 /// Issue #393: `p > d` must not panic. Single circle atom (K=1, d_atom=1),
 /// `p = 5` decoder columns; pre-fix this triggered an index-out-of-bounds

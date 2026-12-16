@@ -27,7 +27,7 @@
 use crate::identifiability::{FrameColumnLayout, ResidualGaugeCurvature};
 use crate::manifold::construction::ResidualGaugeCurvatureSource;
 use crate::manifold::{AssignmentMode, PeriodicHarmonicEvaluator, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldTerm};
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::Array2;
 use std::sync::Arc;
 
