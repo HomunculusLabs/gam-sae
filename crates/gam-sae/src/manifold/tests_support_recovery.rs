@@ -51,7 +51,6 @@ fn fit_from(
     let spec = || SaeAssignmentAtomSpec {
         latent_dim: 1,
         manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-        retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
     };
     let assignment = SaeAssignmentState::from_topk_support_heterogeneous(
         n,

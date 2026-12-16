@@ -955,7 +955,7 @@ fn ambient_angular_partial(am: usize, sine_phase: bool, x: f64, y: f64, p: usize
 ///   * **A fixed low-degree chart block need not be rotation-covariant.**
 ///
 /// Parameterizing by the ambient unit vector removes all four. The latent
-/// manifold is [`gam_terms::latent::LatentManifold::Sphere`], whose retraction
+/// manifold is [`crate::latent_manifold::LatentManifold::Sphere`], whose retraction
 /// `(u+ξ)/‖u+ξ‖` is globally smooth with no cut and no boundary, whose tangent
 /// projection `v − (u·v)u` is exact, and whose uniform ambient metric restricts
 /// to *precisely* the round metric on the tangent space. Rotation covariance is

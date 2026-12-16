@@ -4478,7 +4478,7 @@ impl SaeManifoldTerm {
             }
             resid
         };
-        let manifold_for = |atom_idx: usize| -> gam_terms::latent::LatentManifold {
+        let manifold_for = |atom_idx: usize| -> crate::latent_manifold::LatentManifold {
             self.assignment.coords[atom_idx].manifold().clone()
         };
         // #1026 EV-preservation gate denominator: the full target's total
@@ -5721,6 +5721,9 @@ impl SaeManifoldTerm {
         }
     }
 
+    /// Project each row's `g_t`, `H_tt` and columns of `H_tβ` onto the tangent space at the
+    /// row's coordinates. The block of a constrained manifold keeps the normal direction
+    /// pinned, so the ambient factorization still works, and the step stays tangent.
     pub(crate) fn apply_sae_riemannian_geometry(&self, sys: &mut ArrowSchurSystem) {
         let manifold = self.ext_coord_manifold();
         if manifold.is_euclidean() {
@@ -5728,8 +5731,27 @@ impl SaeManifoldTerm {
         }
         let ext = self.ext_coord_matrix();
         let latent =
-            LatentCoordValues::from_matrix_with_manifold(ext.view(), LatentIdMode::None, manifold);
-        sys.apply_riemannian_latent_geometry(&latent);
+            LatentCoordValues::from_matrix_with_manifold(ext.view(), manifold);
+        assert_eq!(latent.n_obs(), sys.rows.len());
+        // On a flat chart the projections below are the identity and the Hessian only
+        // comes back symmetrized.
+        let flat = latent.manifold().preserves_isometry_cross_block_coherence();
+        for (i, row) in sys.rows.iter_mut().enumerate() {
+            if flat {
+                gam_linalg::matrix::symmetrize_in_place(&mut row.htt);
+                continue;
+            }
+            let (manifold, t) = (latent.manifold(), ArrayView1::from(latent.row(i)));
+            let gradient = row.gt.view();
+            let gt = manifold.project_gradient_to_tangent(t, gradient);
+            let htt = manifold.riemannian_hessian_matrix(t, gradient, row.htt.view());
+            let htbeta =
+                manifold.project_matrix_columns_to_gradient_tangent(t, gradient, row.htbeta.view());
+            // The buffers are used again at the next iterate.
+            row.gt.assign(&gt);
+            row.htt.assign(&htt);
+            row.htbeta.assign(&htbeta);
+        }
     }
 
     /// Build the compact-layout ext-coord product manifold and point for one row.

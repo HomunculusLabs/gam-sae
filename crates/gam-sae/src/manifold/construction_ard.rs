@@ -2,12 +2,12 @@
 //! helpers for `SaeManifoldTerm`, split out of `construction.rs` to keep that
 //! file under the 10k-line ban gate.
 use super::*;
-use gam_math::constrained_partition::{
+use crate::constrained_partition::{
     bingham_sphere_log_partition_and_second_moments,
     normal_interval_log_mass_and_log_precision_score,
 };
 use gam_math::special::bessel_i0_centered_terms_from_log_abs;
-use gam_terms::latent::CoordinatePriorSupport;
+use crate::latent_manifold::CoordinatePriorSupport;
 
 /// `(log M(κ, P), d log M / d log κ)`: the log volume one periodic coordinate of period `P`
 /// holds under the von Mises energy matched to curvature `κ` at its mode (#2933 F07).
@@ -241,10 +241,7 @@ impl SaeManifoldTerm {
     ) {
         match manifold {
             LatentManifold::Sphere { dim } => factors.push((offset, *dim)),
-            LatentManifold::Product(parts)
-            | LatentManifold::ProductWithMetric {
-                manifolds: parts, ..
-            } => {
+            LatentManifold::Product(parts) => {
                 let mut part_offset = offset;
                 for part in parts {
                     Self::collect_embedded_sphere_factors(part, part_offset, factors);

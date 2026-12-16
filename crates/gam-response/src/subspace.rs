@@ -105,11 +105,11 @@ use super::tiles::chaos_operations;
 use faer::Side;
 use gam_linalg::faer_ndarray::{FaerCholesky, fast_ab, fast_abt, fast_atb};
 use gam_linalg::roundoff::accumulation_growth;
-use gam_math::gaussian_activation::{
+use crate::gaussian_activation::{
     GaussianActivation, GaussianActivationError, PairKernel, PreactivationPair, gaussian_hermite_coefficients,
     gaussian_smoothing_derivatives, pair_kernel, pair_kernel_variance_partials, project_covariance,
 };
-use gam_math::gaussian_gated::{GatedMean, GaussianGatedError, gated_conditional_mean};
+use crate::gaussian_gated::{GatedMean, GaussianGatedError, gated_conditional_mean};
 use gam_math::roundoff::inflated;
 use gam_runtime::resource::byte_balanced_row_chunk;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, s};

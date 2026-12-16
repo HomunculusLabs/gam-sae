@@ -6,6 +6,8 @@
 //!
 //! [`kl_rounding`] bounds what rounding alone can do to a measured KL divergence.
 
+pub mod gaussian_activation;
+pub mod gaussian_gated;
 pub mod subspace;
 pub mod reader_gram;
 pub mod context;

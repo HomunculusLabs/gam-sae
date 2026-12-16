@@ -119,7 +119,7 @@ use super::subspace::{
 };
 use gam_linalg::faer_ndarray::{fast_ab, fast_abt, fast_atb};
 use gam_linalg::roundoff::accumulation_growth;
-use gam_math::gaussian_activation::{GaussianActivation, PreactivationPair, gaussian_smoothing_derivatives};
+use crate::gaussian_activation::{GaussianActivation, PreactivationPair, gaussian_smoothing_derivatives};
 use gam_math::probability::{normal_cdf, normal_pdf};
 use gam_math::roundoff::inflated;
 use gam_runtime::resource::byte_balanced_row_chunk;

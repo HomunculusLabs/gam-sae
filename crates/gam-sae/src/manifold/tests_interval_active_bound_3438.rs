@@ -21,7 +21,7 @@
 use super::construction::ExactHessianDeltaRow;
 use super::*;
 use crate::basis::EuclideanPatchEvaluator;
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2, ArrayView2, array};
 use std::sync::Arc;
 
@@ -447,7 +447,6 @@ pub(super) fn displaced_interval(term: &SaeManifoldTerm, step: &SaeArrowVector, 
         Array2::from_shape_vec(coords.dim(), step.t.to_vec()).expect("one coordinate per row");
     moved.assignment.coords[0] = LatentCoordValues::from_matrix_with_manifold(
         (&coords + &(coordinate_step * scale)).view(),
-        LatentIdMode::None,
         LatentManifold::Interval { lo: LO, hi: HI },
     );
     let decoder = moved.atoms[0].decoder_coefficients().clone();

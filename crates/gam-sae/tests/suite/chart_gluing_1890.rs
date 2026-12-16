@@ -23,7 +23,7 @@ use gam_sae::basis::{PeriodicHarmonicEvaluator, SaeBasisEvaluator};
 use gam_sae::manifold::{SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
 use gam_sae::structure_harvest::{HarvestParams, harvest_move_proposals};
 use gam_solve::structure_search::{MoveProposal, StructureMove};
-use gam_terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2};
 use std::sync::Arc;
 

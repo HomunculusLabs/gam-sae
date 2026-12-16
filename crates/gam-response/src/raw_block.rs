@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use gam_linalg::faer_ndarray::fast_ab;
-use gam_math::gaussian_activation::{GaussianActivation, GaussianActivationError};
+use crate::gaussian_activation::{GaussianActivation, GaussianActivationError};
 use ndarray::{Array1, Array2, ArrayD, ArrayView1, ArrayView2, Ix1, Ix2};
 
 use super::subspace::{self, KnownBlock, KnownGatedBlock, ResponseError};

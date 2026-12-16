@@ -619,10 +619,7 @@ fn chart_extent(manifold: &LatentManifold, t_from: &[f64], u: &[f64]) -> Result<
             LatentManifold::Interval { lo, hi } => {
                 axes.push(Axis::Bounded(lo.min(*hi), lo.max(*hi)));
             }
-            LatentManifold::Product(parts)
-            | LatentManifold::ProductWithMetric {
-                manifolds: parts, ..
-            } => {
+            LatentManifold::Product(parts) => {
                 for part in parts {
                     collect(part, part.ambient_dim(1), axes);
                 }

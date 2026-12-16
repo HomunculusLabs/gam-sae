@@ -6,7 +6,7 @@ use crate::manifold::{
     AssignmentMode, PeriodicHarmonicEvaluator, SAE_DEFAULT_TORUS_HARMONICS, SaeAssignment,
     SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom,
 };
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::Array2;
 use std::sync::Arc;
 
@@ -3255,9 +3255,8 @@ fn every_registered_d2_topology_fits_at_least_once_2604() {
                     );
                     let assignment = SaeAssignment::with_mode(
                         Array2::<f64>::zeros((n, 1)),
-                        vec![gam_terms::latent::LatentCoordValues::from_matrix_with_manifold(
+                        vec![crate::latent_manifold::LatentCoordValues::from_matrix_with_manifold(
                             fit.coords.view(),
-                            gam_terms::latent::LatentIdMode::None,
                             fit.manifold.clone(),
                         )],
                         AssignmentMode::softmax(1.0),

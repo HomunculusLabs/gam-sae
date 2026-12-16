@@ -11,7 +11,7 @@ use super::{ContextAccess, ContextBlocks, ContextDeclaredLaw, ContextLaw, Contex
 use crate::raw_block::UnabsorbedBlock;
 use crate::subspace::KnownBlock;
 use gam_linalg::roundoff::accumulation_growth;
-use gam_math::gaussian_activation::GaussianActivation;
+use crate::gaussian_activation::GaussianActivation;
 use gam_math::probability::standard_normal_quantile;
 use ndarray::{Array1, Array2, ArrayView2, array, s};
 use rand::rngs::StdRng;

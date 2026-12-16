@@ -20,7 +20,7 @@ use crate::manifold::{
     SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm,
 };
 use gam_problem::RowMetric;
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2};
 use std::sync::Arc;
 

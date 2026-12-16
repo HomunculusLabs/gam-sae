@@ -1103,7 +1103,7 @@ impl SaeManifoldAtom {
                             .into(),
                     );
                 }
-                let gram = gam_geometry::constant_curvature_dirichlet_penalty(
+                let gram = crate::curvature_penalty::constant_curvature_dirichlet_penalty(
                     reference_coords.view(),
                     basis_jacobian,
                     kappa,
@@ -1116,7 +1116,7 @@ impl SaeManifoldAtom {
                 // Same coordinates, same jacobian, same κ — so the derivative
                 // cannot describe a different Gram than the one beside it.
                 let gram_kappa_derivative =
-                    gam_geometry::constant_curvature_dirichlet_penalty_kappa_derivative(
+                    crate::curvature_penalty::constant_curvature_dirichlet_penalty_kappa_derivative(
                         reference_coords.view(),
                         basis_jacobian,
                         kappa,
@@ -2561,7 +2561,7 @@ mod tests {
 
         // Exact wiring: the effective Gram IS the geometry crate's hyperbolic
         // conformal Dirichlet Gram at unit curvature.
-        let expected = gam_geometry::constant_curvature_dirichlet_penalty(
+        let expected = crate::curvature_penalty::constant_curvature_dirichlet_penalty(
             coords.view(),
             poincare.basis_jacobian.view(),
             -1.0,

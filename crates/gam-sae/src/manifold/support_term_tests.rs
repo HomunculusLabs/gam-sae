@@ -143,7 +143,6 @@ fn a_coordinate_stops_at_the_end_of_its_interval_and_leaves_it_again() {
         vec![SaeAssignmentAtomSpec {
             latent_dim: 2,
             manifold: SaeAtomBasisKind::Mobius.latent_manifold(2),
-            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         }],
         vec![vec![0]; 2],
         vec![vec![0.2, 0.5], vec![0.6, 1.0]],
@@ -197,7 +196,6 @@ fn exact_generalized_mode_escapes_a_periodic_saddle_2634() {
     let specs = vec![SaeAssignmentAtomSpec {
         latent_dim: 1,
         manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-        retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
     }];
     let state = SaeAssignmentState::from_topk_support_heterogeneous(
         1,
@@ -271,7 +269,6 @@ fn placed_rows_find_their_own_circles() {
         SaeAssignmentAtomSpec {
             latent_dim: 1,
             manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         };
         circles
     ];
@@ -563,7 +560,6 @@ fn support_outer_fixture_2933() -> (SaeSupportSparseTerm, Array2<f64>, Vec<f64>,
         SaeAssignmentAtomSpec {
             latent_dim: 1,
             manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         },
         SaeAssignmentAtomSpec::euclidean(2),
     ];
@@ -680,7 +676,6 @@ fn fixed_point_reaches_the_minimum_where_data_outweigh_the_priors() {
                 vec![SaeAssignmentAtomSpec {
                     latent_dim: 1,
                     manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-                    retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
                 }],
                 vec![vec![0]; rows],
                 (0..rows)
@@ -732,7 +727,6 @@ fn coordinate_errors_are_the_scatter_of_the_fitted_coordinates() {
         vec![SaeAssignmentAtomSpec {
             latent_dim: 1,
             manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         }],
         vec![vec![0]; rows],
         (0..rows).map(|row| vec![planted(row)]).collect(),
@@ -935,7 +929,6 @@ fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
         SaeAssignmentAtomSpec {
             latent_dim: 1,
             manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         },
         SaeAssignmentAtomSpec::euclidean(2),
     ];
@@ -1018,7 +1011,6 @@ fn exact_newton_displacement_solves_at_a_row_the_majorizer_does_not_curve_2933_f
     let specs = vec![SaeAssignmentAtomSpec {
         latent_dim: 1,
         manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-        retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
     }];
     let state = SaeAssignmentState::from_topk_support_heterogeneous(
         n,
@@ -1097,7 +1089,6 @@ fn constant_redistribution_fixture_2576(
         .map(|_| SaeAssignmentAtomSpec {
             latent_dim: 1,
             manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
-            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         })
         .collect();
     let rows = routes.len();
@@ -1173,7 +1164,6 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
         vec![SaeAssignmentAtomSpec {
             latent_dim: 3,
             manifold: SaeAtomBasisKind::Sphere.latent_manifold(3),
-            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         }],
         vec![vec![0]; n],
         start.clone(),
@@ -1274,7 +1264,6 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
         vec![SaeAssignmentAtomSpec {
             latent_dim: 3,
             manifold: SaeAtomBasisKind::Sphere.latent_manifold(3),
-            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         }],
         vec![vec![0]; n],
         start.clone(),
@@ -1441,7 +1430,6 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
             .map(|(kind, d, _, _)| SaeAssignmentAtomSpec {
                 latent_dim: *d,
                 manifold: kind.latent_manifold(*d),
-                retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
             })
             .collect();
         let state = SaeAssignmentState::from_topk_support_heterogeneous(

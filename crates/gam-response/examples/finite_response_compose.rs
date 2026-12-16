@@ -74,8 +74,9 @@ use clap::{Parser, Subcommand};
 use gam::faer_ndarray::{FaerSvd, fast_ab, fast_abt};
 use gam::linalg::roundoff::factor_singular_band;
 use gam::utils::splitmix64;
-use gam_math::gaussian_activation::{GaussianActivation, gaussian_smoothing_derivatives};
-use gam_math::probability::{standard_normal_from_uniform_bits, standard_normal_quantile};
+use gam_response::gaussian_activation::{GaussianActivation, gaussian_smoothing_derivatives};
+use gam_response::compile::standard_normal_from_uniform_bits;
+use gam_math::probability::standard_normal_quantile;
 use gam_response::compile::{
     CompileDesign, CompiledResponse, FunctionRepresentation, compile_retained_response,
 };

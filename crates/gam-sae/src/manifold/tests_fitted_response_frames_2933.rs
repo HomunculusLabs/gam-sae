@@ -17,7 +17,7 @@ use super::tests_fitted_response_edf_2933::{
     ROOT_GRADIENT_CEILING, polish_to_root, root_norm, trace_and_residual_dof,
 };
 use super::*;
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2};
 
 /// Central-difference step on a target entry of an order-one target.
