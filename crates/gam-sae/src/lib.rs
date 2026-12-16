@@ -35,7 +35,6 @@ pub mod null_battery;
 pub mod null_sampler;
 pub mod routability;
 pub mod row_jet_program;
-pub mod saebench_metrics;
 pub mod sparse_dict;
 pub mod spectrometer;
 pub mod structure_harvest;
