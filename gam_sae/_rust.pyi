@@ -69,6 +69,51 @@ def fit_manifold(
     of each atom is chosen by marginal likelihood.
     """
 
+class Shape:
+    """What a cloud of points traces."""
+
+    @property
+    def name(self) -> str:
+        """``ray``, ``line``, ``ring``, ``sphere``, ``clusters`` or ``none``."""
+    @property
+    def count(self) -> int:
+        """How many clusters; 1 for every other shape."""
+    @property
+    def size(self) -> float:
+        """Root mean square distance of the shape's own points from its centre."""
+    @property
+    def noise(self) -> float:
+        """Standard deviation of the noise around the shape, per column."""
+    @property
+    def gain(self) -> float:
+        """How much better the best shape describes a point than the best shapeless cloud, in nats."""
+    @property
+    def p_value(self) -> float:
+        """The share of Gaussian clouds of the same covariance that look at least as shaped."""
+
+def shape_of(
+    points: ArrayLike, *, false_positive_rate: float = 0.01, seed: int = 0
+) -> Shape:
+    """Name the shape that ``points`` ``(n, b)`` trace, or ``none``.
+
+    A ray has one end and thins out, a line has two ends, a ring is an ellipse and a
+    sphere an ellipsoid; each is blurred by round noise. A shape is named only when it
+    describes the points better than clouds without a shape do: Gaussian, heavy-tailed,
+    filled or irregular. It must also stand out more than in ``1 / false_positive_rate``
+    Gaussian clouds, so noise is given a shape no more often than that.
+
+    For the codes of a dictionary, use :meth:`Dictionary.points`. The raw codes of a block
+    have an empty centre, which looks like a ring even when the activations are noise.
+    """
+
+def unselected_codes(
+    x: ArrayLike,
+    mean: NDArray[np.float32],
+    decoder: NDArray[np.float32],
+    blocks: NDArray[np.uint32],
+    codes: NDArray[np.float32],
+    block: int,
+) -> NDArray[np.float64]: ...
 def fit_dictionary(
     x: ArrayLike, n_atoms: int, *, active: int, block_size: int, max_epochs: int
 ) -> dict[str, Any]: ...
