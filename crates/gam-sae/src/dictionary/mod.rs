@@ -39,8 +39,8 @@
 //!
 //! - 16 circles in 48 columns, 5 allowed in a row: all planes are found from each of eight
 //!   starts.
-//! - 8 circles, 4 allowed: the start decides. Of eight starts some find all planes and one
-//!   finds none, and all explain 99.8% of the variance.
+//! - 8 circles, 4 allowed: the start decides. Of eight starts three find all planes and one
+//!   finds a single one, and all explain 99.8% of the variance.
 //! - 64 circles in 160 columns, 13 in a row on average and 24 allowed: the fit explains
 //!   99.7% of new rows, and one block at most is the plane of one circle.
 
