@@ -206,13 +206,6 @@ impl SaeSupportSparseTerm {
         }
     }
 
-    fn row_support(&self, row: usize) -> RowSupport {
-        (
-            self.assignment.support_indices(row).to_vec(),
-            self.assignment.coords_row(row).to_vec(),
-        )
-    }
-
     /// For each of `rows` the best support that differs in one atom or its place, if a place
     /// promises that there is a better one.
     fn exchanges(

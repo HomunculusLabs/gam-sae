@@ -66,9 +66,6 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::*;
 use crate::front_door::{SaeCriterionKind, SaeCriterionScore};
-use crate::migration_ledger::{
-    BirthSeed, MoveEvidence, MoveReason, MoveStage, SaeMigrationLedger,
-};
 
 const SUPPORT_LAML_CONTEXT: &str = "support-sparse TopK grouped LAML";
 
@@ -353,6 +350,38 @@ pub struct SaeSupportOuterReport {
     /// [`SaeSupportSparseTerm::fixed_point_tolerance`] of the term the search started
     /// from.
     pub inner_tolerance: f64,
+}
+
+impl SaeSupportOuterReport {
+    /// Remove the atoms no row uses any more, and return the places the others had. The rows
+    /// can leave an atom by exchanging it. No row's fit then contains it, the evidence prices it
+    /// at nothing, and it has no place to offer a new row, so all three are the same without it.
+    fn drop_unused_atoms(&mut self) -> Result<Vec<usize>, String> {
+        let (offsets, end) = self.term.beta_layout()?;
+        let (term, used) = self.term.without_unused_atoms()?;
+        if used.len() < self.term.k_atoms() {
+            log::info!(
+                "support fit: no row uses {} of {} atoms any more; they are removed",
+                self.term.k_atoms() - used.len(),
+                self.term.k_atoms()
+            );
+        }
+        let step = &mut self.fixed_point.newton_displacement.decoder;
+        *step = used
+            .iter()
+            .flat_map(|&atom| {
+                let next = offsets.get(atom + 1).copied().unwrap_or(end);
+                step.slice(ndarray::s![offsets[atom]..next]).to_vec()
+            })
+            .collect();
+        self.lambda_smooth = used.iter().map(|&atom| self.lambda_smooth[atom]).collect();
+        self.ard_precisions = used
+            .iter()
+            .map(|&atom| self.ard_precisions[atom].clone())
+            .collect();
+        self.term = term;
+        Ok(used)
+    }
 }
 
 /// What a support fit's rational `log|S|` surrogate is known to within (#2933 F28,
@@ -2019,18 +2048,15 @@ pub struct SaeSupportSparseFitRequest<'a> {
     pub random_state: u64,
 }
 
-/// A converged support-sparse fit, in target coordinates.
+/// A converged support-sparse fit, in target coordinates. It has only atoms that some row
+/// uses, so it can have fewer than were asked for.
 pub struct SaeSupportSparseFit {
     /// The certified outer report: converged term, selected smoothing, criterion
     /// and both certificates.
     pub outer: SaeSupportOuterReport,
-    /// Atoms requested, before the seed prunes zero-mass atoms.
-    pub requested_atoms: usize,
-    /// Indices of the requested atoms the seed retained.
-    pub retained_atom_indices: Vec<usize>,
-    /// Resolved chart family of each retained atom.
+    /// The chart family of each atom of the fitted term.
     pub atom_basis: Vec<String>,
-    /// Public dimension of each retained atom.
+    /// The public dimension of each atom of the fitted term.
     pub atom_dim: Vec<usize>,
     /// Column mean the target was centered on, length `P`.
     pub training_mean: Vec<f64>,
@@ -2039,14 +2065,6 @@ pub struct SaeSupportSparseFit {
     /// `1 − RSS/TSS` against the training mean; `1` when the target has no
     /// variance about its mean.
     pub reconstruction_r2: f64,
-    /// Every birth and death of this fit. The support lane has no reseed: each
-    /// atom is born once, at the support seed, from the centered rows' own
-    /// projections, and an atom no row selected is pruned at that boundary. A
-    /// support move re-routes rows among the retained atoms and can leave one with
-    /// no row; that atom stays in the term, reconstructs nothing, and is recorded
-    /// as a death at the end. So births are the retained atoms, deaths are every
-    /// requested atom not live at the end.
-    pub migration: SaeMigrationLedger,
 }
 
 /// The one production path for a hard-TopK manifold SAE fit, at any `K` (#2023). It resolves the `"auto"` portfolio, admits the support-sparse
@@ -2084,12 +2102,12 @@ pub fn fit_sae_support_sparse(
         random_state: request.random_state,
         admission,
     })?;
-    let retained_atom_indices = seed.retained_atom_indices;
-    let atom_basis = retained_atom_indices
+    let retained = seed.retained_atom_indices;
+    let atom_basis = retained
         .iter()
         .map(|&atom| resolved_basis[atom].clone())
         .collect::<Vec<_>>();
-    let atom_dim = retained_atom_indices
+    let atom_dim = retained
         .iter()
         .map(|&atom| request.atom_dim[atom])
         .collect::<Vec<_>>();
@@ -2109,7 +2127,7 @@ pub fn fit_sae_support_sparse(
             vec![precision; assignment.atom_coord_dim(atom)]
         })
         .collect::<Vec<_>>();
-    let outer = run_sae_support_outer(SaeSupportOuterRequest {
+    let mut outer = run_sae_support_outer(SaeSupportOuterRequest {
         term: term_seed.term,
         target: centered,
         initial_smoothness: request.initial_smoothness,
@@ -2118,6 +2136,7 @@ pub fn fit_sae_support_sparse(
         random_state: request.random_state,
     })
     .map_err(|error| error.to_string())?;
+    let used = outer.drop_unused_atoms()?;
     let mut fitted = outer.term.reconstruct()?;
     let mut residual_ss = 0.0_f64;
     let mut total_ss = 0.0_f64;
@@ -2134,61 +2153,13 @@ pub fn fit_sae_support_sparse(
     } else {
         1.0
     };
-    let mut migration = SaeMigrationLedger::new();
-    migration.birth(
-        MoveStage::Curved,
-        BirthSeed::ResidualFactor,
-        retained_atom_indices.len(),
-        Some(0),
-        MoveEvidence::none(),
-        outer.criterion.value(),
-    );
-    let pruned = requested_atoms - retained_atom_indices.len();
-    if pruned > 0 {
-        migration.death(
-            MoveStage::Curved,
-            MoveReason::DeadRouting,
-            pruned,
-            Some(0),
-            MoveEvidence::none(),
-            outer.criterion.value(),
-        );
-    }
-    // A support move re-routes rows among the retained atoms and keeps every atom
-    // in the term, so one it left with no row is a death after the seed.
-    let mut occupied = vec![false; outer.term.k_atoms()];
-    for row in 0..outer.term.n_obs() {
-        for &atom in outer.term.assignment.support_indices(row) {
-            occupied[atom as usize] = true;
-        }
-    }
-    let emptied = occupied.iter().filter(|&&used| !used).count();
-    if emptied > 0 {
-        migration.death(
-            MoveStage::Curved,
-            MoveReason::DeadRouting,
-            emptied,
-            None,
-            MoveEvidence::none(),
-            outer.criterion.value(),
-        );
-    }
-    log::debug!(
-        "support-sparse migration ledger: {} births, {} deaths, {} refusals",
-        migration.n_births,
-        migration.n_deaths,
-        migration.n_refusals,
-    );
     Ok(SaeSupportSparseFit {
         outer,
-        requested_atoms,
-        retained_atom_indices,
-        atom_basis,
-        atom_dim,
+        atom_basis: used.iter().map(|&atom| atom_basis[atom].clone()).collect(),
+        atom_dim: used.iter().map(|&atom| atom_dim[atom]).collect(),
         training_mean,
         fitted,
         reconstruction_r2,
-        migration,
     })
 }
 

@@ -528,6 +528,15 @@ fn placed_rows_find_their_own_circles() {
     {
         assert!((alone - together).abs() < 1.0e-9, "{alone} alone, {together} together");
     }
+
+    // The row leaves eight circles unused. Without them it keeps its fit.
+    let (small, used) = alone.without_unused_atoms().expect("the used circles");
+    assert_eq!(used, supports[7].iter().map(|&atom| atom as usize).collect::<Vec<_>>());
+    assert_eq!(small.assignment.support_indices(0), [0, 1]);
+    assert_eq!(
+        small.reconstruct().expect("two circles"),
+        alone.reconstruct().expect("ten circles")
+    );
 }
 
 /// #2576 — a linear atom's affine gauge is profiled to the prior-selected

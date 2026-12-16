@@ -1743,10 +1743,50 @@ impl SaeSupportSparseTerm {
 
     /// These atoms with other rows, or the same rows on other supports.
     fn with_supports(&self, rows: Vec<RowSupport>) -> Result<Self, String> {
+        Self::on_supports(self.atoms.clone(), self.assignment.support_k(), rows)
+    }
+
+    /// The same rows without the atoms none of them uses, and the places the others had.
+    pub(crate) fn without_unused_atoms(&self) -> Result<(Self, Vec<usize>), String> {
+        let used = (0..self.k_atoms())
+            .filter(|&atom| !self.atom_rows[atom].is_empty())
+            .collect::<Vec<_>>();
+        let mut place = vec![0_u32; self.k_atoms()];
+        for (new, &old) in used.iter().enumerate() {
+            place[old] = new as u32;
+        }
+        let rows = (0..self.n_obs())
+            .map(|row| {
+                let (mut atoms, coordinates) = self.row_support(row);
+                for atom in &mut atoms {
+                    *atom = place[*atom as usize];
+                }
+                (atoms, coordinates)
+            })
+            .collect();
+        let atoms = used
+            .iter()
+            .map(|&atom| self.atoms[atom].clone())
+            .collect::<Vec<_>>();
+        let support_k = self.assignment.support_k().min(atoms.len());
+        Ok((Self::on_supports(atoms, support_k, rows)?, used))
+    }
+
+    fn row_support(&self, row: usize) -> RowSupport {
+        (
+            self.assignment.support_indices(row).to_vec(),
+            self.assignment.coords_row(row).to_vec(),
+        )
+    }
+
+    fn on_supports(
+        atoms: Vec<SaeManifoldAtom>,
+        support_k: usize,
+        rows: Vec<RowSupport>,
+    ) -> Result<Self, String> {
         let n_rows = rows.len();
         let (indices, coords) = rows.into_iter().unzip();
-        let atom_specs = self
-            .atoms
+        let atom_specs = atoms
             .iter()
             .map(|template| SaeAssignmentAtomSpec {
                 latent_dim: template.latent_dim(),
@@ -1756,13 +1796,13 @@ impl SaeSupportSparseTerm {
             .collect();
         let assignment = SaeAssignmentState::from_topk_support_heterogeneous(
             n_rows,
-            self.k_atoms(),
-            self.assignment.support_k(),
+            atoms.len(),
+            support_k,
             atom_specs,
             indices,
             coords,
         )?;
-        Self::new(self.atoms.clone(), assignment)
+        Self::new(atoms, assignment)
     }
 
     pub(crate) fn beta_layout(&self) -> Result<(Vec<usize>, usize), String> {

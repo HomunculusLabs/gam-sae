@@ -13,7 +13,7 @@ class ManifoldSAE:
 
     @property
     def n_atoms(self) -> int:
-        """Atoms kept. Atoms that no row chose at the start are dropped."""
+        """Atoms kept. One that no row uses is dropped."""
     @property
     def active(self) -> int: ...
     @property

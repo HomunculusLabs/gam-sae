@@ -565,7 +565,7 @@ fn check_dictionary(
         let planted = supports.iter().map(Vec::len).sum::<usize>();
         let ev = global_ev(z.view(), fit.fitted.view());
         (
-            found == k && ev >= 0.85,
+            found == k && ev >= 0.85 && term.atoms_without_rows().is_empty(),
             format!(
                 "ev={ev:.4} planes found={found}/{k} worst angle={worst:.3} rad \
                  planted memberships held={:.3} atoms kept={} outer iterations={}",
