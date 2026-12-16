@@ -306,7 +306,8 @@ impl State {
             if let Some(row) = from.next() {
                 rows.read(row, start.view_mut());
                 start -= &self.dictionary.mean;
-                self.codes.add_to(row, before.view(), -1.0, start.row_mut(0));
+                self.codes
+                    .add_to(row, before.view(), -1.0, start.row_mut(0));
                 atoms.row_mut(r).assign(&start.row(0));
             }
             // A row that is explained exactly leaves nothing to start from: draw signs.

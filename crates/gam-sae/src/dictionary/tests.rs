@@ -58,9 +58,13 @@ fn planted(
                 }
             };
             codes.support[[row, slot]] = block;
-            for r in 0..b {
-                let sign = if random.uniform() < 0.5 { -1.0 } else { 1.0 };
-                codes.values[[row, slot * b + r]] = sign * (1.0 + random.uniform());
+            // A direction that is uniform in the block: points near a few lines would not
+            // say which atoms belong together.
+            let point: Vec<f32> = (0..b).map(|_| random.normal()).collect();
+            let length = point.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let radius = 1.0 + random.uniform();
+            for (r, value) in point.into_iter().enumerate() {
+                codes.values[[row, slot * b + r]] = radius * value / length;
             }
         }
     }
