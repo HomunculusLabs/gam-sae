@@ -69,6 +69,47 @@ def fit_manifold(
     of each atom is chosen by marginal likelihood.
     """
 
+class Shape:
+    """What a cloud of points traces."""
+
+    @property
+    def name(self) -> str:
+        """``ray``, ``line``, ``ring``, ``sphere``, ``clusters`` or ``none``."""
+    @property
+    def count(self) -> int:
+        """How many clusters; 1 for every other shape."""
+    @property
+    def share(self) -> float:
+        """The share of the points on the shape. The others form a cloud beside it."""
+    @property
+    def size(self) -> float:
+        """Root mean square distance of the shape's own points from its centre."""
+    @property
+    def noise(self) -> float:
+        """Standard deviation of the noise around the shape, per column."""
+    @property
+    def gain(self) -> float:
+        """How much better the best shape describes a point than the best shapeless cloud, in nats."""
+    @property
+    def p_value(self) -> float:
+        """How often Gaussian clouds of the same covariance look at least as shaped."""
+
+def shape_of(
+    points: ArrayLike, *, false_positive_rate: float = 0.01, seed: int = 0
+) -> Shape:
+    """Name the shape that ``points`` ``(n, b)`` trace, or ``none``.
+
+    A ray has one end and thins out, a line has two ends, a ring is an ellipse and a
+    sphere an ellipsoid; each is blurred by round noise. Some of the points may lie in a
+    Gaussian cloud beside the shape instead. A shape is named only when it
+    describes the points better than clouds without a shape do: Gaussian, heavy-tailed,
+    filled or irregular. It must also stand out more than in ``1 / false_positive_rate``
+    Gaussian clouds, so noise is given a shape no more often than that.
+
+    Do not judge the codes of one block of a dictionary this way. A block is only used where
+    its codes are large, so they leave the centre empty and look like a ring even on noise.
+    """
+
 def fit_dictionary(
     x: ArrayLike, n_atoms: int, *, active: int, block_size: int, max_epochs: int
 ) -> dict[str, Any]: ...
