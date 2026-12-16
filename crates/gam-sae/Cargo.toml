@@ -39,15 +39,10 @@ env_logger = "0.11"
 gam.workspace = true
 gam-linalg-test-support.workspace = true
 qd = "0.8.0"
-tempfile = "3.27.0"
 
 [[test]]
 name = "sae"
 path = "../../tests/sae/main.rs"
-
-[[example]]
-name = "sae_perf_harness"
-path = "../../examples/sae_perf_harness.rs"
 
 [[bench]]
 name = "sae_arrow_schur_bench"
