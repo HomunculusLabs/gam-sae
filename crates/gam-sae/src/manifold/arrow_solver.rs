@@ -182,6 +182,7 @@ mod selected_inverse_row_blocks_oracle_tests {
             row_dims: Arc::from(vec![2usize, 1usize].into_boxed_slice()),
             row_offsets: Arc::from(vec![0usize, 2usize, 3usize].into_boxed_slice()),
             k: 2,
+            manifold_mode_fingerprint: 0,
             row_hessian_fingerprint: 0,
             pcg_diagnostics: ArrowPcgDiagnostics::default(),
             gauge_deflated_directions: 0,
