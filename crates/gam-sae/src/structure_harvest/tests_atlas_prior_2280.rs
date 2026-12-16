@@ -749,7 +749,7 @@ fn planted_donut_revolution_phases_close_2280() {
 ///    names and the atlas does not. Deleting the menu would then be a
 ///    REGRESSION, and this test is what says so.
 ///
-/// **Measured (cluster 14612942), and it is outcome 2 with one caveat.** The atlas
+/// **Measured, and it is outcome 2 with one caveat.** The atlas
 /// names 7 of 9; the global-linear seed plus the fixed menu names 3 of 9. The
 /// menu-race is beaten so badly because its verdict is CONSTANT within each
 /// intrinsic dimension — `Euclidean` on all three `d = 1` fixtures and

@@ -1087,7 +1087,7 @@ fn softmax_theta_adjoint_logit_legs_agree_across_towers_with_two_free_logits_233
 /// re-derives the gates at its own state differentiates their motion as well. On the ordered
 /// Beta--Bernoulli tiny fixtures the separation barrier's per-atom `N_eff,k = Σ_i a_ik²` moves with an
 /// interior gate, and on atom 1's logit that motion read 0.33 to 0.81, while the same endpoints at held
-/// gates matched `Γ` at the stencil's resolution (job 1163634, #2080). `SaeManifoldTerm::clone` drops a
+/// gates matched `Γ` at the stencil's resolution (#2080). `SaeManifoldTerm::clone` drops a
 /// declaration, so the gates are declared on the clone that is evaluated, and the evaluated term must
 /// still carry them.
 fn held_gate_logdet_sample(

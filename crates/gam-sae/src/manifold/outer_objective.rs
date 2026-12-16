@@ -640,7 +640,7 @@ impl OuterProbeTelemetry {
 /// #2267 — the warm start alone still left that factorization to be paid twice. On the
 /// dense route the probe's value was priced on an exact-`A` spectral block at the converged
 /// state, and the gradient lane re-converged the handed-off state and decomposed it again:
-/// job 1244553 (635-row example, K=8) re-priced `ρ₁` from its handoff to the same digits
+/// one run (635-row example, K=8) re-priced `ρ₁` from its handoff to the same digits
 /// (`½log|A|=1.221477e4 ½log|Φ|=1.217244e4`), each pricing about 330 s there. The handoff
 /// therefore also carries the evaluation the probe priced, and the gradient and EFS lanes
 /// differentiate that evaluation of the state they install.

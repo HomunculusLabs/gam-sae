@@ -364,8 +364,8 @@ where
             // residual `Ec` and the physical residual `ΦVEc`, to first order in `E`. That floor
             // belongs to the basis, not to the solve's convergence, and `Ec = Vᵀ(ΦVc) − c` is
             // measured here. At #2828 item 2's in-band state, `κ(VᵀΦV)` reached `1.3e9` and
-            // `‖Ec‖ = 1.4e-13` against the `γ` bar of `1.3e-14`, so a converged solve was refused
-            // (job 1273989). A basis that misses directions still leaves `(I − ΦVVᵀ)rhs`, which
+            // `‖Ec‖ = 1.4e-13` against the `γ` bar of `1.3e-14`, so a converged solve was refused.
+            // A basis that misses directions still leaves `(I − ΦVVᵀ)rhs`, which
             // this floor does not cover, and a defect above `√ε` of the coefficients is no
             // basis to certify on.
             let gram_defect = norm(&(vectors.t().dot(&metric_image_of_coefficients) - &coefficients));

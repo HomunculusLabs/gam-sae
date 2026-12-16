@@ -797,7 +797,7 @@ impl SaeManifoldTerm {
             // (38c121f19) does not terminate in general: on a co-firing, near-collinear
             // K=2 fixture the repulsion gate switches off at the root it switched on and
             // back on at the next, a period-2 cycle that re-converged 189 times in 297 s
-            // without pricing (job 1129738). Its fixed point `w = W(θ̂(ρ))` would also
+            // without pricing. Its fixed point `w = W(θ̂(ρ))` would also
             // move with ρ, which the analytic outer gradient does not differentiate.
             // `SaeManifoldOuterObjective` declares the gates its first priced root read
             // and holds them for the whole hyperparameter solve (see
@@ -809,7 +809,7 @@ impl SaeManifoldTerm {
             // floor. An indefinite A the concave clamps do not explain is a saddle,
             // not a mode, and ½log|A| is not a Laplace normaliser there.
             //
-            // A saddle is descended before it is refused. Pool job 507123 read the
+            // A saddle is descended before it is refused. One run read the
             // refused directions on the #2080 wide-p fixture as gate logits (logit
             // share ≥ 0.9999999 on the 28 modes read, of 121 logged) with vᵀBv within
             // 5e-4 of 1 on all but one: the unit stiffness the evidence factor
@@ -992,8 +992,8 @@ impl SaeManifoldTerm {
     /// a continuation path: the loop refuses only after
     /// `SAE_MANIFOLD_INNER_OBJECTIVE_STALL_MIN_ROUNDS` stalled rounds. Restoring
     /// `best_seen` before descending traded that incumbent for a worse state.
-    /// Measured on the p=2048, charts=8 curved-tier cell (#2283, perf2731 job
-    /// 448182): the polish and the next refine round took the objective from
+    /// Measured on the p=2048, charts=8 curved-tier cell (#2283):
+    /// the polish and the next refine round took the objective from
     /// 9.4299854865e4 to 9.4299574102e4, this visit restored the 9.4299854865e4
     /// state, and the loop replayed the identical polish before refusing. Only
     /// the terminal exits restore `best_seen`: the refusal's report and the
@@ -1736,9 +1736,8 @@ impl SaeManifoldTerm {
         // step, because returning there from a comparable state is a 2-cycle, not a
         // descent.
         //
-        // #2228 — the rung alone is not a nearby iterate. Pool job 585774 at
-        // `9544f0703` (`/data/pool/sae2228/g4.seed2132.585774.txt`,
-        // C=4 K=4 softmax, second polish call) committed step 6 at σ = 5.915e-1 with
+        // #2228 — the rung alone is not a nearby iterate. One run at `9544f0703` (C=4 K=4 softmax,
+        // second polish call) committed step 6 at σ = 5.915e-1 with
         // ‖Δ‖ = 4.709 and agreement 0.158. The memory then held σ = 5.915 for steps
         // 7–64 at agreement 1.93–2.06 while ‖Δ‖ fell from 3.85e-2 to 1.07e-2 and ‖g‖
         // from 2.23e-1 to 6.37e-2 against tol 2.347e-3. At step 64 the measured
@@ -1826,7 +1825,7 @@ impl SaeManifoldTerm {
             // each row block and the `k × k` border Schur complement,
             // `Σᵢ qᵢ³/3 + Σᵢ qᵢ²·k + k³/3`, linear in rows: at the #2132 anchor's C=3
             // shape (508 rows, `q = 5`, `k = 72`, dim 2612) about `1.1e6` flops against
-            // `1.8e10·c`, and pool job 578251 read the dense step at ~4.8 s there, 40+
+            // `1.8e10·c`, and one run read the dense step at ~4.8 s there, 40+
             // times in one call. Every assignment mode whose observed information is
             // arrow-structured therefore steps on the arrow form. Ordered Beta–Bernoulli
             // is the exception: its prior couples every row, so
@@ -1909,7 +1908,7 @@ impl SaeManifoldTerm {
                         // #2731 — the rung below could make the step as long as a refuted
                         // one, so σ walks back only to `σ′ = σ·‖Δ‖/r`, which lengthens
                         // every positive-curvature component by at most `σ/σ′ = r/‖Δ‖`.
-                        // Job 605564 (`b7945fab1`) held σ = 8.956239e-3 over polish steps
+                        // One run (`b7945fab1`) held σ = 8.956239e-3 over polish steps
                         // 3–44 at agreement 1.85–1.990 while ‖Δ‖ went 0.168 → 0.109 under
                         // step 1's refuted radius 1.094; `σ′` was 1.375e-3 at step 3.
                         let bound = committed.shift * step_norm / refuted.radius;
@@ -2181,11 +2180,11 @@ impl SaeManifoldTerm {
             // more damped; at or above it the damping walks back toward the
             // undamped Newton step. The Armijo test above admits any decrease of at
             // least `ARMIJO_C1 = 1e-4` of the linear prediction, so acceptance alone
-            // says nothing about agreement. Job 539190 (`p = 2048, charts = 32`) read
+            // says nothing about agreement. One run (`p = 2048, charts = 32`) read
             // the gate norm contract 3.21× and 4.08× on the two steps taken at
             // ν = 4.4e-5, and go from 2.964212e0 to 1.187672e1 across the eleven
             // taken at ν ≤ 4.4e-6, the rungs the unconditional walk-back returned to.
-            // Job 578261 (`d40a922e0`, same cell) read the plain walk-back settle into
+            // One run (`d40a922e0`, same cell) read the plain walk-back settle into
             // a 2-cycle over polish steps 59–64: ν = 7.68e-7 (agreement 1.09–1.14)
             // took ‖g‖ 1.18 → 0.044, and the walked-back ν = 7.68e-8 (agreement
             // 0.44–0.81) took it back to 1.18, until `max_steps` ended the call at a
@@ -3516,7 +3515,7 @@ impl SaeManifoldTerm {
         // row, with every atom's basis in the support (exact for an OBB assignment, an
         // upper bound under top-k routing). The chunked branch is taken only where the
         // plan's in-core budget holds the block and the dense route costs fewer products
-        // than SLQ. Census job 599567 (`sae_manifold_k_ladder_recovery_k64`, n = 4000,
+        // than SLQ. One run (`sae_manifold_k_ladder_recovery_k64`, n = 4000,
         // q = 128, k = 30720) spent its time in that pullback, about 4.8e14 flops against
         // SLQ's 2112 products of about 4.1e8.
         let rows = self.n_obs() as u64;
@@ -7680,7 +7679,7 @@ mod learned_frame_cross_curvature_2933_f35_tests {
     /// on the fixed-rank decoder manifold.
     ///
     /// The target adds a constant along an axis outside the initial frame span, but
-    /// the converged fit leaves only `‖∇_B L·U⊥‖_F ≈ 1.6e-4` there (L6 job 1129126).
+    /// the converged fit leaves only `‖∇_B L·U⊥‖_F ≈ 1.6e-4` there.
     /// Its cross curvature `E` is below this oracle's resolution, so this arm checks
     /// agreement at a root only. The declared-gate arm, whose routed state is not a
     /// root and has `‖∇_B L·U⊥‖_F ≈ 3.8`, requires `E` to be material.

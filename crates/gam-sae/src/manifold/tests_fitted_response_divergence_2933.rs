@@ -86,8 +86,8 @@ fn assembled_gradient(
 /// `−gᵀA·A⁺g = −‖P_range(A) g‖²`. So halving the step until `‖g‖` falls always
 /// terminates away from an in-band gradient. A state outside Newton's quadratic
 /// basin needs that. The torus fixture's first undamped step raised `‖g‖` from
-/// `2.9e-3` to `2.3e-2` (job 1117483), and at log α = −1 the undamped iteration
-/// never reached the ceiling in 40 steps (job 1143891). The root does not depend
+/// `2.9e-3` to `2.3e-2`, and at log α = −1 the undamped iteration
+/// never reached the ceiling in 40 steps. The root does not depend
 /// on the path, since it is fixed by the assembled gradient alone. The plateau test
 /// engages only under the root ceiling: there the iteration stops once the norm no
 /// longer halves.
@@ -130,7 +130,7 @@ fn polish_to_root(
         match accepted {
             Some(trial) => *term = trial,
             // Under the root ceiling no fraction of the step reduces `‖g‖`: that is
-            // the roundoff plateau itself (job 1145056 read `2.8e-16` there).
+            // the roundoff plateau itself (one run read `2.8e-16` there).
             None if norm <= ROOT_GRADIENT_CEILING => return (cache, norm),
             None => panic!(
                 "no fraction of the exact-A Newton step reduces ‖g‖={norm:.3e}; ‖g‖ history {}",
@@ -374,7 +374,7 @@ fn obb_torus_and_circle_fitted() -> (SaeManifoldTerm, Array2<f64>, SaeManifoldRh
     // coordinate near its generating value and the rows stay spread around both
     // circles, where a comparable ARD precision leaves live negative curvature on
     // each axis's concave half. A weak signal let the fit gather every row on the
-    // convex half (job 1129926).
+    // convex half.
     let mut target = torus_phi.dot(&torus_decoder) * 3.0 + circle_phi.dot(&circle_decoder) * 4.0;
     for row in 0..n {
         for out in 0..p {
@@ -424,8 +424,8 @@ fn obb_torus_and_circle_fitted() -> (SaeManifoldTerm, Array2<f64>, SaeManifoldRh
     // ARD at one precision on every periodic axis, the torus's two and the circle's, so the
     // rows on the concave side of each axis carry a live negative prior curvature. #2822 —
     // the circle used to carry no ARD block. With the block it carries the torus's log α = 1,
-    // and two changes keep the fixture's two premises, measured on a grid (jobs 1255625,
-    // 1258829, 1262175): the root the exact-A re-solve reaches, and a response material
+    // and two changes keep the fixture's two premises, measured on a grid:
+    // the root the exact-A re-solve reaches, and a response material
     // enough to leave residual dof.
     // - The circle's signal is four times its decoder, the same order as the torus's three.
     //   At twice its decoder the circle's concave-side curvature dominated its rows, and the
