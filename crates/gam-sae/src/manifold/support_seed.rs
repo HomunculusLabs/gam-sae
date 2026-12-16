@@ -12,6 +12,7 @@ use crate::front_door::{SaeFitAdmission, SaeFitLane};
 use faer::Side;
 use gam_linalg::faer_ndarray::{FaerEigh, fast_ata, fast_atb};
 use gam_linalg::utils::splitmix64_hash;
+use gam_terms::latent::LatentManifold;
 use ndarray::{Array1, Array2, Array3, ArrayView2, Axis, s};
 use rayon::prelude::*;
 use std::f64::consts::TAU;
@@ -227,20 +228,108 @@ fn embedded_width(spec: &SaeAssignmentAtomSpec) -> usize {
         .sum()
 }
 
+/// The parts of centred rows along their `most` strongest principal axes, each scaled to unit
+/// variance.
+fn whiten(own: &Array2<f64>, most: usize) -> Result<Array2<f64>, String> {
+    let (n, p) = own.dim();
+    let wide = p > n;
+    let gram = if wide { own.dot(&own.t()) } else { fast_ata(own) };
+    let (values, vectors) = gram
+        .eigh(Side::Lower)
+        .map_err(|error| format!("support seed axes: {error}"))?;
+    let largest = values.iter().fold(0.0_f64, |largest, value| largest.max(*value));
+    let floor = largest * f64::EPSILON * (n + p) as f64;
+    let mut parts = Vec::new();
+    for index in (0..values.len()).rev().take(most) {
+        let (value, axis) = (values[index], vectors.column(index));
+        if value > floor {
+            parts.push(if wide {
+                &axis * (n as f64).sqrt()
+            } else {
+                own.dot(&axis) * (n as f64 / value).sqrt()
+            });
+        }
+    }
+    if parts.is_empty() {
+        return Ok(own.clone());
+    }
+    let views = parts.iter().map(|part| part.view()).collect::<Vec<_>>();
+    ndarray::stack(Axis(1), &views).map_err(|error| format!("support seed axes: {error}"))
+}
+
+/// `width` columns of codes for each guess at where one of the closed shapes lies that whitened
+/// rows share.
+///
+/// The points of a circle or an ellipsoid have a quadratic function in common. So the quadratic
+/// functions of a row that vary least are sums of those of the shapes that all rows share, and
+/// each shape spans eigenvectors of such a sum. The first `functions` of them are read. There
+/// must be fewer quadratic functions than rows, or some are constant by chance.
+fn closed_starts(
+    white: &Array2<f64>,
+    width: usize,
+    functions: usize,
+) -> Result<Vec<Array2<f64>>, String> {
+    let eigen = |matrix: &Array2<f64>| {
+        matrix
+            .eigh(Side::Lower)
+            .map_err(|error| format!("support seed shapes: {error}"))
+    };
+    let (n, mut axes) = white.dim();
+    while axes * (axes + 1) / 2 >= n {
+        axes -= 1;
+    }
+    let pairs = (0..axes)
+        .flat_map(|a| (a..axes).map(move |b| (a, b)))
+        .collect::<Vec<_>>();
+    let weight = |(a, b): (usize, usize)| if a == b { 1.0 } else { 2.0_f64.sqrt() };
+    let mut products = Array2::<f64>::zeros((n, pairs.len()));
+    for (mut column, &(a, b)) in products.columns_mut().into_iter().zip(&pairs) {
+        column.assign(&(&white.column(a) * &white.column(b) * weight((a, b))));
+        let mean = column.sum() / n as f64;
+        column -= mean;
+    }
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (_, vectors) = eigen(&fast_ata(&products))?;
+    let mut starts = Vec::new();
+    for vector in vectors.columns().into_iter().take(functions) {
+        let mut function = Array2::<f64>::zeros((axes, axes));
+        for (&(a, b), &value) in pairs.iter().zip(vector) {
+            function[[a, b]] = value / weight((a, b));
+            function[[b, a]] = function[[a, b]];
+        }
+        let (values, directions) = eigen(&function)?;
+        let codes = white.slice(s![.., ..axes]).dot(&directions)
+            * &values.mapv(|value| value.abs().sqrt());
+        for from_top in [true, false] {
+            starts.push(Array2::from_shape_fn((n, width), |(row, column)| {
+                let place = column % axes;
+                codes[[row, if from_top { axes - 1 - place } else { place }]]
+            }));
+        }
+    }
+    Ok(starts)
+}
+
 /// One atom's start coordinates on the rows that selected it, one row each, taken on what the
 /// atoms before it leave of those rows; what this atom explains is then removed from them.
 ///
-/// From `codes`, one row each, it alternates between the least-squares linear image of the
+/// From a set of codes, one row each, it alternates between the least-squares linear image of the
 /// embedded coordinates ([`embedded_width`]) and the coordinates the rows' codes in that image
-/// give, while the image explains more. Where circles share all their rows, any plane in their
-/// span fits as well as theirs. In a plane that mixes them the codes' radius varies, so reading
-/// the angle strengthens whichever circle leads, and the plane settles on that one.
+/// give, while the image explains more.
+///
+/// Where shapes share all their rows, the directions that vary most mix them: two elongated
+/// circles vary most along the long axis of each. So a closed shape is looked for in whitened
+/// rows. There every direction counts the same, and coordinates explain most when they are those
+/// of one shape. Besides `codes` it is started from [`closed_starts`], and the best end counts.
 fn start_coordinates(
     residual: &mut Array2<f64>,
     rows: &[usize],
     codes: ArrayView2<'_, f64>,
     kind: &SaeAtomBasisKind,
     spec: &SaeAssignmentAtomSpec,
+    support_k: usize,
 ) -> Result<Array2<f64>, String> {
     if rows.is_empty() {
         return Ok(Array2::zeros((0, spec.latent_dim)));
@@ -250,6 +339,7 @@ fn start_coordinates(
         .map(|axis| axis_periods.get(axis).copied().flatten())
         .collect::<Vec<_>>();
     let width = embedded_width(spec);
+    let sphere = matches!(spec.manifold, LatentManifold::Sphere { .. });
     let read = |codes: &Array2<f64>| {
         let mut coords = Array2::<f64>::zeros((rows.len(), spec.latent_dim));
         let mut column = 0;
@@ -264,7 +354,8 @@ fn start_coordinates(
             } else {
                 column += 1;
                 let rms = (code.dot(&code) / rows.len() as f64).sqrt();
-                let along = if rms > 0.0 { &code / rms } else { code.to_owned() };
+                // The length of a sphere's point is set below, from all axes together.
+                let along = if rms > 0.0 && !sphere { &code / rms } else { code.to_owned() };
                 if matches!(kind, SaeAtomBasisKind::Mobius) {
                     along.mapv(f64::tanh)
                 } else {
@@ -309,28 +400,48 @@ fn start_coordinates(
         .eigh(Side::Lower)
         .map_err(|error| format!("support seed codes: {error}"))?;
     let along = codes.dot(&axes);
-    let mut coords = read(&Array2::from_shape_fn((rows.len(), width), |(row, column)| {
+    let mut starts = vec![Array2::from_shape_fn((rows.len(), width), |(row, column)| {
         along[[row, along.ncols() - 1 - column % along.ncols()]]
-    }));
-    let mut best: Option<(f64, Array2<f64>, Array2<f64>)> = None;
-    loop {
-        let mut embedded = embed(&coords);
+    })];
+    let circles = periods.iter().flatten().count();
+    let closed = circles > 0 || sphere;
+    let seen = if closed {
+        let white = whiten(&own, support_k * width)?;
+        starts.extend(closed_starts(&white, width, support_k * circles.max(1))?);
+        white
+    } else {
+        own.clone()
+    };
+    let image_of = |coords: &Array2<f64>, seen: &Array2<f64>| -> Result<_, String> {
+        let mut embedded = embed(coords);
         let center = embedded.sum_axis(Axis(0)) / rows.len() as f64;
         embedded -= &center;
-        let cross = fast_atb(&embedded, &own);
+        let cross = fast_atb(&embedded, seen);
         let image = solve_resolved(&fast_ata(&embedded), &cross)?;
         let explained = (&image * &cross).sum();
-        let improved = best
-            .as_ref()
-            .is_none_or(|(before, _, _)| explained > before * (1.0 + f64::EPSILON.sqrt()));
-        if !improved {
-            break;
+        Ok((embedded, center, image, explained))
+    };
+    let mut best = None::<(f64, Array2<f64>)>;
+    for start in starts {
+        let mut coords = read(&start);
+        let mut reached = 0.0_f64;
+        loop {
+            let (_, center, image, explained) = image_of(&coords, &seen)?;
+            if best.as_ref().is_none_or(|(most, _)| explained > *most) {
+                best = Some((explained, coords));
+            }
+            // Not a number is no more either.
+            if !(explained > reached * (1.0 + f64::EPSILON.sqrt())) {
+                break;
+            }
+            reached = explained;
+            let codes = solve_resolved(&image.dot(&image.t()), &image.dot(&seen.t()))?;
+            coords = read(&(&codes.t() + &center));
         }
-        let codes = solve_resolved(&image.dot(&image.t()), &image.dot(&own.t()))?;
-        best = Some((explained, coords, embedded.dot(&image)));
-        coords = read(&(&codes.t() + &center));
     }
-    let (_, coords, fitted) = best.expect("the first image is always kept");
+    let (_, coords) = best.ok_or("support seed: a start is not finite")?;
+    let (embedded, _, image, _) = image_of(&coords, &own)?;
+    let fitted = embedded.dot(&image);
     for (index, &row) in rows.iter().enumerate() {
         let mut left = residual.row_mut(row);
         left -= &mean;
@@ -490,6 +601,7 @@ pub fn build_sae_support_seed(
                     .map_err(|error| error.to_string())?,
                 &atom_kinds[atom],
                 &atom_specs[atom],
+                request.support_k,
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -732,6 +844,61 @@ mod tests {
 
     fn admitted(n: usize, p: usize, k: usize, d: usize, s: usize) -> SaeFitAdmission {
         admit_topk_manifold_with_budget(n, p, k, d, s, usize::MAX).expect("admitted")
+    }
+
+    /// Two circles of independent phase in every row, drawn out in eight columns to half axes of
+    /// 1.9 by 0.4 and 1.7 by 0.2. The plane of the two long axes varies more than either circle's
+    /// own, and one angle explains more of it than of a circle. Each atom must still start on one
+    /// circle, whatever codes it is given.
+    #[test]
+    fn elongated_circles_that_share_all_rows_start_apart() {
+        let (n, half_axes) = (240usize, [[1.9, 0.4], [1.7, 0.2]]);
+        let turns = [0.618_033_988_749_895, 0.754_877_666_246_693]
+            .map(|ratio| Array1::from_shape_fn(n, |row| TAU * (row as f64 * ratio).fract()));
+        // Orthogonal directions of eight columns.
+        let direction = |index: usize, column: usize| {
+            0.5 * (TAU * (column as f64 + 0.5) * (index + 1) as f64 / 16.0).cos()
+        };
+        let mut left = Array2::from_shape_fn((n, 8), |(row, column)| {
+            let noise = splitmix64_hash((8 * row + column) as u64) as f64 / u64::MAX as f64;
+            let signal = (0..2)
+                .map(|circle| {
+                    let (sine, cosine) = turns[circle][row].sin_cos();
+                    half_axes[circle][0] * cosine * direction(circle, column)
+                        + half_axes[circle][1] * sine * direction(circle + 2, column)
+                })
+                .sum::<f64>();
+            signal + 0.05 * (noise - 0.5)
+        });
+        let kind = SaeAtomBasisKind::Periodic;
+        let (_, spec) = effective_atom(1, &kind, 0).expect("circle");
+        let rows = (0..n).collect::<Vec<_>>();
+        let mut taken = Vec::new();
+        for atom in 0..2 {
+            let codes = Array2::from_shape_fn((n, 2), |(row, column)| left[[row, column]]);
+            let coords = start_coordinates(&mut left, &rows, codes.view(), &kind, &spec, 2)
+                .expect("start");
+            let agreement = turns.each_ref().map(|turns| {
+                [1.0, -1.0]
+                    .map(|sign| {
+                        let (mut along, mut across) = (0.0_f64, 0.0_f64);
+                        for (turn, coordinate) in turns.iter().zip(coords.column(0)) {
+                            let (sine, cosine) = (turn - sign * TAU * coordinate).sin_cos();
+                            along += cosine;
+                            across += sine;
+                        }
+                        along.hypot(across) / n as f64
+                    })
+                    .into_iter()
+                    .fold(0.0_f64, f64::max)
+            });
+            let circle = usize::from(agreement[1] > agreement[0]);
+            assert!(agreement[circle] > 0.98, "atom {atom}: {agreement:?}");
+            taken.push(circle);
+        }
+        assert_ne!(taken[0], taken[1]);
+        let rest = left.iter().map(|value| value * value).sum::<f64>() / left.len() as f64;
+        assert!(rest < 0.01, "{rest:.3e} of the rows' variance is left");
     }
 
     /// The #2502 mixed portfolio, end to end through BOTH seed stages, in
