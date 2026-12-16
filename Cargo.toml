@@ -13,20 +13,20 @@ publish = false
 # Every gam crate comes from one commit of the gam repository. Change the
 # revision on all of these lines together.
 [workspace.dependencies]
-gam = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-build-identity = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-geometry = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-gpu = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-identifiability = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-linalg = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-linalg-test-support = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-math = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-model-api = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-predict = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-problem = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-runtime = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-solve = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
-gam-terms = { git = "https://github.com/SauersML/gam.git", rev = "d9d9f9f6e5f993d19752c88655bcb48934915aa5" }
+gam = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-build-identity = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-geometry = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-gpu = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-identifiability = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-linalg = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-linalg-test-support = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-math = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-model-api = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-predict = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-problem = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-runtime = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-solve = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
+gam-terms = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
 gam-response = { path = "crates/gam-response" }
 gam-sae = { path = "crates/gam-sae" }
 # The same sources gam pins, so the two resolve to one crate.
