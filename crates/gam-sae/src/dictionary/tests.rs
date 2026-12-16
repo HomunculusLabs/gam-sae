@@ -76,7 +76,11 @@ fn config(blocks: usize, b: usize, active: usize) -> DictionaryConfig {
 fn a_planted_dictionary_is_found() {
     let (truth, rows) = planted(6000, 32, 48, 1, 3, 0.01);
     let fitted = fit(&rows.view(), &config(48, 1, 3)).unwrap();
-    assert!(fitted.explained_variance() > 0.97, "{}", fitted.explained_variance());
+    assert!(
+        fitted.explained_variance() > 0.97,
+        "{}",
+        fitted.explained_variance()
+    );
     let overlaps = truth.atoms.dot(&fitted.dictionary.atoms.t());
     let found = overlaps
         .outer_iter()
@@ -89,7 +93,11 @@ fn a_planted_dictionary_is_found() {
 fn planted_subspaces_are_found() {
     let (truth, rows) = planted(6000, 32, 24, 2, 2, 0.01);
     let fitted = fit(&rows.view(), &config(24, 2, 2)).unwrap();
-    assert!(fitted.explained_variance() > 0.97, "{}", fitted.explained_variance());
+    assert!(
+        fitted.explained_variance() > 0.97,
+        "{}",
+        fitted.explained_variance()
+    );
     // Two planes agree when the squared overlaps of their bases sum to two.
     let overlaps = truth.atoms.dot(&fitted.dictionary.atoms.t());
     let found = overlaps
@@ -113,9 +121,15 @@ fn the_error_never_rises_and_is_the_error_of_the_returned_model() {
         assert!(pair[1] <= pair[0] * (1.0 + 1.0e-6), "{pair:?}");
     }
     let rebuilt = fitted.dictionary.reconstruct(&fitted.codes);
-    let error: f64 = (&rows - &rebuilt).iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    let error: f64 = (&rows - &rebuilt)
+        .iter()
+        .map(|&v| f64::from(v) * f64::from(v))
+        .sum();
     let reported = fitted.errors[fitted.errors.len() - 1];
-    assert!((error - reported).abs() < 1.0e-4 * reported, "{error} {reported}");
+    assert!(
+        (error - reported).abs() < 1.0e-4 * reported,
+        "{error} {reported}"
+    );
     let own = fitted.dictionary.explained_variance(&rows.view()).unwrap();
     assert!(own <= fitted.explained_variance() + 1.0e-6);
 }
@@ -160,9 +174,18 @@ fn a_block_no_row_uses_is_put_to_work() {
 #[test]
 fn requests_without_an_answer_are_refused() {
     let rows = Array2::<f32>::ones((10, 4));
-    assert!(fit(&rows.view(), &config(4, 1, 1)).unwrap_err().contains("equal"));
+    assert!(
+        fit(&rows.view(), &config(4, 1, 1))
+            .unwrap_err()
+            .contains("equal")
+    );
     let (_, rows) = planted(50, 8, 8, 1, 2, 0.1);
-    for wrong in [config(60, 1, 2), config(4, 9, 1), config(4, 1, 5), config(4, 1, 0)] {
+    for wrong in [
+        config(60, 1, 2),
+        config(4, 9, 1),
+        config(4, 1, 5),
+        config(4, 1, 0),
+    ] {
         assert!(fit(&rows.view(), &wrong).is_err(), "{wrong:?}");
     }
 }

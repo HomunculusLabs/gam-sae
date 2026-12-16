@@ -41,10 +41,14 @@ impl DictionaryConfig {
             ..
         } = *self;
         if block_size == 0 || block_size > width {
-            return Err(format!("block_size must be 1 to {width}, the row width; got {block_size}"));
+            return Err(format!(
+                "block_size must be 1 to {width}, the row width; got {block_size}"
+            ));
         }
         if active == 0 || active > blocks {
-            return Err(format!("active must be 1 to {blocks}, the number of blocks; got {active}"));
+            return Err(format!(
+                "active must be 1 to {blocks}, the number of blocks; got {active}"
+            ));
         }
         if blocks.saturating_mul(block_size) > rows || blocks >= u32::MAX as usize {
             return Err(format!(
@@ -52,7 +56,9 @@ impl DictionaryConfig {
             ));
         }
         if !(tolerance > 0.0 && tolerance < 1.0) {
-            return Err(format!("tolerance must lie between 0 and 1; got {tolerance}"));
+            return Err(format!(
+                "tolerance must lie between 0 and 1; got {tolerance}"
+            ));
         }
         Ok(())
     }
@@ -104,7 +110,11 @@ pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit,
         }
         let gain = errors.last().map(|last| last - error);
         errors.push(error);
-        log::info!("dictionary pass {}: explained {}", errors.len(), 1.0 - error / total);
+        log::info!(
+            "dictionary pass {}: explained {}",
+            errors.len(),
+            1.0 - error / total
+        );
         if gain.is_some_and(|gain| gain <= config.tolerance * error) || error <= 0.0 {
             return Ok(DictionaryFit {
                 dictionary,
@@ -123,7 +133,10 @@ pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit,
             config.tolerance * error,
         );
         for block in (0..blocks).filter(|&block| uses.block(block).is_empty()) {
-            dictionary.atoms.slice_mut(s![block * b..(block + 1) * b, ..]).fill(0.0);
+            dictionary
+                .atoms
+                .slice_mut(s![block * b..(block + 1) * b, ..])
+                .fill(0.0);
         }
         let seed = splitmix64_hash(config.seed ^ errors.len() as u64);
         fill_blocks(rows, &mut dictionary, &codes, &losses, seed);
@@ -138,10 +151,11 @@ fn lengths(rows: &impl Rows, dictionary: &Dictionary) -> Vec<f64> {
         let mut part = part.slice_mut(s![..(n - start).min(4096), ..]);
         rows.read(start, part.view_mut());
         part -= &dictionary.mean;
-        lengths.extend(
-            part.outer_iter()
-                .map(|row| row.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>()),
-        );
+        lengths.extend(part.outer_iter().map(|row| {
+            row.iter()
+                .map(|&v| f64::from(v) * f64::from(v))
+                .sum::<f64>()
+        }));
     }
     lengths
 }
@@ -163,7 +177,9 @@ fn fill_blocks(
         .into_par_iter()
         .enumerate()
         .flat_map_iter(|(block, mut atoms)| {
-            let empty: Vec<usize> = (0..b).filter(|&r| !orthonormalize(&mut atoms, r, 0..r)).collect();
+            let empty: Vec<usize> = (0..b)
+                .filter(|&r| !orthonormalize(&mut atoms, r, 0..r))
+                .collect();
             empty.into_iter().map(move |r| block * b + r)
         })
         .collect();
@@ -171,7 +187,9 @@ fn fill_blocks(
     let mut start = Array2::<f32>::zeros((1, width));
     for atom in vacant {
         let (block, r) = (atom / b, atom % b);
-        let mut atoms = dictionary.atoms.slice_mut(s![block * b..(block + 1) * b, ..]);
+        let mut atoms = dictionary
+            .atoms
+            .slice_mut(s![block * b..(block + 1) * b, ..]);
         if let Some(row) = from.next() {
             rows.read(row, start.view_mut());
             start -= &dictionary.mean;
@@ -182,7 +200,11 @@ fn fill_blocks(
         let mut state = splitmix64_hash(seed ^ atom as u64);
         while !orthonormalize(&mut atoms, r, 0..b) {
             for value in atoms.row_mut(r) {
-                *value = if splitmix64(&mut state) & 1 == 0 { 1.0 } else { -1.0 };
+                *value = if splitmix64(&mut state) & 1 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
             }
         }
     }
@@ -196,7 +218,11 @@ fn orthonormalize(atoms: &mut ArrayViewMut2<'_, f32>, r: usize, others: Range<us
     // The second round removes what rounding left behind in the first.
     for other in others.clone().chain(others).filter(|&other| other != r) {
         let row = atoms.row(other);
-        let overlap = row.iter().zip(&own).map(|(&a, b)| f64::from(a) * b).sum::<f64>();
+        let overlap = row
+            .iter()
+            .zip(&own)
+            .map(|(&a, b)| f64::from(a) * b)
+            .sum::<f64>();
         for (value, &other) in own.iter_mut().zip(row) {
             *value -= overlap * f64::from(other);
         }

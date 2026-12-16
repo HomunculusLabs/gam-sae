@@ -161,6 +161,21 @@ fn moments(rows: &impl Rows) -> Result<(Array1<f32>, f64), String> {
     Ok((sum.mapv(|value| (value / n as f64) as f32), total))
 }
 
+||||||| ../../tmp-sae-sparse/m_base.rs
+/// The atoms' inner products: stored if `uses` look-ups repay the table and it takes
+/// no more than a quarter of this process's memory.
+fn gram(atoms: ArrayView2<'_, f32>, uses: usize) -> Gram<'_> {
+    let count = atoms.nrows();
+    let bytes = (count as u64).saturating_mul(count as u64).saturating_mul(4);
+    let memory = gam_runtime::resource::process_memory_availability().capacity_bytes();
+    if uses < count || bytes > memory / 4 {
+        return Gram::Computed(atoms);
+    }
+    let mut table = Array2::zeros((count, count));
+    multiply_transposed(table.view_mut(), atoms, atoms);
+    Gram::Stored(table)
+}
+
 /// `out = left · rightᵀ`.
 fn multiply_transposed(
     mut out: ArrayViewMut2<'_, f32>,
@@ -197,6 +212,13 @@ fn code_rows(
     let count = dictionary.atoms.nrows();
     let atoms = dictionary.atoms.as_standard_layout();
     let pursuit = Pursuit::new(atoms.view(), dictionary.block_size, n * codes.values.ncols());
+||||||| ../../tmp-sae-sparse/m_base.rs
+    let (count, b, active) = (dictionary.atoms.nrows(), dictionary.block_size, dictionary.active);
+    let gram = gram(dictionary.atoms.view(), n * active * b);
+    let pursuit = Pursuit {
+        gram: &gram,
+        block_size: b,
+    };
     let batch = (CORRELATIONS / count).clamp(64, 8192).min(n.max(1));
     let mut centred = Array2::<f32>::zeros((batch, width));
     let mut work = Array2::<f32>::zeros((batch, count));
