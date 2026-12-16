@@ -1,8 +1,8 @@
 """Figures for issue #2502 from the Rust fit's own dumps.
 
 Plotting only: every number drawn here was produced by
-`crates/gam-sae/examples/issue_2502_overcomplete_llm.rs` or by the two thin
-PyTorch wrappers in this directory.
+`crates/gam-sae/examples/issue_2502_overcomplete_llm.rs` (last in commit 02a9252)
+or by the two thin PyTorch wrappers in this directory.
 
 Produces, into --out-dir:
   manifold_charts.png       the b=2 blocks' held-out code clouds (the charts)
