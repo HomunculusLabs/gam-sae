@@ -110,7 +110,9 @@ impl ByAtom {
             .into_par_iter()
             .map(|atom| {
                 let own = &entries[starts[atom]..starts[atom + 1]];
-                own.iter().map(|&(_, code)| f64::from(code) * f64::from(code)).sum()
+                own.iter()
+                    .map(|&(_, code)| f64::from(code) * f64::from(code))
+                    .sum()
             })
             .collect();
         Self {
@@ -242,7 +244,11 @@ mod tests {
         let x = Array2::from_shape_simple_fn((rows, width), &mut random);
         let codes = Array2::from_shape_simple_fn((rows, active * b), &mut random);
         let support = Array2::from_shape_fn((rows, active), |(row, slot)| {
-            if slot == 2 && row % 3 == 0 { EMPTY } else { ((row * (slot + 1) + slot * 5) % blocks) as u32 }
+            if slot == 2 && row % 3 == 0 {
+                EMPTY
+            } else {
+                ((row * (slot + 1) + slot * 5) % blocks) as u32
+            }
         });
         let mut atoms = Array2::from_shape_simple_fn((blocks * b, width), &mut random);
         let mut cross = Array2::zeros((blocks * b, width));
@@ -255,7 +261,14 @@ mod tests {
             );
         }
         let uses = Uses::of(support.view(), blocks);
-        update(&mut atoms, support.view(), codes.view(), &uses, &cross, 1.0e-12);
+        update(
+            &mut atoms,
+            support.view(),
+            codes.view(),
+            &uses,
+            &cross,
+            1.0e-12,
+        );
         let mut design = Array2::<f64>::zeros((rows, blocks * b));
         for ((row, slot), &block) in support.indexed_iter().filter(|(_, block)| **block != EMPTY) {
             for r in 0..b {

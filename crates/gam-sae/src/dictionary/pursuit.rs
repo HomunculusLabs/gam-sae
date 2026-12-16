@@ -30,7 +30,9 @@ impl<'a> Pursuit<'a> {
     /// no more than a quarter of this process's memory.
     pub(super) fn new(atoms: ArrayView2<'a, f32>, block_size: usize, uses: usize) -> Self {
         let count = atoms.nrows();
-        let bytes = (count as u64).saturating_mul(count as u64).saturating_mul(4);
+        let bytes = (count as u64)
+            .saturating_mul(count as u64)
+            .saturating_mul(4);
         let stored = uses >= count && bytes <= process_memory_availability().capacity_bytes() / 4;
         let table = stored.then(|| {
             let mut table = Array2::zeros((count, count));
@@ -134,8 +136,9 @@ impl<'a> Pursuit<'a> {
                     let residual = residual.as_slice_mut().expect(CONTIGUOUS);
                     let picked = picked.as_slice_mut().expect(CONTIGUOUS);
                     let floor = rounding(energy) as f32;
-                    self.arch
-                        .dispatch(|| pick_row(table, self.block_size, floor, residual, directions, picked));
+                    self.arch.dispatch(|| {
+                        pick_row(table, self.block_size, floor, residual, directions, picked)
+                    });
                 },
             );
     }
@@ -299,7 +302,10 @@ fn dot(a: &[f32], b: &[f32]) -> f64 {
             sums[lane] += f64::from(a[lane]) * f64::from(b[lane]);
         }
     }
-    let rest = a_rest.iter().zip(b_rest).map(|(&a, &b)| f64::from(a) * f64::from(b));
+    let rest = a_rest
+        .iter()
+        .zip(b_rest)
+        .map(|(&a, &b)| f64::from(a) * f64::from(b));
     sums.into_iter().chain(rest).sum()
 }
 
@@ -382,8 +388,11 @@ mod tests {
                     .map(|(part, block)| (part.iter().map(|v| v * v).sum(), block))
                     .collect();
                 order.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let taken: Vec<(u32, f32)> =
-                    order.iter().take(3).map(|&(_, block)| (block, 0.0)).collect();
+                let taken: Vec<(u32, f32)> = order
+                    .iter()
+                    .take(3)
+                    .map(|&(_, block)| (block, 0.0))
+                    .collect();
                 let energy = |place: usize| order.get(place).map_or(0.0, |pick| pick.0);
                 let block = order.get(3).map_or(EMPTY, |pick| pick.1);
                 let margin = energy(3) - energy(4);

@@ -30,7 +30,6 @@ pub mod null_battery;
 pub mod null_sampler;
 pub mod row_jet_program;
 pub mod rows;
-pub mod saebench_metrics;
 pub mod structure_harvest;
 #[cfg(test)]
 mod test_support;

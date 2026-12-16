@@ -61,35 +61,11 @@ def fit_manifold(
 ) -> ManifoldSAE:
     """Fit ``n_atoms`` curves and surfaces, of which ``active`` explain each row.
 
-    ``n_atoms`` must exceed the columns of ``X``. ``shape`` is one name for all atoms or
-    one per atom: ``circle``, ``sphere``, ``torus``, ``projective_plane``,
+    ``shape`` is one name for all atoms or one per atom: ``circle``, ``sphere``, ``torus``, ``projective_plane``,
     ``klein_bottle``, ``mobius``, ``linear``, ``euclidean``, ``duchon``, ``poincare``, or
     ``auto``, which starts equal parts linear, euclidean and circle. ``dim`` is the
     dimension of the flat shapes and the number of harmonics of a circle. The smoothing
     of each atom is chosen by marginal likelihood.
-    """
-
-class Shape:
-    """What the codes of a two-dimensional block trace."""
-
-    @property
-    def name(self) -> str:
-        """The best predictor of held-out codes."""
-    @property
-    def weights(self) -> dict[str, float]:
-        """How much each candidate adds to the best mixture of all of them."""
-    @property
-    def is_ring(self) -> bool:
-        """A ring predicts the codes best, and does not for Gaussian data of equal covariance."""
-    @property
-    def ring_weight(self) -> float: ...
-    @property
-    def control_ring_weight(self) -> float: ...
-
-def shape_of(codes: ArrayLike, *, seed: int = 0) -> Shape:
-    """Compare a ring, a Gaussian, clusters, and clusters on a ring on ``(m, 2)`` codes.
-
-    For block ``g`` of a dictionary the codes are ``values[blocks == g]``.
     """
 
 def fit_dictionary(

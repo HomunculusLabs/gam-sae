@@ -1,9 +1,6 @@
-//! #3258 — the support certificate on the noisy ring, where a weak periodic ARD prior is
-//! the only thing that selects an atom's phase.
-//!
-//! The `pair_chart_fit_is_certified_reml_on_a_noisy_ring` cloud (256 rows, 8 periodic
-//! atoms, top 2, seed `0xC0FFEE00D15EA5E5`) is solved once per `(log λ, ARD α)` and the
-//! certificate's verdict at the reached state is pinned with and without the phase orbits.
+//! #3258 — the support term on the noisy ring, where a weak periodic ARD prior is the only
+//! thing that selects an atom's phase: the `pair_chart_fit_is_certified_reml_on_a_noisy_ring`
+//! cloud (256 rows, 8 periodic atoms, top 2, seed `0xC0FFEE00D15EA5E5`).
 
 use super::super::*;
 use super::*;
@@ -58,122 +55,36 @@ fn noisy_ring_seed_3258() -> (SaeSupportSparseTerm, Array2<f64>) {
     (term, target)
 }
 
-/// #3258 pins. Where a weak periodic ARD prior is the only thing that selects an atom's
-/// phase, the direct certificate on the slice off the exact symmetries cannot hold (the
-/// phase direction's curvature `αρ/‖ξ‖²` is below the shift it needs), and profiling the
-/// phase out must decide the verdict instead: the phase-profiled certificate is certified
-/// or names the unresolved phases, and withholding the phase orbits refuses at the same
-/// state. Where the prior is strong the phase is resolved directly and nothing is profiled.
-/// Each prior strength is its own test so one state's outcome never masks another's.
-///
-/// The helper is not itself a `#[test]`, so a state it cannot read is returned as the
-/// refusal that names it and the calling test turns that into the failure. What the pin
-/// asserts about a state it CAN read stays an `assert!` here, each carrying `diagnostic`,
-/// which is built unconditionally at the state it describes so no assertion's message
-/// depends on which assertion fires.
-fn phase_pin_3258(log_lambda: f64, alpha: f64, weak: bool) -> Result<(), String> {
-    let (seed, target) = noisy_ring_seed_3258();
-    let k = seed.k_atoms();
-    {
-        let lambda = vec![log_lambda.exp(); k];
-        let ard = vec![vec![alpha]; k];
-        let mut term = seed.clone();
-        let tolerance = term.fixed_point_tolerance();
-        let report = term
-            .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
-            .map_err(|error| {
-                format!("log λ = {log_lambda}, α = {alpha:e}: the fixed point certifies: {error}")
-            })?;
-        assert!(report.recurred, "log λ = {log_lambda}, α = {alpha:e}: {report:?}");
-        let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
-        let bound = tolerance * parameter_scale;
-        let (newton, _) = term
-            .exact_newton_solve(target.view(), &lambda, &ard)
-            .expect("exact Newton displacement");
-        let (offsets, beta_dim) = term.beta_layout().expect("beta layout");
-        let generators = term
-            .support_exact_symmetry_generators(&ard, &offsets, beta_dim)
-            .expect("generators");
-        let phase_orbits = term
-            .support_phase_orbits(&ard, &offsets, beta_dim, bound)
-            .expect("phase orbits");
-        let verdict = term
-            .support_kantorovich_certificate_on_slice(
-                target.view(),
-                &lambda,
-                &ard,
-                &newton,
-                bound,
-                &generators,
-                &phase_orbits,
-            )
-            .expect("certificate");
-        let withheld = term
-            .support_kantorovich_certificate_on_slice(
-                target.view(),
-                &lambda,
-                &ard,
-                &newton,
-                bound,
-                &generators,
-                &[],
-            )
-            .expect("certificate without the phase orbits");
-        // The state this pin was read at, formatted once, before any assertion and
-        // independently of all of them. Every assertion below carries it, so the failing
-        // one reports the whole state rather than the one field it happened to test.
-        let diagnostic = format!(
-            "[#3258 pin] log λ = {log_lambda}, α = {alpha:e}: {} phase orbits, unresolved \
-             {:?}, verdict {verdict:?}; without the orbits {withheld:?}",
-            phase_orbits.len(),
-            report.phase_unresolved_atoms,
-        );
-        if weak {
-            match &verdict {
-                SupportKantorovichVerdict::Certified { profiled_phases, .. } => {
-                    assert!(*profiled_phases > 0, "{diagnostic}");
-                    assert!(report.phase_unresolved_atoms.is_empty(), "{diagnostic}");
-                }
-                SupportKantorovichVerdict::PhaseUnresolved { phase_atoms, .. } => {
-                    assert!(!phase_atoms.is_empty(), "{diagnostic}");
-                    assert_eq!(&report.phase_unresolved_atoms, phase_atoms, "{diagnostic}");
-                }
-                SupportKantorovichVerdict::NotCertified(reason) => {
-                    return Err(format!(
-                        "α = {alpha:e}: the phase-profiled certificate refused: {reason}; \
-                         {diagnostic}"
-                    ));
-                }
-            }
-            assert!(
-                matches!(withheld, SupportKantorovichVerdict::NotCertified(_)),
-                "α = {alpha:e}: the weak phase must defeat the direct certificate; {diagnostic}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    verdict,
-                    SupportKantorovichVerdict::Certified { profiled_phases: 0, .. }
-                ),
-                "α = {alpha:e}: a strong prior resolves the phase directly; {diagnostic}"
-            );
-            assert!(report.phase_unresolved_atoms.is_empty(), "{diagnostic}");
-        }
-    }
-    Ok(())
+/// The noisy ring at one smoothing strength and one prior precision: the fixed point must
+/// return, with its exact Newton displacement within tolerance. A weak prior barely selects
+/// an atom's phase, so the exact Hessian is nearly singular along it.
+fn noisy_ring_returns_3258(log_lambda: f64, alpha: f64) {
+    let (mut term, target) = noisy_ring_seed_3258();
+    let lambda = vec![log_lambda.exp(); term.k_atoms()];
+    let ard = vec![vec![alpha]; term.k_atoms()];
+    let tolerance = term.fixed_point_tolerance();
+    let report = term
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
+        .unwrap_or_else(|error| panic!("log λ = {log_lambda}, α = {alpha:e}: {error}"));
+    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
+    assert!(
+        report.newton_displacement.certifies(parameter_scale, tolerance),
+        "log λ = {log_lambda}, α = {alpha:e}: displacement {:.3e}",
+        report.newton_displacement.max_abs(),
+    );
 }
 
 #[test]
-fn phase_pin_3258_strong_prior() {
-    phase_pin_3258(0.0, 1.0, false).expect("#3258 pin at log λ = 0, α = 1");
+fn noisy_ring_returns_under_a_strong_prior_3258() {
+    noisy_ring_returns_3258(0.0, 1.0);
 }
 
 #[test]
-fn phase_pin_3258_alpha_1e3() {
-    phase_pin_3258(2.0, 1.0e-3, true).expect("#3258 pin at log λ = 2, α = 1e-3");
+fn noisy_ring_returns_under_a_weak_prior_3258() {
+    noisy_ring_returns_3258(2.0, 1.0e-3);
 }
 
 #[test]
-fn phase_pin_3258_alpha_1e4() {
-    phase_pin_3258(4.0, 1.0e-4, true).expect("#3258 pin at log λ = 4, α = 1e-4");
+fn noisy_ring_returns_under_a_weaker_prior_3258() {
+    noisy_ring_returns_3258(4.0, 1.0e-4);
 }

@@ -206,7 +206,11 @@ fn code_rows(
     let (n, width) = (rows.len(), rows.width());
     let count = dictionary.atoms.nrows();
     let atoms = dictionary.atoms.as_standard_layout();
-    let pursuit = Pursuit::new(atoms.view(), dictionary.block_size, n * codes.values.ncols());
+    let pursuit = Pursuit::new(
+        atoms.view(),
+        dictionary.block_size,
+        n * codes.values.ncols(),
+    );
     let batch = batch_rows(count, n);
     let mut centred = Array2::<f32>::zeros((batch, width));
     let mut work = Array2::<f32>::zeros((batch, count));

@@ -278,7 +278,43 @@ pub(crate) fn admit_topk_manifold_with_budget(
         // byte-identical to the penalty-gated admission.
         return Ok(admission);
     }
-    // K > P: the overcomplete support-sparse lane. The streaming plan owns the ledger.
+    admit_support_ledger(admission, d_max, support_k, budget_bytes)
+}
+
+/// Admission of the support-sparse manifold term, at any `K`. Its state is `O(N·k_active)`
+/// and its decoders `O(K·P)`, never `N×K`, so only the host's budget decides.
+pub fn admit_support_manifold(
+    n_obs: usize,
+    output_dim: usize,
+    n_atoms: usize,
+    d_max: usize,
+    support_k: usize,
+) -> Result<SaeFitAdmission, String> {
+    let admission = admit_sae_fit(n_obs, output_dim, n_atoms)?;
+    if support_k == 0 || support_k > n_atoms || d_max == 0 {
+        return Err(format!(
+            "the support-sparse manifold term requires 1 <= support_k <= K={n_atoms} and \
+             d_max >= 1; got support_k={support_k}, d_max={d_max}"
+        ));
+    }
+    let budget_bytes = crate::manifold::sae_host_in_core_budget_bytes().0;
+    admit_support_ledger(admission, d_max, support_k, budget_bytes)
+}
+
+/// Price a valid support-sparse shape against `budget_bytes`. The streaming plan owns the
+/// ledger.
+fn admit_support_ledger(
+    admission: SaeFitAdmission,
+    d_max: usize,
+    support_k: usize,
+    budget_bytes: usize,
+) -> Result<SaeFitAdmission, String> {
+    let SaeFitAdmission {
+        n_obs,
+        output_dim,
+        n_atoms,
+        ..
+    } = admission;
     let ledger = crate::manifold::sae_topk_curved_budget_from_budget(
         n_obs,
         output_dim,
@@ -301,8 +337,8 @@ pub(crate) fn admit_topk_manifold_with_budget(
         // here, and this line is what stops that from being a silent no-op --
         // the filing's 2 h 06 m fit at 0% GPU reported success and said nothing.
         log::debug!(
-            "[SAE] (#2573) lane=CurvedStreaming (K={n_atoms} > P={output_dim}, k_active={support_k}): \
-             device=CPU. The support-sparse overcomplete lane has no GPU kernels, so this fit \
+            "[SAE] (#2573) lane=CurvedStreaming (K={n_atoms}, P={output_dim}, k_active={support_k}): \
+             device=CPU. The support-sparse lane has no GPU kernels, so this fit \
              runs on the host regardless of the requested device policy."
         );
         return Ok(SaeFitAdmission {

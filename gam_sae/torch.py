@@ -95,7 +95,8 @@ class OutputFisher(NamedTuple):
     """How strongly the output distribution reacts to a small change of each activation."""
 
     factors: NDArray[np.float32]
-    """``(n, p, rank)``. A small change ``d`` of row ``i`` costs ``|factors[i].T @ d|^2 / 2`` nats."""
+    """``(n, p, rank)``. A small change ``d`` of row ``i`` costs
+    ``|factors[i].T @ d|^2 / 2`` nats."""
     missed: NDArray[np.float32]
     """``(n,)`` estimated trace of the metric that the factors leave out."""
 
@@ -158,7 +159,7 @@ def output_fisher(
         def outputs(value: torch.Tensor, row: int = row, at: slice = positions) -> torch.Tensor:
             return site.logits([row], value[None])[at].to(dtype)
 
-        logits, pullback = torch.func.vjp(outputs, x)
+        logits, pullback, *_ = torch.func.vjp(outputs, x)
         probabilities = logits.detach().softmax(-1)[..., None]
 
         def centred_jvp(block: NDArray[np.float64]) -> torch.Tensor:

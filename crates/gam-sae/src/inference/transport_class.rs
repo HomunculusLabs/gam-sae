@@ -94,9 +94,7 @@ pub struct CircleTransportReport {
     pub defect_se: f64,
     /// `max_k |θ_out,k − (winding·θ_in,k + φ)|`, wrapped to `[0, π]`: the largest
     /// angular gap in radians between the sampled transport and its `O(2)`
-    /// element. This is the sup-norm defect that a
-    /// [`Contract`](crate::inference::contracts::Contract) chain and
-    /// [`loop_holonomy`](crate::inference::contracts::loop_holonomy) add up.
+    /// element. Sup-norm defects add up along a chain of transports.
     /// [`Self::defect`] is a circular variance and is not an angle. With
     /// residuals `δ_k`, `1 − R = mean(1 − cos δ_k)` is about `δ²/2`, far below
     /// the gap it would stand in for. The gap is taken over the samples, so it

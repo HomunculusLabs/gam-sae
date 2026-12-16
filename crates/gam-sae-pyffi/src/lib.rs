@@ -1,11 +1,10 @@
-//! The `gam_sae._rust` extension: the two fits, their models, the shape test, and
-//! the operators behind `gam_sae.torch`.
+//! The `gam_sae._rust` extension: the two fits, their models, and the operators
+//! behind `gam_sae.torch`.
 
 mod dictionary;
 mod manifold;
 mod operators;
 mod python_log;
-mod shape;
 
 use numpy::{AllowTypeChange, PyArrayLike2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -39,8 +38,6 @@ fn rust_extension(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(dictionary::fit_dictionary, module)?)?;
     module.add_function(wrap_pyfunction!(dictionary::encode_dictionary, module)?)?;
     module.add_function(wrap_pyfunction!(dictionary::decode_dictionary, module)?)?;
-    module.add_class::<shape::Shape>()?;
-    module.add_function(wrap_pyfunction!(shape::shape_of, module)?)?;
     module.add_function(wrap_pyfunction!(operators::psd_top_eigenpairs, module)?)?;
     module.add_function(wrap_pyfunction!(operators::psd_deflated_trace, module)?)?;
     module.add_function(wrap_pyfunction!(operators::kl_rounding_band, module)?)

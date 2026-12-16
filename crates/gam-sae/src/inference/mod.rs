@@ -12,7 +12,6 @@ pub mod atlas_holonomy;
 pub mod atlas_nerve;
 pub mod atom_lens;
 pub mod atom_shape_race;
-pub mod contracts;
 pub mod layer_transport;
 pub mod steering;
 pub mod transport_class;
