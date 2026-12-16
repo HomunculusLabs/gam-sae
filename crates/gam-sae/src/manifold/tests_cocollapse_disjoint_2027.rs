@@ -121,7 +121,7 @@ pub(super) fn term_from_padded_blocks_with_mode(
 /// two INCOMMENSURATE phases so the circles are not row-aligned. Each column is
 /// standardized to zero mean / unit variance (the whitening proxy that puts both
 /// circles on a common scale, the regime the real-data co-collapse lives in).
-fn two_circle_whitened_target(n: usize, p: usize, sigma: f64) -> Array2<f64> {
+pub(super) fn two_circle_whitened_target(n: usize, p: usize, sigma: f64) -> Array2<f64> {
     let mut fa = Array2::<f64>::zeros((2, p));
     let mut fb = Array2::<f64>::zeros((2, p));
     for j in 0..p {

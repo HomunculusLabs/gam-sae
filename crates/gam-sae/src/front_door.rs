@@ -15,23 +15,16 @@
 //! * [`SaeFitLane::DenseCertification`] — the full-support materialization
 //!   (`N×K` assignment state), admitted only while it is no larger than the
 //!   response (`K ≤ P`): the small-`K` certification lane.
-//! * [`SaeFitLane::SparseCodes`] — the fixed-support LINEAR specialization:
-//!   for genuinely linear atoms with read-only gates, the arrow-Schur inner
-//!   solve degenerates to the `s×s` active-set ridge / block-projection fast
-//!   kernels (`sparse_dict`), with the linear block's ONE variance component
-//!   REML-selected by the shared-ρ schedule. Selected by SHAPE for
-//!   penalty-gated `K > P` requests (whose `N×K` logits are live Newton state
-//!   the architecture forbids), and by REQUEST at any `K` for an explicit
-//!   linear-dictionary model ([`admit_linear_dictionary`]).
+//! * [`SaeFitLane::SparseCodes`] — penalty-gated `K > P` requests, whose `N×K`
+//!   logits are live Newton state the architecture forbids. This engine does not
+//!   fit them; [`crate::dictionary`] fits linear dictionaries of any size.
 //! * [`SaeFitLane::CurvedStreaming`] — the same curved engine under the
 //!   streaming memory layout: per-row TopK active sets, framed decoders,
 //!   chunked routing; admitted for hard-TopK `K > P` within the concrete host
 //!   budget ([`crate::manifold::SaeTopKCurvedBudget`]) and REFUSED loudly over
 //!   it — a curved manifold request is never silently substituted with the
 //!   linear kernel, and a linear request is never forced onto the dense
-//!   engine. Tiering is a seed policy + alternation cadence of the same
-//!   engine (`tiered`), not a lane; the torch lane is declared interop and
-//!   untouched.
+//!   engine.
 
 /// Training lane selected by [`admit_sae_fit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +271,43 @@ pub(crate) fn admit_topk_manifold_with_budget(
         // byte-identical to the penalty-gated admission.
         return Ok(admission);
     }
-    // K > P: the overcomplete support-sparse lane. The streaming plan owns the ledger.
+    admit_support_ledger(admission, d_max, support_k, budget_bytes)
+}
+
+/// Admission of the support-sparse manifold term, at any `K`. Its state is `O(N·k_active)`
+/// and its decoders `O(K·P)`, never `N×K`, so only the host's budget decides.
+pub fn admit_support_manifold(
+    n_obs: usize,
+    output_dim: usize,
+    n_atoms: usize,
+    d_max: usize,
+    support_k: usize,
+) -> Result<SaeFitAdmission, String> {
+    let admission = admit_sae_fit(n_obs, output_dim, n_atoms)?;
+    if support_k == 0 || support_k > n_atoms || d_max == 0 {
+        return Err(format!(
+            "the support-sparse manifold term requires 1 <= support_k <= K={n_atoms} and \
+             d_max >= 1; got support_k={support_k}, d_max={d_max}"
+        ));
+    }
+    let budget_bytes = crate::manifold::sae_host_in_core_budget_bytes().0;
+    admit_support_ledger(admission, d_max, support_k, budget_bytes)
+}
+
+/// Price a valid support-sparse shape against `budget_bytes`. The streaming plan owns the
+/// ledger.
+fn admit_support_ledger(
+    admission: SaeFitAdmission,
+    d_max: usize,
+    support_k: usize,
+    budget_bytes: usize,
+) -> Result<SaeFitAdmission, String> {
+    let SaeFitAdmission {
+        n_obs,
+        output_dim,
+        n_atoms,
+        ..
+    } = admission;
     let ledger = crate::manifold::sae_topk_curved_budget_from_budget(
         n_obs,
         output_dim,
@@ -301,8 +330,8 @@ pub(crate) fn admit_topk_manifold_with_budget(
         // here, and this line is what stops that from being a silent no-op --
         // the filing's 2 h 06 m fit at 0% GPU reported success and said nothing.
         log::debug!(
-            "[SAE] (#2573) lane=CurvedStreaming (K={n_atoms} > P={output_dim}, k_active={support_k}): \
-             device=CPU. The support-sparse overcomplete lane has no GPU kernels, so this fit \
+            "[SAE] (#2573) lane=CurvedStreaming (K={n_atoms}, P={output_dim}, k_active={support_k}): \
+             device=CPU. The support-sparse lane has no GPU kernels, so this fit \
              runs on the host regardless of the requested device policy."
         );
         return Ok(SaeFitAdmission {
@@ -324,62 +353,6 @@ pub(crate) fn admit_topk_manifold_with_budget(
         ledger.border_vector_bytes,
         ledger.streaming_budget_bytes,
     ))
-}
-
-/// MODELING-CHOICE admission for an EXPLICIT linear-dictionary request
-/// (design gam#2232, Increment 5b — the Gap-B resolution).
-///
-/// The `K ≤ P → dense / K > P → sparse` rule of [`admit_sae_fit`] is the
-/// DEFAULT admission for penalty-gated MANIFOLD requests: it guards the
-/// no-`N×K` architecture, and for those callers the linear sparse-code lane is
-/// a demotion. But a caller who EXPLICITLY requests a linear dictionary
-/// (every atom the genuinely linear `d`-dimensional Euclidean atom — the
-/// `max_degree = 1` specialization of the one engine, with hard top-k support)
-/// is asking for exactly the model the sparse-code lane's fixed-support
-/// alternating solve IS the fast kernel of (Increment 2, plug points 1–3):
-/// the `s×s` active-set ridge is the degenerate arrow-Schur inner solve for
-/// read-only gates on linear atoms. That model is legitimate at ANY `K` —
-/// including `K ≤ P`, where the historical gate wrongly forced the dense
-/// engine — so this admission returns [`SaeFitLane::SparseCodes`]
-/// unconditionally (shape validation only). `block_size ≥ 2` (uniform
-/// Euclidean `d = b` atoms) is the Grassmann block lane: framed `d = b` atoms
-/// (`B_k = C_k·U_kᵀ`, `U_k ∈ Gr(b, P)`) with block-TopK support at atom
-/// granularity, whose alternating polar/projection solve is the block fast
-/// kernel of the same engine.
-///
-/// This is NOT a silent substitution (the invariant [`admit_topk_manifold`]
-/// protects): substitution is handing a caller a DIFFERENT model than the one
-/// requested. Here the caller named the linear model; the lane is its
-/// specialized solver.
-pub fn admit_linear_dictionary(
-    n_obs: usize,
-    output_dim: usize,
-    n_atoms: usize,
-    block_size: usize,
-) -> Result<SaeFitAdmission, String> {
-    if n_obs == 0 || output_dim == 0 || n_atoms == 0 {
-        return Err(format!(
-            "admit_linear_dictionary requires positive N, P, and K; got N={n_obs}, \
-             P={output_dim}, K={n_atoms}"
-        ));
-    }
-    if block_size == 0 || block_size > output_dim {
-        return Err(format!(
-            "admit_linear_dictionary requires 1 <= block_size <= P={output_dim} (a block's b \
-             orthonormal directions must fit in R^P); got {block_size}"
-        ));
-    }
-    Ok(SaeFitAdmission {
-        lane: SaeFitLane::SparseCodes,
-        n_obs,
-        output_dim,
-        n_atoms,
-        // The linear schedule never materializes a dense assignment; the audit
-        // cells record the shape the DEFAULT rule would have compared.
-        dense_assignment_cells: n_obs.saturating_mul(n_atoms),
-        response_cells: n_obs.saturating_mul(output_dim),
-        topk_budget: None,
-    })
 }
 
 /// #2231 Inc C — BORDER-GROWTH admission for the crosscoder's stacked width.
@@ -580,30 +553,6 @@ mod tests {
         let err = admit_topk_manifold_with_budget(4096, 64, 10_000, 1, 8, 0)
             .expect_err("over-budget topk must refuse");
         assert!(err.contains("never silently substituted"));
-    }
-
-    /// #2232 Inc 5b (Gap B) — an EXPLICIT linear-dictionary request takes the
-    /// sparse-code lane at ANY K: the K>P-only sparse gate is the DEFAULT rule
-    /// for manifold requests, relaxed into a modeling choice for callers who
-    /// name the linear model.
-    #[test]
-    fn explicit_linear_dictionary_admits_sparse_codes_at_any_k() {
-        // K ≤ P: the shape the default rule would send to the dense engine.
-        let small = admit_linear_dictionary(640, 24, 16, 1).expect("K<=P linear admission");
-        assert_eq!(small.lane, SaeFitLane::SparseCodes);
-        assert_eq!(
-            (small.n_obs, small.output_dim, small.n_atoms),
-            (640, 24, 16)
-        );
-        // K > P: identical lane — the request, not the shape, selects it.
-        let large = admit_linear_dictionary(4096, 512, 32_000, 1).expect("K>P linear admission");
-        assert_eq!(large.lane, SaeFitLane::SparseCodes);
-        // Block atoms (uniform Euclidean d=b): same lane, b bounded by P.
-        let block = admit_linear_dictionary(4096, 512, 1024, 4).expect("block linear admission");
-        assert_eq!(block.lane, SaeFitLane::SparseCodes);
-        assert!(admit_linear_dictionary(4096, 512, 1024, 513).is_err());
-        assert!(admit_linear_dictionary(4096, 512, 1024, 0).is_err());
-        assert!(admit_linear_dictionary(0, 512, 1024, 1).is_err());
     }
 
     /// #2231 Inc C — the crosscoder border admission: the fit's actual border

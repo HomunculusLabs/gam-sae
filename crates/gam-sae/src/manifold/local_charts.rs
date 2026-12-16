@@ -53,11 +53,7 @@
 //! injectivity, and conditioning checks establish that the fitted geometry is
 //! well posed; they do not turn its orientation signs into population claims.
 //! Consequently this module exposes an explicitly observed sign-cocycle readout,
-//! never an [`crate::inference::atlas_holonomy::AtlasSignedEdge`] or an exact
-//! holonomy certificate. A promotable noisy-topology result must instead go
-//! through [`crate::inference::atlas_holonomy::AtlasHolonomyCertificate::gaussian_pca`],
-//! whose independent pilot/inference rows, population bounds, familywise level,
-//! and typed refusals supply the finite-sample authority. For a one-dimensional
+//! never an exact holonomy certificate. For a one-dimensional
 //! chart the orthogonal Procrustes factor is still exactly a `±1` scalar, so the
 //! observed transition uses the same orientation convention as
 //! [`super::chart_atlas::UnitSpeedChartTransition`].

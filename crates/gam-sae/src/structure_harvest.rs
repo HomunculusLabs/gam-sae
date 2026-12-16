@@ -287,8 +287,7 @@ pub(crate) fn participation_ratio(spectrum: &[f64]) -> f64 {
 /// unbuildable atom is now a hard error here instead of a silent literal.
 ///
 /// This and [`participation_ratio`] are the ONE span estimate and span→topology
-/// map of the #2233 pre-screen; the compression-promotion producer
-/// ([`crate::manifold::curve_promotion`]) reads both from here.
+/// map of the #2233 pre-screen.
 pub(crate) fn curved_topology_for_span(span: f64) -> Result<(usize, usize), String> {
     let plan = SaeAtomGeometryPlan::curved_prescreen_atom_for_span(span)?;
     Ok((plan.intrinsic_dim(), plan.basis_size()?))

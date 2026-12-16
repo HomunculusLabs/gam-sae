@@ -1,47 +1,12 @@
-//! Unified support-sparse assignment state for the SAE fit-path unification
-//! (design: gam#2232, Increment 1).
+//! Which atoms each row uses, and where on them it lies.
 //!
-//! [`SaeAssignmentState`] is the ONE per-row routing state the unified engine
-//! carries: per row it stores the active atom set `S_i ⊆ [K]` as
-//!
-//!   * `indices[i]`      — the active atom indices (`u32`), `|S_i|` of them;
-//!   * `gate_params[i]`  — one routing scalar per active atom (the dense
-//!     `logits[i, k]` value; the realized gate is derived from it through the
-//!     [`AssignmentMode`], so this is the *fundamental* stored parameter, and it
-//!     is exactly the `f64` the `SaeTopKCurvedBudget` "gate values" slot
-//!     budgets, one per active atom — see the layout contract below);
-//!   * `coords[i]`       — the on-manifold coordinates of ONLY the active atoms,
-//!     flattened in support order (`Σ_{k∈S_i} d_k` scalars per row).
-//!
-//! The dense `SaeAssignment` (`assignment.rs`) is the FULL-SUPPORT
-//! specialization of this state: `S_i = [0, K)` for every row, so the
-//! per-`(row, atom)` coordinate storage is the transpose of the dense
-//! `Vec<LatentCoordValues>` per-atom blocks, and `gate_params[i]` is the dense
-//! `logits` row.
-//!
-//! # Layout contract vs. the `SaeTopKCurvedBudget` ledger
-//!
-//! `manifold/streaming_plan.rs` charges the honest support-sparse assignment
-//! state as
-//!
-//! ```text
-//!   active_state_bytes = N · k_active · (2 + d_max) · 8
-//! ```
-//!
-//! (`sae_topk_curved_budget_from_budget`, streaming_plan.rs:482-485). The three
-//! `(2 + d_max)` terms are exactly this state's three per-row arrays: `1` for
-//! `indices`, `1` for `gate_params`, and `d_max` for `coords` — every cell an
-//! 8-byte word (`SAE_BYTES_PER_F64`; the `u32` index cell is budgeted as a full
-//! 8-byte slot, matching the ledger's uniform-word accounting). For a uniform
-//! `k_active = s`, `d_k = d_max` shape the ledger's charge
-//! `N · s · (2 + d_max) · 8` is therefore exactly this state's cell count at
-//! 8 bytes per cell.
+//! A row stores its active atoms and the coordinates on those atoms only, one block after the
+//! other in the order of the atoms. The memory ledger in `manifold/streaming_plan.rs` charges
+//! `N · support_k · (2 + d_max)` words for it.
 
 use gam_problem::LatentRetractionRegistry;
 use gam_terms::latent::LatentManifold;
-use ndarray::{Array1, Array2, ArrayView1};
-
-use crate::assignment::AssignmentMode;
+use ndarray::{Array1, ArrayView1};
 
 /// Per-atom coordinate metadata.
 #[derive(Debug, Clone)]
@@ -76,34 +41,26 @@ impl SaeAssignmentAtomSpec {
 
 }
 
-/// Support-sparse per-row assignment state (see module docs). Internal type: the
-/// unified engine's ONE routing state, of which the dense `SaeAssignment` is the
-/// full-support specialization.
+/// The support and coordinates of every row (see the module docs).
 #[derive(Debug, Clone)]
 pub struct SaeAssignmentState {
     n_obs: usize,
     k_atoms: usize,
-    /// Active atom indices per row (`indices[i]` sorted-ascending for a
-    /// full-support state; TopK constructors pass the routed support).
+    /// The most atoms a row may use.
+    support_k: usize,
+    /// Active atoms per row, ascending.
     indices: Vec<Vec<u32>>,
-    /// Routing scalar per active atom per row — the dense `logits[i, k]` value.
-    gate_params: Vec<Vec<f64>>,
     /// Active-atom coordinates per row, flattened in support order: for row `i`
     /// the concatenation over `j` of the `d_{indices[i][j]}` coordinate scalars.
     coords: Vec<Vec<f64>>,
     /// Per-atom coordinate metadata (length `K`).
     atom_coord_meta: Vec<AtomCoordMeta>,
-    mode: AssignmentMode,
 }
 
 impl SaeAssignmentState {
-    /// Construct the canonical hard-TopK state for heterogeneous atoms.
-    ///
-    /// Every input row contains exactly `support_k` distinct atom indices. Its
-    /// coordinate row is the concatenation of those atoms' unpadded coordinate
-    /// blocks in the same order. Construction sorts each support by atom index
-    /// and moves the corresponding gate/coordinate blocks with it, so logically
-    /// equivalent routings have one deterministic representation.
+    /// Every row names one to `support_k` distinct atoms. Its coordinate row is the
+    /// concatenation of those atoms' unpadded coordinate blocks in the same order. The supports
+    /// are sorted, and the coordinate blocks with them, so equal states are stored equally.
     #[must_use = "state build error must be handled"]
     pub fn from_topk_support_heterogeneous(
         n_obs: usize,
@@ -111,7 +68,6 @@ impl SaeAssignmentState {
         support_k: usize,
         atom_specs: Vec<SaeAssignmentAtomSpec>,
         mut indices: Vec<Vec<u32>>,
-        mut gate_params: Vec<Vec<f64>>,
         mut coords: Vec<Vec<f64>>,
     ) -> Result<Self, String> {
         if support_k == 0 || support_k > k_atoms {
@@ -143,29 +99,20 @@ impl SaeAssignmentState {
                 "SaeAssignmentState::from_topk_support_heterogeneous",
             )?;
         }
-        if indices.len() != n_obs || gate_params.len() != n_obs || coords.len() != n_obs {
+        if indices.len() != n_obs || coords.len() != n_obs {
             return Err(format!(
-                "SaeAssignmentState::from_topk_support_heterogeneous: per-row arrays must all have length N={n_obs}; \
-                 got indices={}, gate_params={}, coords={}",
+                "SaeAssignmentState::from_topk_support_heterogeneous: the state has N={n_obs} \
+                 rows; got {} supports and {} coordinate rows",
                 indices.len(),
-                gate_params.len(),
                 coords.len()
             ));
         }
         for i in 0..n_obs {
-            if indices[i].len() > support_k
-                || indices[i].is_empty()
-                || gate_params[i].len() != indices[i].len()
-            {
+            if indices[i].is_empty() || indices[i].len() > support_k {
                 return Err(format!(
-                    "SaeAssignmentState::from_topk_support_heterogeneous: row {i} widths must be indices={support_k}, gate_params={support_k}; got {}, {}",
-                    indices[i].len(),
-                    gate_params[i].len(),
-                ));
-            }
-            if gate_params[i].iter().any(|value| !value.is_finite()) {
-                return Err(format!(
-                    "SaeAssignmentState::from_topk_support_heterogeneous: row {i} contains a non-finite gate parameter"
+                    "SaeAssignmentState::from_topk_support_heterogeneous: row {i} must use 1 to \
+                     {support_k} atoms; got {}",
+                    indices[i].len()
                 ));
             }
             if coords[i].iter().any(|value| !value.is_finite()) {
@@ -193,7 +140,6 @@ impl SaeAssignmentState {
                 }
                 slots.push((
                     atom as u32,
-                    gate_params[i][slot],
                     coords[i][coord_cursor..end].to_vec(),
                 ));
                 coord_cursor = end;
@@ -211,8 +157,7 @@ impl SaeAssignmentState {
                 ));
             }
             indices[i] = slots.iter().map(|slot| slot.0).collect();
-            gate_params[i] = slots.iter().map(|slot| slot.1).collect();
-            coords[i] = slots.into_iter().flat_map(|slot| slot.2).collect();
+            coords[i] = slots.into_iter().flat_map(|slot| slot.1).collect();
         }
         let atom_coord_meta = atom_specs
             .into_iter()
@@ -225,11 +170,10 @@ impl SaeAssignmentState {
         Ok(Self {
             n_obs,
             k_atoms,
+            support_k,
             indices,
-            gate_params,
             coords,
             atom_coord_meta,
-            mode: AssignmentMode::top_k_support(support_k),
         })
     }
 
@@ -241,18 +185,14 @@ impl SaeAssignmentState {
         self.k_atoms
     }
 
-    pub fn mode(&self) -> AssignmentMode {
-        self.mode
+    /// The most atoms a row may use.
+    pub fn support_k(&self) -> usize {
+        self.support_k
     }
 
     /// Active atom indices `S_i` for `row`.
     pub fn support_indices(&self, row: usize) -> &[u32] {
         &self.indices[row]
-    }
-
-    /// Routing scalars (dense `logits` values) on `row`'s active support.
-    pub fn gate_params(&self, row: usize) -> &[f64] {
-        &self.gate_params[row]
     }
 
     /// The whole flattened active-atom coordinate block for `row`
@@ -266,41 +206,23 @@ impl SaeAssignmentState {
         self.atom_coord_meta[atom].latent_dim
     }
 
-    /// The linearized feasible update space of one `atom` coordinate block at
-    /// `point` for the objective gradient `gradient`, as the symmetric projector
-    /// matrix `P` of [`LatentManifold::project_matrix_columns_to_gradient_tangent`]:
-    /// `I - uuᵀ` on a sphere, the identity on flat and periodic charts, and on an
-    /// interval endpoint a zero exactly where descent `-gradient` leaves the
-    /// interval.
-    ///
-    /// `P·gradient` is the block's first-order optimality measure. The ambient
-    /// gradient keeps the constraint's normal (multiplier) component, which does not
-    /// vanish at a constrained stationary point whose residual is non-zero (#4006).
-    pub fn atom_gradient_tangent_projector(
+    /// The axes of one atom that cannot follow `pull` from `point`: it points out of the
+    /// interval at whose end they are.
+    pub(crate) fn stopped_axes(
         &self,
         atom: usize,
         point: &[f64],
-        gradient: ArrayView1<'_, f64>,
-    ) -> Result<Array2<f64>, String> {
-        let meta = self.atom_coord_meta.get(atom).ok_or_else(|| {
-            format!(
-                "SaeAssignmentState::atom_gradient_tangent_projector: atom {atom} out of range K={}",
-                self.k_atoms
-            )
-        })?;
-        if point.len() != meta.latent_dim || gradient.len() != meta.latent_dim {
-            return Err(format!(
-                "SaeAssignmentState::atom_gradient_tangent_projector: atom {atom} point width {} and gradient width {} != latent dim {}",
-                point.len(),
-                gradient.len(),
-                meta.latent_dim
-            ));
+        pull: ArrayView1<'_, f64>,
+    ) -> Vec<usize> {
+        if !self.atom_retraction_adds_the_step(atom) {
+            return Vec::new();
         }
-        Ok(meta.manifold.project_matrix_columns_to_gradient_tangent(
-            ArrayView1::from(point),
-            gradient,
-            Array2::<f64>::eye(meta.latent_dim).view(),
-        ))
+        let followed = self.atom_coord_meta[atom]
+            .manifold
+            .project_to_tangent(ArrayView1::from(point), pull);
+        (0..point.len())
+            .filter(|&axis| followed[axis] != pull[axis])
+            .collect()
     }
 
     /// Whether [`Self::retract_row_coords`] moves this atom's coordinates by the step
@@ -377,156 +299,7 @@ impl SaeAssignmentState {
         &self.coords[row][start..start + self.atom_coord_meta[atom].latent_dim]
     }
 
-    /// Replace one compact coordinate row and project every heterogeneous atom
-    /// block onto its declared manifold. This is the exact snapshot-restore
-    /// operation required by support-sparse line searches: applying a negated
-    /// step is not an inverse retraction at interval boundaries or on curved
-    /// manifolds, so rollback must restore the accepted point itself.
-    /// Move the per-row coordinate storage out for a disjoint-rows parallel
-    /// sweep: rows own non-overlapping blocks, so a parallel solver may take
-    /// the storage, hand each row its own block mutably, and put it back with
-    /// [`Self::restore_coords`]. While taken, coordinate reads must go through
-    /// the caller-held blocks.
-    pub fn take_coords(&mut self) -> Vec<Vec<f64>> {
-        std::mem::take(&mut self.coords)
-    }
-
-    /// Restore storage taken by [`Self::take_coords`].
-    pub fn restore_coords(&mut self, coords: Vec<Vec<f64>>) -> Result<(), String> {
-        if coords.len() != self.n_obs {
-            return Err(format!(
-                "SaeAssignmentState::restore_coords: {} rows != N={}",
-                coords.len(),
-                self.n_obs
-            ));
-        }
-        self.coords = coords;
-        Ok(())
-    }
-
-    /// Project a compact row step onto each atom's tangent space at its current
-    /// coordinates.
-    ///
-    /// [`Self::retract_row_coords`] travels only the tangent component of a
-    /// step, because the manifold exponential map discards any part of the
-    /// vector that leaves the tangent space. A caller that certifies descent
-    /// against the un-projected step therefore certifies a direction it will
-    /// not travel, and for a dim-2 sphere -- whose tangent space is a line --
-    /// that silently drops one of the two coordinates being optimised. Callers
-    /// project the step through here first so the certificate and the motion
-    /// describe the same vector.
-    ///
-    /// For Euclidean atoms the tangent space is the whole ambient space and
-    /// `project_tangent` is the identity, so this is a no-op on flat charts.
-    pub fn project_row_tangent(
-        &self,
-        row: usize,
-        coords: &[f64],
-        delta: &mut [f64],
-    ) -> Result<(), String> {
-        if row >= self.n_obs {
-            return Err(format!(
-                "SaeAssignmentState::project_row_tangent: row {row} out of range N={}",
-                self.n_obs
-            ));
-        }
-        if delta.len() != coords.len() {
-            return Err(format!(
-                "SaeAssignmentState::project_row_tangent: row {row} delta width {} != compact coordinate width {}",
-                delta.len(),
-                coords.len()
-            ));
-        }
-        let mut cursor = 0usize;
-        for &atom in &self.indices[row] {
-            let meta = &self.atom_coord_meta[atom as usize];
-            let end = cursor + meta.latent_dim;
-            let point = Array1::from_vec(coords[cursor..end].to_vec());
-            let vector = Array1::from_vec(delta[cursor..end].to_vec());
-            let projected = meta
-                .manifold
-                .project_to_tangent(point.view(), vector.view());
-            delta[cursor..end].copy_from_slice(
-                projected
-                    .as_slice()
-                    .expect("tangent projection is contiguous"),
-            );
-            cursor = end;
-        }
-        Ok(())
-    }
-
-    /// The row's linearized feasible update space for the descent direction
-    /// `descent`, as a symmetric block-diagonal projector matrix `P` over the
-    /// compact coordinate block.
-    ///
-    /// Each atom block is the linear map `v ↦ project_to_tangent(t, v)` of the
-    /// velocity space its retraction travels: `I − ttᵀ` on a sphere, the identity
-    /// on flat and periodic charts. An interval endpoint is the one non-linear
-    /// case: its velocity projection holds the coordinate exactly when the update
-    /// leaves the interval, so it is linearized at `descent`, the direction the
-    /// step is built to follow. The coordinate is held (`P_ii = 0`) when `descent`
-    /// points outward and free (`P_ii = 1`) otherwise. Applying the velocity
-    /// projection to `sign(descent_j)·e_j` and undoing the sign reads exactly
-    /// that, and leaves every linear block unchanged.
-    ///
-    /// A trust-region model restricted to `range(P)`, `(PHP, P·descent)`, has its
-    /// solution in `range(P)`, so the step certified against it is the step
-    /// [`Self::retract_row_coords`] travels.
-    pub fn row_tangent_projector(
-        &self,
-        row: usize,
-        coords: &[f64],
-        descent: &[f64],
-    ) -> Result<ndarray::Array2<f64>, String> {
-        if row >= self.n_obs {
-            return Err(format!(
-                "SaeAssignmentState::row_tangent_projector: row {row} out of range N={}",
-                self.n_obs
-            ));
-        }
-        if descent.len() != coords.len() {
-            return Err(format!(
-                "SaeAssignmentState::row_tangent_projector: row {row} descent width {} != compact coordinate width {}",
-                descent.len(),
-                coords.len()
-            ));
-        }
-        let width = coords.len();
-        let mut projector = ndarray::Array2::<f64>::zeros((width, width));
-        let mut cursor = 0usize;
-        for &atom in &self.indices[row] {
-            let meta = &self.atom_coord_meta[atom as usize];
-            let end = cursor + meta.latent_dim;
-            if end > width {
-                return Err(format!(
-                    "SaeAssignmentState::row_tangent_projector: row {row} atom {atom} block {cursor}..{end} exceeds compact coordinate width {width}"
-                ));
-            }
-            let point = Array1::from_vec(coords[cursor..end].to_vec());
-            for column in 0..meta.latent_dim {
-                let sign = if descent[cursor + column] < 0.0 {
-                    -1.0
-                } else {
-                    1.0
-                };
-                let mut basis = Array1::<f64>::zeros(meta.latent_dim);
-                basis[column] = sign;
-                let projected = meta.manifold.project_to_tangent(point.view(), basis.view());
-                for (offset, value) in projected.iter().enumerate() {
-                    projector[[cursor + offset, cursor + column]] = sign * value;
-                }
-            }
-            cursor = end;
-        }
-        if cursor != width {
-            return Err(format!(
-                "SaeAssignmentState::row_tangent_projector: row {row} atom blocks cover {cursor} of {width} compact coordinates"
-            ));
-        }
-        Ok(projector)
-    }
-
+    /// Move one row's coordinates by `delta` along their atoms' manifolds.
     pub fn retract_row_coords(
         &self,
         row: usize,
@@ -560,101 +333,7 @@ impl SaeAssignmentState {
         Ok(())
     }
 
-    /// [`Self::set_row_coords`] against a caller-held coordinate block — the
-    /// identical validation and per-atom manifold projection.
-    pub fn project_row_coords(
-        &self,
-        row: usize,
-        values: &[f64],
-        coords: &mut [f64],
-    ) -> Result<(), String> {
-        if row >= self.n_obs {
-            return Err(format!(
-                "SaeAssignmentState::project_row_coords: row {row} out of range N={}",
-                self.n_obs
-            ));
-        }
-        if values.len() != coords.len() {
-            return Err(format!(
-                "SaeAssignmentState::project_row_coords: row {row} value width {} != compact coordinate width {}",
-                values.len(),
-                coords.len()
-            ));
-        }
-        if values.iter().any(|value| !value.is_finite()) {
-            return Err(format!(
-                "SaeAssignmentState::project_row_coords: row {row} contains a non-finite coordinate"
-            ));
-        }
-        let mut cursor = 0usize;
-        for &atom in &self.indices[row] {
-            let meta = &self.atom_coord_meta[atom as usize];
-            let end = cursor + meta.latent_dim;
-            let candidate = Array1::from_vec(values[cursor..end].to_vec());
-            let projected = meta.manifold.project_point(candidate.view());
-            coords[cursor..end]
-                .copy_from_slice(projected.as_slice().expect("projection is contiguous"));
-            cursor = end;
-        }
-        Ok(())
-    }
-
-    /// #2502 occupancy-earned topology: retype one atom's coordinate block to
-    /// dimension-generic Euclidean. The caller owns the coordinate remap; this
-    /// method changes ONLY the topology metadata every sparse consumer reads
-    /// through [`Self::atom_axis_periods`] and the retraction registry.
-    pub fn convert_atom_to_euclidean(&mut self, atom: usize) -> Result<(), String> {
-        if atom >= self.k_atoms {
-            return Err(format!(
-                "SaeAssignmentState::convert_atom_to_euclidean: atom {atom} out of range K={}",
-                self.k_atoms
-            ));
-        }
-        let meta = &mut self.atom_coord_meta[atom];
-        meta.manifold = LatentManifold::Euclidean;
-        meta.retraction = LatentRetractionRegistry::all_euclidean();
-        Ok(())
-    }
-
-    /// Overwrite ONE support slot's coordinate block, projecting through the
-    /// atom's manifold exactly as [`Self::set_row_coords`] does for a row.
-    pub fn set_slot_coords(
-        &mut self,
-        row: usize,
-        slot: usize,
-        values: &[f64],
-    ) -> Result<(), String> {
-        if row >= self.n_obs || slot >= self.indices[row].len() {
-            return Err(format!(
-                "SaeAssignmentState::set_slot_coords: row {row} slot {slot} out of range"
-            ));
-        }
-        let atom = self.indices[row][slot] as usize;
-        let width = self.atom_coord_meta[atom].latent_dim;
-        if values.len() != width {
-            return Err(format!(
-                "SaeAssignmentState::set_slot_coords: value width {} != atom width {width}",
-                values.len()
-            ));
-        }
-        if values.iter().any(|value| !value.is_finite()) {
-            return Err(format!(
-                "SaeAssignmentState::set_slot_coords: row {row} slot {slot} non-finite coordinate"
-            ));
-        }
-        let start: usize = self.indices[row][..slot]
-            .iter()
-            .map(|&prior| self.atom_coord_meta[prior as usize].latent_dim)
-            .sum();
-        let candidate = Array1::from_vec(values.to_vec());
-        let projected = self.atom_coord_meta[atom]
-            .manifold
-            .project_point(candidate.view());
-        self.coords[row][start..start + width]
-            .copy_from_slice(projected.as_slice().expect("projection is contiguous"));
-        Ok(())
-    }
-
+    /// Replace one row's coordinates, each atom's projected onto its manifold.
     pub fn set_row_coords(&mut self, row: usize, values: &[f64]) -> Result<(), String> {
         if row >= self.n_obs {
             return Err(format!(

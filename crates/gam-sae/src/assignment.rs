@@ -333,7 +333,7 @@ pub(crate) struct OrderedBetaBernoulliPriorParameters {
 /// lane state only (#985 / E1), NOT the production route.
 ///
 /// This is the dense `N×K` routing representation. The production SAE path is the
-/// sparse-code lane ([`crate::sparse_dict`]), whose per-row state is fixed-width
+/// sparse-code lane ([`crate::dictionary`]), whose per-row state is fixed-width
 /// `(indices, codes)` and never materializes an `N×K` assignment; large-K public
 /// fits are routed there by the front door ([`crate::front_door::admit_sae_fit`] /
 /// [`crate::front_door::admit_dense_certification`], #14). The dense manifold

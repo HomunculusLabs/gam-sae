@@ -13,7 +13,7 @@ class ManifoldSAE:
 
     @property
     def n_atoms(self) -> int:
-        """Atoms kept. Atoms that no row chose at the start are dropped."""
+        """Atoms kept. One that no row uses is dropped."""
     @property
     def active(self) -> int: ...
     @property
@@ -39,7 +39,9 @@ class ManifoldSAE:
         """Atom indices ``(rows, active)`` and coordinates ``(rows, active, width)``.
 
         A circle has one coordinate, a fraction of a turn. A sphere has three, a unit
-        vector. Atoms with fewer coordinates than ``width`` are padded with NaN.
+        vector. Atoms with fewer coordinates than ``width`` are padded with NaN. A row uses
+        fewer than ``active`` atoms where more would not help; an unused slot holds the index
+        4294967295 and NaN.
         """
     def reconstruct(self, X: ArrayLike) -> NDArray[np.float64]: ...
     def atom_points(self, atom: int, coords: ArrayLike) -> NDArray[np.float64]:
@@ -59,24 +61,64 @@ def fit_manifold(
     dim: int = 1,
     seed: int = 0,
 ) -> ManifoldSAE:
-    """Fit ``n_atoms`` curves and surfaces, of which ``active`` explain each row.
+    """Fit ``n_atoms`` curves and surfaces, of which up to ``active`` explain each row.
 
-    ``n_atoms`` must exceed the columns of ``X``. ``shape`` is one name for all atoms or
-    one per atom: ``circle``, ``sphere``, ``torus``, ``projective_plane``,
-    ``klein_bottle``, ``mobius``, ``linear``, ``euclidean``, ``duchon``, ``poincare``, or
-    ``auto``, which starts equal parts linear, euclidean and circle. ``dim`` is the
-    dimension of the flat shapes and the number of harmonics of a circle. The smoothing
+    ``shape`` is one name for all atoms or one per atom: ``circle``, ``sphere``, ``torus``,
+    ``projective_plane``, ``klein_bottle``, ``mobius``, ``linear``, ``euclidean``,
+    ``poincare``, or ``auto``, which starts equal parts linear, euclidean and circle. ``dim``
+    is the dimension of the flat shapes and the number of harmonics of a circle. The smoothing
     of each atom is chosen by marginal likelihood.
     """
 
+class Shape:
+    """What a cloud of points traces."""
+
+    @property
+    def name(self) -> str:
+        """``ray``, ``line``, ``ring``, ``sphere``, ``clusters`` or ``none``."""
+    @property
+    def count(self) -> int:
+        """How many clusters; 1 for every other shape."""
+    @property
+    def share(self) -> float:
+        """The share of the points on the shape. The others form a cloud beside it."""
+    @property
+    def size(self) -> float:
+        """Root mean square distance of the shape's own points from its centre."""
+    @property
+    def noise(self) -> float:
+        """Standard deviation of the noise around the shape, per column."""
+    @property
+    def gain(self) -> float:
+        """How much better the best shape describes a point than the best shapeless cloud, in nats."""
+    @property
+    def p_value(self) -> float:
+        """How often Gaussian clouds of the same covariance look at least as shaped."""
+
+def shape_of(
+    points: ArrayLike, *, false_positive_rate: float = 0.01, seed: int = 0
+) -> Shape:
+    """Name the shape that ``points`` ``(n, b)`` trace, or ``none``.
+
+    A ray has one end and thins out, a line has two ends, a ring is an ellipse and a
+    sphere an ellipsoid; each is blurred by round noise. Some of the points may lie in a
+    Gaussian cloud beside the shape instead. A shape is named only when it
+    describes the points better than clouds without a shape do: Gaussian, heavy-tailed,
+    filled or irregular. It must also stand out more than in ``1 / false_positive_rate``
+    Gaussian clouds, so noise is given a shape no more often than that.
+
+    Two limits. A block of a dictionary is only used where its codes are large, so its codes
+    leave the centre empty and look like a ring even on noise: this function does not take
+    that effect out. And a ring with a tight cloud in its centre may be called ``clusters``.
+    """
+
 def fit_dictionary(
-    x: ArrayLike, n_atoms: int, *, active: int, block_size: int, max_epochs: int
+    x: ArrayLike, n_atoms: int, *, active: int, block_size: int, tolerance: float, seed: int
 ) -> dict[str, Any]: ...
 def encode_dictionary(
     x: ArrayLike,
     decoder: NDArray[np.float32],
     mean: NDArray[np.float32],
-    gamma: float,
     block_size: int,
     active: int,
 ) -> tuple[NDArray[np.uint32], NDArray[np.float32]]: ...

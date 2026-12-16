@@ -1,63 +1,68 @@
 //! The block-sparse dictionary. The model is a handful of arrays, so it lives in
 //! Python (`gam_sae.Dictionary`); these are the computations on it.
 
-use crate::{ConvergenceError, Matrix, detached, python_log, value_error};
-use gam_sae::sparse_dict::{
-    BlockSparseConfig, BlockSparseFitError, block_sparse_dictionary_transform,
-    fit_block_sparse_dictionary, reconstruct_block_sparse_rows,
-};
-use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
+use crate::{Matrix, detached, python_log, value_error};
+use gam_sae::dictionary::{Codes, Dictionary, DictionaryConfig, EMPTY, fit};
 use numpy::{IntoPyArray, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-fn centred(x: ArrayView2<'_, f32>, mean: ArrayView1<'_, f32>) -> PyResult<Array2<f32>> {
-    if x.ncols() != mean.len() {
-        return Err(value_error(format!(
-            "X has {} columns; the dictionary was fitted on {}",
-            x.ncols(),
-            mean.len()
-        )));
-    }
-    Ok(&x - &mean)
-}
-
 #[pyfunction]
-#[pyo3(signature = (x, n_atoms, *, active, block_size, max_epochs))]
+#[pyo3(signature = (x, n_atoms, *, active, block_size, tolerance, seed))]
 pub(crate) fn fit_dictionary<'py>(
     py: Python<'py>,
     x: Matrix<'py, f32>,
     n_atoms: usize,
     active: usize,
     block_size: usize,
-    max_epochs: usize,
+    tolerance: f64,
+    seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
     python_log::follow_python_level(py)?;
-    let mut config =
-        BlockSparseConfig::from_scalar_budget(n_atoms, active, block_size).map_err(value_error)?;
-    config.max_epochs = max_epochs;
-    let mean = x
-        .as_array()
-        .mapv(f64::from)
-        .mean_axis(Axis(0))
-        .ok_or_else(|| value_error("X has no rows"))?
-        .mapv(|value| value as f32);
-    let rows = centred(x.as_array(), mean.view())?;
-    let fit = detached(py, || fit_block_sparse_dictionary(rows.view(), &config)).map_err(
-        |error| match error {
-            BlockSparseFitError::InvalidInput { .. } => value_error(error),
-            _ => ConvergenceError::new_err(error.to_string()),
-        },
-    )?;
+    if block_size == 0 || n_atoms % block_size != 0 || active % block_size != 0 {
+        return Err(value_error(format!(
+            "n_atoms ({n_atoms}) and active ({active}) must be multiples of block_size ({block_size})"
+        )));
+    }
+    let config = DictionaryConfig {
+        tolerance,
+        seed,
+        ..DictionaryConfig::new(n_atoms / block_size, block_size, active / block_size)
+    };
+    let rows = x.as_array();
+    let fitted = detached(py, || fit(&rows, &config)).map_err(value_error)?;
     let out = PyDict::new(py);
-    out.set_item("decoder", fit.decoder.into_pyarray(py))?;
-    out.set_item("mean", mean.into_pyarray(py))?;
-    out.set_item("gamma", fit.gamma)?;
-    out.set_item("block_size", fit.block_size)?;
-    out.set_item("active", fit.block_topk * fit.block_size)?;
-    out.set_item("explained_variance", fit.explained_variance)?;
-    out.set_item("epochs", fit.epochs)?;
+    out.set_item("explained_variance", fitted.explained_variance())?;
+    out.set_item("decoder", fitted.dictionary.atoms.into_pyarray(py))?;
+    out.set_item("mean", fitted.dictionary.mean.into_pyarray(py))?;
+    out.set_item("block_size", block_size)?;
+    out.set_item("active", active)?;
     Ok(out)
+}
+
+/// The model from its arrays, with `active` in blocks.
+fn model(
+    decoder: &PyReadonlyArray2<'_, f32>,
+    mean: &PyReadonlyArray1<'_, f32>,
+    block_size: usize,
+    active: usize,
+) -> PyResult<Dictionary> {
+    let (atoms, mean) = (decoder.as_array().to_owned(), mean.as_array().to_owned());
+    let whole = block_size > 0 && !atoms.is_empty() && atoms.nrows() % block_size == 0;
+    if !whole || mean.len() != atoms.ncols() || active == 0 || active > atoms.nrows() / block_size {
+        return Err(value_error(format!(
+            "a decoder of shape {:?} does not fit a mean of {} columns, blocks of {block_size} \
+             atoms and {active} blocks a row",
+            atoms.dim(),
+            mean.len()
+        )));
+    }
+    Ok(Dictionary {
+        mean,
+        atoms,
+        block_size,
+        active,
+    })
 }
 
 #[pyfunction]
@@ -66,19 +71,15 @@ pub(crate) fn encode_dictionary<'py>(
     x: Matrix<'py, f32>,
     decoder: PyReadonlyArray2<'py, f32>,
     mean: PyReadonlyArray1<'py, f32>,
-    gamma: f32,
     block_size: usize,
     active: usize,
 ) -> PyResult<(Bound<'py, PyArray2<u32>>, Bound<'py, PyArray3<f32>>)> {
-    let rows = centred(x.as_array(), mean.as_array())?;
-    let decoder = decoder.as_array();
-    let tile = BlockSparseConfig::default().block_tile;
-    let (blocks, _, codes) = detached(py, || {
-        let blocks = active / block_size;
-        block_sparse_dictionary_transform(rows.view(), decoder, gamma, block_size, blocks, tile)
-    })
-    .map_err(value_error)?;
-    Ok((blocks.into_pyarray(py), codes.into_pyarray(py)))
+    let model = model(&decoder, &mean, block_size, active / block_size.max(1))?;
+    let rows = x.as_array();
+    let codes = detached(py, || model.encode(&rows)).map_err(value_error)?;
+    let shape = (rows.nrows(), model.active, block_size);
+    let values = codes.values.into_shape_with_order(shape).map_err(value_error)?;
+    Ok((codes.support.into_pyarray(py), values.into_pyarray(py)))
 }
 
 #[pyfunction]
@@ -89,9 +90,25 @@ pub(crate) fn decode_dictionary<'py>(
     decoder: PyReadonlyArray2<'py, f32>,
     mean: PyReadonlyArray1<'py, f32>,
 ) -> PyResult<Bound<'py, PyArray2<f32>>> {
-    let (blocks, codes, decoder) = (blocks.as_array(), codes.as_array(), decoder.as_array());
-    let block_size = codes.len_of(Axis(2));
-    let rows = detached(py, || reconstruct_block_sparse_rows(decoder, blocks, codes, block_size))
-        .map_err(value_error)?;
-    Ok((rows + &mean.as_array()).into_pyarray(py))
+    let support = blocks.as_array().to_owned();
+    let (rows, active, block_size) = codes.as_array().dim();
+    if support.dim() != (rows, active) {
+        return Err(value_error(format!(
+            "blocks have shape {:?}, but values have {:?}",
+            support.dim(),
+            (rows, active, block_size)
+        )));
+    }
+    let model = model(&decoder, &mean, block_size, active)?;
+    let count = model.atoms.nrows() / block_size;
+    if let Some(block) = support.iter().find(|&&g| g != EMPTY && g as usize >= count) {
+        return Err(value_error(format!("there is no block {block}, only {count}")));
+    }
+    let values = codes
+        .as_array()
+        .to_shape((rows, active * block_size))
+        .map_err(value_error)?
+        .into_owned();
+    let codes = Codes { support, values };
+    Ok(detached(py, || model.reconstruct(&codes)).into_pyarray(py))
 }

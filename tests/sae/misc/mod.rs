@@ -1,7 +1,6 @@
-mod behavioral_head_planted_truth;
 mod steering_dosimetry;
 mod contract_gradient_gates;
-mod layer_transport_functorial;
+
 mod row_metric_loud_vs_loadbearing;
 mod owed_1410;
 mod terms_supporting;

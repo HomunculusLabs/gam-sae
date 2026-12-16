@@ -83,8 +83,6 @@
 //! certifies every intersection of the cover contractible, so that the invariants it
 //! was read from are theorem outputs about the rows' complex. That promotion is a
 //! statement about the sampled complex, not about the population it was drawn from.
-//! A population claim continues to route through
-//! [`crate::inference::atlas_holonomy::AtlasHolonomyCertificate`].
 
 use super::local_charts::sorted_intersection;
 use std::cell::RefCell;

@@ -16,7 +16,7 @@ class Codes(NamedTuple):
     """Which blocks explain each row, and how."""
 
     blocks: NDArray[np.uint32]
-    """``(rows, blocks per row)`` block indices."""
+    """``(rows, blocks per row)`` block indices. An unused slot holds 4294967295."""
     values: NDArray[np.float32]
     """``(rows, blocks per row, block_size)`` coordinates; all zero in an unused slot."""
 
@@ -28,20 +28,17 @@ class Dictionary:
     decoder: NDArray[np.float32]
     """``(n_atoms, columns)``. Block ``g`` is rows ``g * block_size`` onwards, orthonormal."""
     mean: NDArray[np.float32]
-    gamma: float
-    """The scale shared by all codes."""
     block_size: int
     active: int
     """The most atoms that may explain one row."""
     explained_variance: float
     """On the training rows."""
-    epochs: int
 
     def encode(self, X: ArrayLike) -> Codes:
         """The blocks and coordinates of each row of ``X``."""
         return Codes(
             *_rust.encode_dictionary(
-                X, self.decoder, self.mean, self.gamma, self.block_size, self.active
+                X, self.decoder, self.mean, self.block_size, self.active
             )
         )
 
@@ -68,16 +65,26 @@ class Dictionary:
 
 
 def fit_dictionary(
-    X: ArrayLike, n_atoms: int, *, active: int, block_size: int = 2, max_epochs: int = 1000
+    X: ArrayLike,
+    n_atoms: int,
+    *,
+    active: int,
+    block_size: int = 2,
+    tolerance: float = 1e-4,
+    seed: int = 0,
 ) -> Dictionary:
     """Fit ``n_atoms`` atoms, in blocks, of which at most ``active`` explain one row.
 
     A block of two atoms can hold a feature that turns, such as a time of day, which
     single atoms would split. ``block_size=1`` is the usual TopK dictionary. ``n_atoms``
-    and ``active`` count single atoms and must be multiples of ``block_size``.
+    and ``active`` count single atoms and must be multiples of ``block_size``. The fit
+    ends when one pass over the rows lowers the squared error by no more than the share
+    ``tolerance``. ``seed`` chooses the rows that blocks start from. Rows in single
+    precision are read in place, so ``np.load(path, mmap_mode="r")`` can hold more of
+    them than memory does.
     """
     return Dictionary(
         **_rust.fit_dictionary(
-            X, n_atoms, active=active, block_size=block_size, max_epochs=max_epochs
+            X, n_atoms, active=active, block_size=block_size, tolerance=tolerance, seed=seed
         )
     )

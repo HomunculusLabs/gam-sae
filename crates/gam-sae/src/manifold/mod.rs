@@ -141,9 +141,9 @@ pub(crate) use gam_solve::arrow_schur::{
 // swaps the SLQ reduced-Schur log|S| for the desync-safe rational surrogate
 // (value + ρ-gradient one functional), plus its per-outer-solve frozen state.
 pub(crate) use gam_solve::arrow_schur::{
-    ArrowFactorSlab, BatchedBlockSolver, CpuBatchedBlockSolver, RationalLogdetDerivativeBundle,
-    SurrogateLaneConfig, SurrogateLaneState, hutchinson_reduced_schur_inverse_trace,
-    hutchinson_standard_error, matrix_free_arrow_evidence_log_det_surrogate,
+    RationalLogdetDerivativeBundle, SurrogateLaneConfig, SurrogateLaneState,
+    hutchinson_reduced_schur_inverse_trace, hutchinson_standard_error,
+    matrix_free_arrow_evidence_log_det_surrogate,
 };
 
 pub(crate) use gam_solve::estimate::EstimationError;
@@ -187,12 +187,10 @@ mod construction_padded_blocks;
 mod construction_reconstruction;
 mod coordinate_fidelity;
 mod cross_fit;
-pub(crate) mod radial_shell;
 mod crosscoder_drift;
 mod crosscoder_fit;
 mod curl;
 mod curl_census;
-pub mod curve_promotion;
 mod derivative_oracle;
 mod embeddedness;
 mod evaluator_rebuild;
@@ -223,6 +221,7 @@ mod shape_uncertainty;
 mod steering;
 mod streamed_frame_curvature;
 mod streaming_plan;
+mod support_blocks;
 mod support_outer;
 mod support_seed;
 mod support_term;
@@ -300,6 +299,8 @@ mod tests_steering_e4;
 
 #[cfg(test)]
 mod tests_chart_collapse_2691;
+#[cfg(test)]
+mod tests_support_recovery;
 
 #[cfg(test)]
 mod tests_steering_crosscoder_2234;
@@ -315,8 +316,6 @@ mod tests_collateral_noncyclic_2234;
 
 #[cfg(test)]
 mod tests_beta_prior_curvature_2828;
-#[cfg(test)]
-mod tests_edf_census_bounds_2502;
 #[cfg(test)]
 mod tests_indefinite_a_refusal_2336;
 #[cfg(test)]
@@ -435,9 +434,6 @@ mod tests_streaming_outer_gradient_2026;
 
 #[cfg(test)]
 mod tests_row_jet_and_outer_objective_780;
-
-#[cfg(test)]
-mod tests_support_code_scale_2933;
 
 #[cfg(test)]
 mod tests_deflation_traces_780;

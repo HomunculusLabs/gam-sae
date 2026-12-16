@@ -34,6 +34,7 @@ def test_the_training_codes_give_the_explained_variance(
 ) -> None:
     assert set(model.shapes) == {"circle"} and len(model.smoothing) == model.n_atoms
     assert json.loads(model.certificate)["outer_iterations"] >= 1
+    assert set(model.codes[0].ravel()) == set(range(model.n_atoms))
     residual = X - rebuild(model, *model.codes)
     explained = 1 - np.square(residual).sum() / np.square(X - X.mean(0)).sum()
     assert explained == pytest.approx(model.explained_variance, abs=1e-9)
@@ -66,7 +67,7 @@ def test_save_and_load(X: np.ndarray, model: gam_sae.ManifoldSAE, tmp_path: Path
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"n_atoms": 4, "active": 1},
+        {"n_atoms": 5, "active": 6},
         {"n_atoms": 5, "active": 0},
         {"n_atoms": 5, "active": 1, "shape": "blob"},
         {"n_atoms": 5, "active": 1, "shape": ["circle"]},
