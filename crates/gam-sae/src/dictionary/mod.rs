@@ -24,12 +24,19 @@
 //! - It starts with single atoms, and lets a row use one block's worth of them, then
 //!   twice as many, up to what is allowed.
 //! - Once a turn no longer lowers the error by more than the stated share, it exchanges
-//!   atoms that others could almost replace for directions that would explain more, as
-//!   long as the error then falls below what it was.
+//!   atoms that others could almost replace for directions that would explain more. If
+//!   the error does not fall below what it was, it takes them back and tries half as
+//!   many, down to one.
 //! - Then it makes blocks of atoms that the same rows use, and takes turns with these.
 //!   A wrong block shows as soon as its atoms are free again, so the fit takes the
 //!   blocks apart, exchanges atoms and makes new blocks, for as long as the error of
-//!   the blocks falls.
+//!   the blocks falls by the stated share for every pass over the rows that this takes.
+//!
+//! The error alone does not always say which plane belongs to which feature. If a row may
+//! use every block, any rotation of the atoms explains it equally well. The same happens
+//! nearly as badly when rows hold many features at once and may use more blocks than they
+//! need: with 64 circles in 160 columns, 13 in a row on average and 24 allowed, the fit
+//! explains 99.7% of new rows and none of its blocks is the plane of one circle.
 
 mod decoder;
 mod fit;

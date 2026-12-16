@@ -108,11 +108,17 @@ pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit,
             trial.improve(rows, config.tolerance)?;
             trial.group(rows, b);
             trial.settle(rows, config.tolerance)?;
-            if trial.error >= (1.0 - config.tolerance) * state.error {
+            // A round costs many passes, and each of them has to pay for itself.
+            let due = config.tolerance * (trial.passes - state.passes) as f64;
+            let paid = trial.error < (1.0 - due) * state.error;
+            if trial.error < state.error {
+                state = trial;
+            } else {
                 state.passes = trial.passes;
+            }
+            if !paid {
                 break;
             }
-            state = trial;
         }
     }
     Ok(DictionaryFit {
@@ -225,18 +231,24 @@ impl State {
         Ok(())
     }
 
-    /// Settle, and exchange single atoms for as long as that lowers the error.
+    /// Settle, and exchange single atoms for as long as that lowers the error. When it does
+    /// not, half as many are tried.
     fn improve(&mut self, rows: &impl Rows, tolerance: f64) -> Result<(), String> {
         self.settle(rows, tolerance)?;
-        loop {
-            let target = (1.0 - tolerance) * self.error;
+        let mut most = self.margins.len();
+        while most > 0 {
+            let enough = tolerance * self.error;
             let mut trial = self.clone();
-            if !trial.exchange(rows) || !trial.reaches(target, rows, tolerance)? {
+            most = trial.exchange(rows, most);
+            if most > 0 && trial.reaches(self.error - enough, rows, tolerance)? {
+                *self = trial;
+            } else {
                 self.passes = trial.passes;
-                return Ok(());
+                self.seed = trial.seed;
+                most /= 2;
             }
-            *self = trial;
         }
+        Ok(())
     }
 
     /// Take turns until the error is below `target`, or until it is clear that it will
@@ -296,12 +308,12 @@ impl State {
     }
 
     /// Give up single atoms that the runner-up could almost replace for directions that
-    /// would explain more. Says whether any atom was exchanged.
-    fn exchange(&mut self, rows: &impl Rows) -> bool {
+    /// would explain more, at most `most` of them. Returns how many.
+    fn exchange(&mut self, rows: &impl Rows, most: usize) -> usize {
         let seed = splitmix64(&mut self.seed);
         let from = draw(&self.losses, self.margins.len(), seed);
         if from.is_empty() {
-            return false;
+            return 0;
         }
         let mut directions = Array2::<f32>::zeros((from.len(), rows.width()));
         for (&row, mut direction) in from.iter().zip(directions.outer_iter_mut()) {
@@ -312,12 +324,15 @@ impl State {
         let mut gains = self.gains(rows, directions.view());
         let mut weakest: Vec<usize> = (0..self.margins.len()).collect();
         weakest.sort_by(|&i, &j| self.margins[i].total_cmp(&self.margins[j]));
-        let mut exchanged = false;
-        for atom in weakest {
+        let mut exchanged = 0;
+        for atom in weakest.into_iter().take(most) {
             let best = (0..gains.len()).max_by(|&i, &j| gains[i].total_cmp(&gains[j]));
-            let Some(best) = best.filter(|&best| gains[best] > self.margins[atom]) else {
+            let Some(best) = best else { break };
+            // The lead over the runner-up says which atom is weakest, but it is more than
+            // the atom's worth: two others may span it. So one is tried in any case.
+            if exchanged > 0 && gains[best] <= self.margins[atom] {
                 break;
-            };
+            }
             // A direction like this one would mostly explain the same rows.
             let (taken, direction) = (gains[best], directions.row(best));
             gains
@@ -328,7 +343,7 @@ impl State {
                 });
             gains[best] = 0.0;
             self.dictionary.atoms.row_mut(atom).assign(&direction);
-            exchanged = true;
+            exchanged += 1;
         }
         exchanged
     }
