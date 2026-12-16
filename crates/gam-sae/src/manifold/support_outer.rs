@@ -12,7 +12,7 @@
 //! `cost(ρ) = ℓ_pen + Σ log Z_ard + ½·(log|H| − log|S_ρ|₊) − ½·(N·P − M₀)·log τ`, with
 //! `log|H| = Σ_i log|H_tt^(ⁱ)| + log|S|`. Here `τ` is the noise precision, an outer
 //! coordinate of its own, and `ℓ_pen` is the penalized objective of the target in noise
-//! units, `√τ·y`. `M₀` counts the decoder directions no penalty reaches, as in REML.
+//! units, `√τ·y`. `M₀` counts the decoder directions that the data alone decide, as in REML.
 //! `log Z_ard` is the ARD coordinate prior's normalizer on every
 //! active slot. `H_tt^(ⁱ)` is row `i`'s coordinate block, and
 //! `S = H_ββ − Σ_i H_βt^(i) H_tt^(ⁱ)⁻¹ H_tβ^(ⁱ)` is the reduced decoder Schur complement,
@@ -364,9 +364,10 @@ pub struct SaeSupportCriterionComponents {
     pub ard_log_partition: f64,
     /// `Σ_i log|H_tt^(i)|` of the Gauss–Newton row coordinate blocks.
     pub row_log_det: f64,
-    /// `log|S|` of the Gauss–Newton reduced decoder Schur complement.
+    /// `log|S|` of the Gauss–Newton reduced decoder Schur complement, over the directions that
+    /// change a fit or a penalty.
     pub reduced_log_det: f64,
-    /// `log|λS|₊` over the atoms that have rows, as `reduced_log_det`.
+    /// `log|λS|₊`.
     pub penalty_log_pdet: f64,
     /// `−½·(N·P − M₀)·log τ`, the Gaussian likelihood's normalizer at noise precision `τ`
     /// less the share the unpenalized decoder directions integrate out.
@@ -504,32 +505,13 @@ impl SaeSupportOuterObjective {
         &self.target * (0.5 * log_precision).exp()
     }
 
-    /// The atoms that have rows, with their penalties. The evidence is over these alone.
-    fn used_penalties(&self) -> impl Iterator<Item = (usize, &AtomPenalty)> {
-        let unused = self.term.atoms_without_rows();
-        self.penalties
-            .iter()
-            .enumerate()
-            .filter(move |(atom, _)| !unused.contains(atom))
-    }
-
     /// `log|λS|₊`.
     fn penalty_log_pdet(&self, lambda_smooth: &[f64]) -> f64 {
-        self.used_penalties()
-            .map(|(atom, penalty)| {
-                penalty.log_pdet + penalty.rank as f64 * lambda_smooth[atom].ln()
-            })
+        self.penalties
+            .iter()
+            .zip(lambda_smooth)
+            .map(|(penalty, lambda)| penalty.log_pdet + penalty.rank as f64 * lambda.ln())
             .sum()
-    }
-
-    /// `N·P − M₀`: the response cells less the decoder directions no penalty reaches, the
-    /// power of `√τ` in the marginal likelihood.
-    fn residual_dof(&self) -> f64 {
-        let free = self
-            .used_penalties()
-            .map(|(_, penalty)| penalty.nullity)
-            .sum::<usize>();
-        self.target.len() as f64 - free as f64
     }
 
     /// `(λ per atom, α per atom axis)` at the outer point `rho`.
@@ -705,7 +687,10 @@ impl SaeSupportOuterObjective {
             )
             .map_err(outer_error)?;
         let (beta_offsets, beta_dim) = self.beta_layout()?;
-        let residual_dof = self.residual_dof();
+        // `N·P − M₀`: the response cells less the decoder directions that the data alone decide.
+        // It is the power of `√τ` in the marginal likelihood.
+        let unpenalized = self.penalties.iter().map(|penalty| penalty.nullity).sum::<usize>();
+        let residual_dof = (target.len() + evidence.idle) as f64 - unpenalized as f64;
         let components = SaeSupportCriterionComponents {
             penalized_objective,
             ard_log_partition,
@@ -768,9 +753,11 @@ impl SaeSupportOuterObjective {
                     beta_dim,
                 ));
             let rank = self
-                .used_penalties()
-                .filter(|(atom, _)| atom_group[*atom] == group)
-                .map(|(_, penalty)| penalty.rank)
+                .penalties
+                .iter()
+                .zip(atom_group)
+                .filter(|(_, own)| **own == group)
+                .map(|(penalty, _)| penalty.rank)
                 .sum::<usize>();
             let logdet_h = frozen_logdet_h + mode_response_logdet_h;
             let fixed_beta = 0.5 * energy[group];
@@ -1416,9 +1403,8 @@ mod tests {
     /// entirely by the von-Mises PSD majorizer `max(alpha·cos(kappa·t), 0)`. That
     /// majorizer is exactly zero at `t = p/4` (period `p`), where the prior
     /// gradient `(alpha/kappa)·sin(kappa·t)` is still maximal — a zero-curvature
-    /// block with a non-zero right-hand side, which `solve_psd_minimum_norm`
-    /// (correctly) refuses as an RHS in the normal-equation null space. Seeding at
-    /// `t = 0.1` (period 1) keeps `cos(kappa·t) = 0.809 > 0`, and because the
+    /// block with a non-zero right-hand side. Seeding at `t = 0.1` (period 1)
+    /// keeps `cos(kappa·t) = 0.809 > 0`, and because the
     /// von-Mises prior pulls the coordinate toward its mode at `t = 0`, every
     /// later iterate moves further from `p/4`, so the coordinate block stays
     /// strictly positive definite all the way to the recurring fixed point.

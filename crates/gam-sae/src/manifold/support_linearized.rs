@@ -57,6 +57,75 @@ pub(crate) struct Linearized {
     roughness: Array1<f64>,
 }
 
+/// A symmetric matrix that curves down nowhere, with its rows and columns divided by the root of
+/// its diagonal, as eigenvalues and eigenvectors. The division keeps a strong penalty on some
+/// coefficients from hiding what the data say about the others.
+pub(super) struct Modes {
+    root: Array1<f64>,
+    /// Zero where the matrix is zero to rounding.
+    values: Array1<f64>,
+    vectors: Array2<f64>,
+}
+
+impl Modes {
+    /// `terms` is the number of terms that each entry of `matrix` is the sum of.
+    pub(super) fn of(matrix: &Array2<f64>, terms: usize) -> Result<Self, String> {
+        let root = matrix
+            .diag()
+            .mapv(|value| if value > 0.0 { value.sqrt() } else { 1.0 });
+        let mut scaled = matrix.clone();
+        for ((row, column), value) in scaled.indexed_iter_mut() {
+            *value /= root[row] * root[column];
+        }
+        if scaled.iter().any(|value| !value.is_finite()) {
+            return Err("the curvature of the decoders is not finite".to_string());
+        }
+        let (mut values, vectors) = scaled
+            .eigh(Side::Lower)
+            .map_err(|error| format!("the curvature of the decoders: {error}"))?;
+        let largest = values.iter().fold(0.0_f64, |largest, &value| largest.max(value));
+        let zero = (terms + values.len()) as f64 * f64::EPSILON * largest;
+        values.mapv_inplace(|value| if value > zero { value } else { 0.0 });
+        Ok(Self {
+            root,
+            values,
+            vectors,
+        })
+    }
+
+    /// The solution for each column of `rhs`. It has no part along a zero direction.
+    pub(super) fn solve(&self, rhs: &Array2<f64>) -> Array2<f64> {
+        let root = self.root.view().insert_axis(Axis(1));
+        let mut parts = self.vectors.t().dot(&(rhs / &root));
+        for (mut part, &value) in parts.outer_iter_mut().zip(&self.values) {
+            part *= if value > 0.0 { value.recip() } else { 0.0 };
+        }
+        self.vectors.dot(&parts) / &root
+    }
+
+    /// An orthonormal basis of the directions in which the matrix is zero.
+    pub(super) fn zero_directions(&self) -> Vec<Array1<f64>> {
+        let mut basis = Vec::<Array1<f64>>::new();
+        for (vector, &value) in self.vectors.columns().into_iter().zip(&self.values) {
+            if value > 0.0 {
+                continue;
+            }
+            let mut direction = &vector / &self.root;
+            // The second pass removes what rounding left of the first.
+            for _ in 0..2 {
+                for other in &basis {
+                    let along = other.dot(&direction);
+                    direction.scaled_add(-along, other);
+                }
+                let length = direction.dot(&direction).sqrt();
+                direction /= length;
+            }
+            basis.push(direction);
+        }
+        basis
+    }
+}
+
 /// The rows of `matrix` that belong to each atom, when a basis function has `outputs` of them.
 fn strips<'a>(
     matrix: &'a mut Array2<f64>,

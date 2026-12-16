@@ -10,16 +10,18 @@
 //! there. All of it is exact, and one factorization of `S` serves every derivative.
 
 use super::exact_arrow::{ExactHessian, least_shift};
-use super::linearized::{LinearRow, Linearized};
+use super::linearized::{LinearRow, Linearized, Modes};
 use super::*;
 use ndarray::{Axis, s};
 
 pub(crate) struct SupportEvidence {
     /// `Σ log|Tᵢ|`.
     pub(crate) row_log_det: f64,
-    /// `log|S|` over the atoms that have rows. The prior of an atom without rows is all that is
-    /// known about its decoder, so its determinant and its normalizer cancel.
+    /// `log|S|` over the decoder directions that change a fit or a penalty.
     pub(crate) reduced_log_det: f64,
+    /// The number of the others. Atoms that share all their rows can trade constants, and nothing
+    /// shows the constant of an atom without rows.
+    pub(crate) idle: usize,
     /// `∂log|H|` by the log strength of each atom's penalty.
     pub(crate) smoothing: Vec<f64>,
     /// `∂log|H|` by the prior curvature of each coordinate: the diagonal of `H⁻¹` there.
@@ -104,12 +106,16 @@ impl SaeSupportSparseTerm {
             .into_iter()
             .unzip();
         let mut border = at.reduced(&inverses, LinearRow::flat_coupling);
-        for (basis, uses) in &at.atoms {
-            if uses.is_empty() {
-                let own = outputs * basis.start..outputs * basis.end;
-                border
-                    .slice_mut(s![own.clone(), own.clone()])
-                    .assign(&Array2::eye(own.len()));
+        // `S` is zero along an idle direction. With a curvature of one there it can be inverted.
+        // That adds nothing to the logarithm, nor to a derivative, as no part of `H` moves there.
+        let idle = Modes::of(&at.gram, at.rows.len())?.zero_directions();
+        for direction in &idle {
+            for output in 0..outputs {
+                let every = outputs as isize;
+                let mut own = border.slice_mut(s![output..;every, output..;every]);
+                for (mut line, &value) in own.outer_iter_mut().zip(direction) {
+                    line.scaled_add(value, direction);
+                }
             }
         }
         let (covariance, reduced_log_det) = invert(border)?;
@@ -118,10 +124,7 @@ impl SaeSupportSparseTerm {
             .iter()
             .zip(&at.atoms)
             .zip(lambda_smooth)
-            .map(|((atom, (basis, uses)), lambda)| {
-                if uses.is_empty() {
-                    return 0.0;
-                }
+            .map(|((atom, (basis, _)), lambda)| {
                 let trace = |a: usize, b: usize| {
                     let (a, b) = (outputs * (basis.start + a), outputs * (basis.start + b));
                     (0..outputs)
@@ -166,6 +169,7 @@ impl SaeSupportSparseTerm {
         Ok(SupportEvidence {
             row_log_det: row_log_dets.iter().sum(),
             reduced_log_det,
+            idle: idle.len() * outputs,
             smoothing,
             variances: variances.into(),
             adjoint: factor.solve(&state)?,

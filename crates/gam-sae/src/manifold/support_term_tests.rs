@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 use super::exact_arrow::{ExactHessian, least_shift};
+use super::linearized::Modes;
 use super::*;
 use crate::assignment_state::SaeAssignmentAtomSpec;
 use ndarray::array;
@@ -15,69 +16,48 @@ fn penalized_solve_fixture() -> (Array2<f64>, Array2<f64>, Array2<f64>) {
     (gram, penalty, rhs)
 }
 
+/// A penalty of the strength that a search reaches when the data show no bend leaves the
+/// coefficients it does not reach to the data, and takes the others to zero.
 #[test]
-fn penalized_solve_survives_the_smoothing_fellner_schall_actually_produces() {
+fn decoder_modes_solve_under_a_penalty_sixteen_orders_above_the_data() {
     let (gram, penalty, rhs) = penalized_solve_fixture();
-    // The magnitude Fellner-Schall reaches when an atom's roughness goes to
-    // zero -- the ladder picking the linear rung, not a divergence.
-    let lambda = 2.2e16;
-
-    // The old route: assemble `G + lambda*S` and solve it. This must FAIL,
-    // or the fix below is answering a question nobody asked.
-    let mut assembled = &penalty * lambda;
-    assembled += &gram;
-    let assembled_result = SaeSupportSparseTerm::solve_psd_minimum_norm(
-        &assembled,
-        &rhs,
-        "assembled",
-    );
-    assert!(
-        assembled_result.is_err(),
-        "assembling G + lambda*S was expected to lose null(S) to its own rank floor, \
-         but it returned {assembled_result:?}"
-    );
-
-    let solved = SaeSupportSparseTerm::solve_penalized_normal_equations(
-        &gram, &penalty, lambda, &rhs, "penalized",
-    )
-    .expect("the lambda-free scaling must solve what the assembled matrix could not");
-
-    // Exact limit, by hand: the penalty annihilates everything outside
-    // null(S) = span(e3), so beta = e3 * (rhs_3 / G_33) = e3 * 3/2.
-    assert!(solved[[0, 0]].abs() < 1e-9, "range(S) must be driven to zero, got {}", solved[[0, 0]]);
-    assert!(solved[[1, 0]].abs() < 1e-9, "range(S) must be driven to zero, got {}", solved[[1, 0]]);
-    assert!(
-        (solved[[2, 0]] - 1.5).abs() < 1e-9,
-        "null(S) must keep its unpenalised least squares value 1.5, got {}",
-        solved[[2, 0]]
-    );
+    let modes = Modes::of(&(&gram + &(&penalty * 2.2e16)), 5).expect("modes");
+    assert!(modes.zero_directions().is_empty());
+    let solved = modes.solve(&rhs);
+    // `null(S)` is the last axis, so what is left there is `rhs₃ / G₃₃`.
+    for (value, expected) in solved.iter().zip([0.0, 0.0, 1.5]) {
+        assert!((value - expected).abs() < 1.0e-9, "{solved:?}");
+    }
 }
 
 #[test]
-fn penalized_solve_agrees_with_the_assembled_matrix_where_that_is_conditioned() {
+fn decoder_modes_solve_as_a_factorization_and_find_what_changes_nothing() {
     let (gram, penalty, rhs) = penalized_solve_fixture();
-    // Stability at 1e16 is worthless if it moved the answer at lambdas that
-    // were never in trouble.
-    for lambda in [0.0, 1e-3, 1.0, 25.0, 1e4] {
-        let mut assembled = &penalty * lambda;
-        assembled += &gram;
-        let reference =
-            SaeSupportSparseTerm::solve_psd_minimum_norm(&assembled, &rhs, "reference")
-                .expect("well-conditioned assembled solve");
-        let solved = SaeSupportSparseTerm::solve_penalized_normal_equations(
-            &gram, &penalty, lambda, &rhs, "penalized",
-        )
-        .expect("well-conditioned scaled solve");
-        for index in 0..3 {
-            let gap = (solved[[index, 0]] - reference[[index, 0]]).abs();
+    for lambda in [0.0, 1.0e-3, 1.0, 25.0, 1.0e4] {
+        let matrix = &gram + &(&penalty * lambda);
+        let expected = matrix
+            .cholesky(Side::Lower)
+            .expect("positive definite")
+            .solvevec(&rhs.column(0).to_owned());
+        let solved = Modes::of(&matrix, 5).expect("modes").solve(&rhs);
+        for (value, expected) in solved.iter().zip(&expected) {
             assert!(
-                gap < 1e-9 * reference[[index, 0]].abs().max(1.0),
-                "lambda={lambda} entry {index}: scaled {} vs assembled {}",
-                solved[[index, 0]],
-                reference[[index, 0]]
+                (value - expected).abs() < 1.0e-9 * expected.abs().max(1.0),
+                "lambda {lambda}: {value} and {expected}"
             );
         }
     }
+    // Two columns that are always equal: only their sum shows.
+    let shared = array![[4.0, 4.0, 1.0], [4.0, 4.0, 1.0], [1.0, 1.0, 1.0e9]];
+    let modes = Modes::of(&shared, 5).expect("modes");
+    let zero = modes.zero_directions();
+    assert_eq!(zero.len(), 1);
+    let sign = zero[0][0].signum();
+    for (value, expected) in zero[0].iter().zip([0.5_f64.sqrt(), -(0.5_f64.sqrt()), 0.0]) {
+        assert!((sign * value - expected).abs() < 1.0e-12, "{:?}", zero[0]);
+    }
+    let solved = modes.solve(&array![[8.0], [8.0], [2.0]]);
+    assert!((solved[[0, 0]] - 1.0).abs() < 1.0e-9 && (solved[[1, 0]] - 1.0).abs() < 1.0e-9);
 }
 use std::sync::Arc;
 
@@ -1311,8 +1291,9 @@ fn dense_hessian(hessian: &ExactHessian<'_>) -> Array2<f64> {
 /// Where every row is fitted exactly and no prior curves down, the Gauss–Newton Hessian is the
 /// exact one, so the evidence must be the log determinant of the dense exact Hessian. Its
 /// derivatives by the state, the smoothing strengths and the prior precisions must be those of
-/// its value, for rows that share atoms of different shapes. The last circle has no rows. It must
-/// have no part in any of this.
+/// its value, for rows that share atoms of different shapes. No penalty reaches the constants, and
+/// every row uses the same atoms, so only the sum of their constants shows. The last circle has
+/// no rows, so its constant does not show at all, and the rest of it only in its penalty.
 #[test]
 fn evidence_is_a_log_determinant_with_its_derivatives() {
     let (n, p) = (6usize, 3usize);
@@ -1352,8 +1333,23 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
                 let decoder = Array2::from_shape_fn((*width, p), |(basis, out)| {
                     wave(500 + 100 * index + p * basis + out)
                 });
-                let start = &[1.0, 0.0, 0.0][..*d];
-                atom("shape", kind.clone(), *d, Arc::clone(evaluator), start, decoder)
+                let start = Array2::from_shape_fn((1, *d), |(_, axis)| {
+                    f64::from(u8::from(axis == 0))
+                });
+                let (phi, jet) = evaluator.evaluate(start.view()).expect("evaluate");
+                let mut penalty = Array2::<f64>::eye(*width);
+                penalty[[0, 0]] = 0.0;
+                SaeManifoldAtom::new_with_provided_function_gram(
+                    "shape",
+                    kind.clone(),
+                    *d,
+                    phi,
+                    jet,
+                    decoder,
+                    penalty,
+                )
+                .expect("atom")
+                .with_basis_second_jet(Arc::clone(evaluator))
             })
             .collect::<Vec<_>>();
         let specs = shapes
@@ -1396,13 +1392,19 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
             evidence.row_log_det + evidence.reduced_log_det
         };
         let here = evidence(&term, &lambda, &ard);
+        assert_eq!(here.idle, used * p);
         if !with_sphere {
             let dense = term.with_exact_hessian(target.view(), &lambda, &ard, dense_hessian);
-            let factor = dense.cholesky(Side::Lower).expect("the exact fit curves up");
-            let expected = 2.0 * factor.diag().mapv(f64::ln).sum();
-            // The unused circle's block of the dense Hessian is `λI`.
-            let unused = (3 * p) as f64 * lambda[used].ln();
-            let given = here.row_log_det + here.reduced_log_det + unused;
+            let (values, _) = dense.eigh(Side::Lower).expect("dense spectrum");
+            let mut values = values.to_vec();
+            values.sort_by(f64::total_cmp);
+            let (zero, seen) = values.split_at(here.idle);
+            assert!(
+                zero.iter().all(|value| value.abs() < 1.0e-10) && seen[0] > 1.0e-6,
+                "{values:?}"
+            );
+            let expected = seen.iter().map(|value| value.ln()).sum::<f64>();
+            let given = here.row_log_det + here.reduced_log_det;
             assert!(
                 (given - expected).abs() <= 1.0e-9 * expected.abs(),
                 "log|H| is {given:.12e}, the dense one {expected:.12e}"
@@ -1467,6 +1469,7 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
                 });
             }
         }
-        assert_eq!(here.smoothing[used], 0.0);
+        // Two penalized directions per output, by which the penalty's normalizer moves too.
+        assert!((here.smoothing[used] - (2 * p) as f64).abs() < 1.0e-9);
     }
 }

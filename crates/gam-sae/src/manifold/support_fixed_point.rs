@@ -1,13 +1,14 @@
 //! The inner solve of a support-sparse term: coordinates, decoders and supports at fixed
 //! smoothing strengths and prior precisions.
 //!
-//! One round sweeps the decoders and the coordinates once, each given the other, and then
-//! takes one Newton step on both together with the exact Hessian. The sweeps are cheap but
-//! cannot move along a direction that couples the two, so on their own they crawl. The step is
-//! damped only by curvature its last model turned out to lack. At a minimum the rows may
-//! exchange atoms, and the solve goes on if one does.
+//! One round solves for the decoders given the coordinates, moves the coordinates once given the
+//! decoders, and then takes one Newton step on both together with the exact Hessian. The first
+//! two are cheap but cannot move along a direction that couples the two, so on their own they
+//! crawl. The step is damped only by curvature its last model turned out to lack. At a minimum
+//! the rows may exchange atoms, and the solve goes on if one does.
 
 use super::exact_arrow::{ExactHessian, FallingDirection, least_shift};
+use super::linearized::Modes;
 use super::*;
 use ndarray::s;
 
@@ -105,7 +106,7 @@ impl SaeSupportSparseTerm {
         let mut iterations = 0;
         loop {
             iterations += 1;
-            self.decoder_sweep(target, lambda_smooth)?;
+            self.solve_decoders(&problem)?;
             self.coordinate_sweep(target, ard_precisions, trust_radius, tolerance)?;
             self.profile_periodic_phase_origins(ard_precisions)?;
             self.profile_linear_affine_gauges(lambda_smooth, ard_precisions)?;
@@ -132,6 +133,28 @@ impl SaeSupportSparseTerm {
                 newton_displacement,
             });
         }
+    }
+
+    /// Give every atom the decoder that is best where the coordinates are. Together the decoders
+    /// solve one linear system, which has one row per basis function. They do not move along a
+    /// direction that changes no fit and no penalty.
+    fn solve_decoders(&mut self, problem: &Problem<'_>) -> Result<(), String> {
+        let at = self.linearize(
+            problem.target,
+            problem.lambda_smooth,
+            problem.ard_precisions,
+        )?;
+        let outputs = self.output_dim;
+        let gradient = at.gradient().beta;
+        let gradient = Array2::from_shape_fn((at.gram.nrows(), outputs), |(basis, output)| {
+            gradient[basis * outputs + output]
+        });
+        let step = Modes::of(&at.gram, at.rows.len())?.solve(&gradient);
+        for (atom, (basis, _)) in self.atoms.iter_mut().zip(&at.atoms) {
+            let decoder = atom.decoder_coefficients() - &step.slice(s![basis.clone(), ..]);
+            atom.set_decoder_coefficients(decoder)?;
+        }
+        Ok(())
     }
 
     fn objective(&self, problem: &Problem<'_>) -> Result<f64, String> {
@@ -235,12 +258,12 @@ impl SaeSupportSparseTerm {
         }))
     }
 
-    /// The objective at `state − step`, with the decoders swept once more: a fit that moves
+    /// The objective at `state − step`, with the decoders solved for once more: a fit that moves
     /// along a valley needs decoders that follow the coordinates' new places, not their tangent.
     /// Infinite where the step leaves nothing that can be evaluated.
     fn try_step(&mut self, problem: &Problem<'_>, state: &State, step: &SaeArrowVector) -> f64 {
         self.move_from(state, step, -1.0)
-            .and_then(|()| self.decoder_sweep(problem.target, problem.lambda_smooth))
+            .and_then(|()| self.solve_decoders(problem))
             .and_then(|()| self.objective(problem))
             .unwrap_or_else(|error| {
                 log::debug!("support Newton step: {error}");
