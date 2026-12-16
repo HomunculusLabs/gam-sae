@@ -40,6 +40,10 @@ jobs:
           restore-keys: rust-
       - name: Check every target
         run: cargo check --locked --workspace --all-targets
+      - name: Test the dictionary and the shape test
+        run: |
+          cargo test --locked -p gam-sae --lib -- dictionary:: rows:: shape::
+          cargo test --locked -p gam-sae --test planted_circles
       - name: Test the response calculus
         run: cargo test --locked -p gam-response
 

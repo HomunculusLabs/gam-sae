@@ -32,8 +32,7 @@ moved = activations[row] + sae.decode(gam_sae.Codes(codes.blocks[row], turned)) 
 ```
 
 `sae.shapes(activations)` names what the codes of each block of two trace: a ring, a line, a
-ray, clusters, or nothing. On Gaussian noise about 1% of the blocks get a shape; you can
-set this rate.
+ray, clusters, or nothing.
 
 With PyTorch, `gam_sae.torch` reads the activations of any module, runs the model on
 changed ones, predicts what a change does to the output, and measures it:
