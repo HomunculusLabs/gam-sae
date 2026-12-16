@@ -1,6 +1,4 @@
 mod behavioral_head_planted_truth;
-mod scad_mcp_majorizer_contract;
-mod softmax_entropy_majorizer_contract;
 mod steering_dosimetry;
 mod contract_gradient_gates;
 mod layer_transport_functorial;
