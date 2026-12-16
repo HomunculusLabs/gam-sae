@@ -2,6 +2,7 @@
 //! line-count gate). The module is still `support_term::tests`.
 #![cfg(test)]
 
+use super::exact_arrow::{ExactHessian, least_shift};
 use super::*;
 use crate::assignment_state::SaeAssignmentAtomSpec;
 use ndarray::array;
@@ -1102,23 +1103,9 @@ fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
     assert_eq!((t_len, beta_len), (12, 12));
     for (reach, curves_up) in [(1.0e-2, true), (30.0, false)] {
         let target = term.reconstruct().expect("fitted") + &offset * reach;
-        let flat = |vector: &SaeArrowVector| {
-            ndarray::concatenate![ndarray::Axis(0), vector.t, vector.beta]
-        };
-        let split = |flat: &Array1<f64>| SaeArrowVector {
-            t: flat.slice(ndarray::s![..t_len]).to_owned(),
-            beta: flat.slice(ndarray::s![t_len..]).to_owned(),
-        };
         let dim = t_len + beta_len;
         term.with_exact_hessian(target.view(), &lambda, &ard, |hessian| {
-            let mut dense = Array2::<f64>::zeros((dim, dim));
-            for column in 0..dim {
-                let mut unit = Array1::<f64>::zeros(dim);
-                unit[column] = 1.0;
-                dense
-                    .column_mut(column)
-                    .assign(&flat(&hessian.apply(&split(&unit))));
-            }
+            let dense = dense_hessian(hessian);
             let (spectrum, _) = dense.eigh(Side::Lower).expect("dense spectrum");
             assert_eq!(spectrum[0] > 0.0, curves_up, "reach {reach}: {spectrum:?}");
             let factor = hessian.factor(least_shift()).expect("factor");
@@ -1126,7 +1113,7 @@ fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
             assert_eq!((factor.is_some(), falling.is_some()), (curves_up, !curves_up));
             if let Some(factor) = factor {
                 let rhs = Array1::from_shape_fn(dim, |i| (0.37 * i as f64).sin() + 0.1);
-                let solved = flat(&factor.solve(&split(&rhs)).expect("solve"));
+                let solved = flat(&factor.solve(&split(&rhs, t_len)).expect("solve"));
                 let expected = dense
                     .cholesky(Side::Lower)
                     .expect("dense factor")
@@ -1498,3 +1485,192 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
 
 #[path = "support_term_phase_3258_tests.rs"]
 mod phase_3258;
+
+fn flat(vector: &SaeArrowVector) -> Array1<f64> {
+    ndarray::concatenate![ndarray::Axis(0), vector.t, vector.beta]
+}
+
+fn split(flat: &Array1<f64>, coordinates: usize) -> SaeArrowVector {
+    SaeArrowVector {
+        t: flat.slice(ndarray::s![..coordinates]).to_owned(),
+        beta: flat.slice(ndarray::s![coordinates..]).to_owned(),
+    }
+}
+
+/// The exact Hessian, column by column.
+fn dense_hessian(hessian: &ExactHessian<'_>) -> Array2<f64> {
+    let gradient = hessian.gradient();
+    let dim = gradient.t.len() + gradient.beta.len();
+    let mut dense = Array2::<f64>::zeros((dim, dim));
+    for column in 0..dim {
+        let mut unit = Array1::<f64>::zeros(dim);
+        unit[column] = 1.0;
+        let applied = hessian.apply(&split(&unit, gradient.t.len()));
+        dense.column_mut(column).assign(&flat(&applied));
+    }
+    dense
+}
+
+/// Where every row is fitted exactly and no prior curves down, the Gauss–Newton Hessian is the
+/// exact one, so the evidence must be the log determinant of the dense exact Hessian. Its
+/// derivatives by the state, the smoothing strengths and the prior precisions must be those of
+/// its value, for rows that share atoms of different shapes. The last circle has no rows. It must
+/// have no part in any of this.
+#[test]
+fn evidence_is_a_log_determinant_with_its_derivatives() {
+    let (n, p) = (6usize, 3usize);
+    let wave = |index: usize| (1.7 * index as f64 + 0.4).sin();
+    let circle: Arc<dyn SaeBasisSecondJet> =
+        Arc::new(PeriodicHarmonicEvaluator::new(3).expect("periodic"));
+    let plane: Arc<dyn SaeBasisSecondJet> =
+        Arc::new(EuclideanPatchEvaluator::new(2, 1).expect("patch"));
+    let sphere = crate::basis::AmbientSphereHarmonicEvaluator::new(2).expect("degree two");
+    let sphere_width = sphere.basis_size();
+    let sphere: Arc<dyn SaeBasisSecondJet> = Arc::new(sphere);
+    let point = |atom: usize, row: usize| -> Vec<f64> {
+        let at = |axis: usize| wave(40 * atom + 3 * row + axis);
+        match atom {
+            0 => vec![0.2 * at(0)],
+            1 => vec![at(0), at(1)],
+            _ => {
+                let radius = (at(0).powi(2) + at(1).powi(2) + at(2).powi(2)).sqrt();
+                (0..3).map(|axis| at(axis) / radius).collect()
+            }
+        }
+    };
+    for with_sphere in [false, true] {
+        let mut shapes = vec![
+            (SaeAtomBasisKind::Periodic, 1usize, Arc::clone(&circle), 3usize),
+            (SaeAtomBasisKind::Linear, 2, Arc::clone(&plane), 3),
+        ];
+        if with_sphere {
+            shapes.push((SaeAtomBasisKind::Sphere, 3, Arc::clone(&sphere), sphere_width));
+        }
+        let used = shapes.len();
+        shapes.push((SaeAtomBasisKind::Periodic, 1, Arc::clone(&circle), 3));
+        let atoms = shapes
+            .iter()
+            .enumerate()
+            .map(|(index, (kind, d, evaluator, width))| {
+                let decoder = Array2::from_shape_fn((*width, p), |(basis, out)| {
+                    wave(500 + 100 * index + p * basis + out)
+                });
+                let start = &[1.0, 0.0, 0.0][..*d];
+                atom("shape", kind.clone(), *d, Arc::clone(evaluator), start, decoder)
+            })
+            .collect::<Vec<_>>();
+        let specs = shapes
+            .iter()
+            .map(|(kind, d, _, _)| SaeAssignmentAtomSpec {
+                latent_dim: *d,
+                manifold: kind.latent_manifold(*d),
+                retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+            })
+            .collect();
+        let state = SaeAssignmentState::from_topk_support_heterogeneous(
+            n,
+            shapes.len(),
+            used,
+            specs,
+            vec![(0..used as u32).collect(); n],
+            (0..n)
+                .map(|row| (0..used).flat_map(|atom| point(atom, row)).collect())
+                .collect(),
+        )
+        .expect("state");
+        let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
+        let target = term.reconstruct().expect("exact fit");
+        let lambda = (0..shapes.len())
+            .map(|atom| 0.7 + 0.4 * atom as f64)
+            .collect::<Vec<_>>();
+        let ard = shapes
+            .iter()
+            .enumerate()
+            .map(|(atom, (_, d, _, _))| vec![0.5 + 0.3 * atom as f64; *d])
+            .collect::<Vec<_>>();
+        let evidence = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
+            let system = term
+                .assemble_arrow_schur(target.view(), lambda, ard)
+                .expect("arrow system");
+            term.evidence(&system, target.view(), lambda, ard)
+                .expect("evidence")
+        };
+        let value = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
+            let evidence = evidence(term, lambda, ard);
+            evidence.row_log_det + evidence.reduced_log_det
+        };
+        let here = evidence(&term, &lambda, &ard);
+        if !with_sphere {
+            let dense = term.with_exact_hessian(target.view(), &lambda, &ard, dense_hessian);
+            let factor = dense.cholesky(Side::Lower).expect("the exact fit curves up");
+            let expected = 2.0 * factor.diag().mapv(f64::ln).sum();
+            // The unused circle's block of the dense Hessian is `λI`.
+            let unused = (3 * p) as f64 * lambda[used].ln();
+            let given = here.row_log_det + here.reduced_log_det + unused;
+            assert!(
+                (given - expected).abs() <= 1.0e-9 * expected.abs(),
+                "log|H| is {given:.12e}, the dense one {expected:.12e}"
+            );
+        }
+
+        let h = 1.0e-3;
+        let check = |what: String, given: f64, at: &dyn Fn(f64) -> f64| {
+            let measured = (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) / (12.0 * h);
+            assert!(
+                (given - measured).abs() <= 1.0e-6 * (1.0 + measured.abs()),
+                "with sphere {with_sphere}, {what}: {given:.9e}, measured {measured:.9e}"
+            );
+        };
+        for trial in 0..6 {
+            let mut direction = SaeArrowVector {
+                t: Array1::from_shape_fn(here.state.t.len(), |at| wave(900 + 97 * trial + at)),
+                beta: Array1::from_shape_fn(here.state.beta.len(), |at| {
+                    wave(1700 + 89 * trial + at)
+                }),
+            };
+            if with_sphere {
+                // Coordinates on the sphere move along it.
+                for row in 0..n {
+                    let point = Array1::from(point(2, row));
+                    let own = 6 * row + 3..6 * row + 6;
+                    let mut step = direction.t.slice_mut(ndarray::s![own]);
+                    let outward = step.dot(&point);
+                    step.scaled_add(-outward, &point);
+                }
+            }
+            check(
+                format!("state direction {trial}"),
+                sae_inner(&here.state, &direction),
+                &|scale: f64| value(&term.moved(&direction, scale), &lambda, &ard),
+            );
+        }
+        let mut places = 0;
+        let coordinate = ard
+            .iter()
+            .map(|axes| {
+                places += axes.len();
+                (places - axes.len()..places).map(Some).collect()
+            })
+            .collect::<Vec<Vec<Option<usize>>>>();
+        let entries = term
+            .support_ard_prior_entries(&ard, &coordinate, places)
+            .expect("prior entries");
+        let by_precision = entries.contract(&here.variances, |entry| entry.majorizer);
+        for atom in 0..shapes.len() {
+            check(format!("smoothing of atom {atom}"), here.smoothing[atom], &|step: f64| {
+                let mut lambda = lambda.clone();
+                lambda[atom] *= step.exp();
+                value(&term, &lambda, &ard)
+            });
+            for (axis, place) in coordinate[atom].iter().enumerate() {
+                let given = by_precision[place.expect("every axis is priced")];
+                check(format!("precision of atom {atom}, axis {axis}"), given, &|step: f64| {
+                    let mut ard = ard.clone();
+                    ard[atom][axis] *= step.exp();
+                    value(&term, &lambda, &ard)
+                });
+            }
+        }
+        assert_eq!(here.smoothing[used], 0.0);
+    }
+}

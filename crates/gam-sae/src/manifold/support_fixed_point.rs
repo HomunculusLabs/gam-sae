@@ -397,6 +397,15 @@ mod test_support {
             })
         }
 
+        /// This term `scale` along `direction`.
+        pub(crate) fn moved(&self, direction: &SaeArrowVector, scale: f64) -> Self {
+            let mut moved = self.clone();
+            moved
+                .move_from(&self.state(), direction, scale)
+                .expect("move");
+            moved
+        }
+
         /// The penalized objective `scale` along `direction` from where `self` is.
         pub(crate) fn objective_along(
             &self,
@@ -406,11 +415,7 @@ mod test_support {
             direction: &SaeArrowVector,
             scale: f64,
         ) -> f64 {
-            let mut moved = self.clone();
-            moved
-                .move_from(&self.state(), direction, scale)
-                .expect("move");
-            moved
+            self.moved(direction, scale)
                 .penalized_objective(target, lambda_smooth, ard_precisions)
                 .expect("objective")
         }

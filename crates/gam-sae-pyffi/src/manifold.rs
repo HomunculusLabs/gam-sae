@@ -64,7 +64,7 @@ pub(crate) struct ManifoldSae {
 }
 
 fn certificate(outer: &SaeSupportOuterReport) -> Result<Value, serde_json::Error> {
-    let (inner, noise) = (&outer.fixed_point, &outer.logdet_uncertainty);
+    let inner = &outer.fixed_point;
     Ok(json!({
         "inner": {
             "iterations": inner.iterations,
@@ -74,7 +74,6 @@ fn certificate(outer: &SaeSupportOuterReport) -> Result<Value, serde_json::Error
         },
         "outer": serde_json::to_value(&outer.outer_certificate)?,
         "outer_iterations": outer.outer_iterations,
-        "criterion_std_err": noise.criterion_std_err,
     }))
 }
 

@@ -80,7 +80,7 @@ fn square(vector: &SaeArrowVector, weights: &SaeArrowVector) -> f64 {
 
 impl SupportOuterDifferentialSlot {
     /// The slot's decoder among all decoders.
-    fn decoder(&self, outputs: usize) -> Range<usize> {
+    pub(super) fn decoder(&self, outputs: usize) -> Range<usize> {
         self.beta_offset..self.beta_offset + self.phi.len() * outputs
     }
 }
@@ -126,20 +126,85 @@ impl SupportOuterDifferentialRow {
         }
     }
 
-    /// The slot's columns of `C`.
-    fn coupling(&self, slot: &SupportOuterDifferentialSlot) -> Array2<f64> {
+    /// The slot's columns of `C` where the fit is exact: `φ_m·J_p`.
+    pub(super) fn flat_coupling(&self, slot: &SupportOuterDifferentialSlot) -> Array2<f64> {
         let outputs = self.residual.len();
         let mut out = Array2::<f64>::zeros((self.jacobian.nrows(), slot.phi.len() * outputs));
-        for (basis, &phi) in slot.phi.iter().enumerate() {
-            let mut part = out.slice_mut(s![.., basis * outputs..(basis + 1) * outputs]);
+        for (mut part, &phi) in out.axis_chunks_iter_mut(Axis(1), outputs).zip(&slot.phi) {
             part.scaled_add(phi, &self.jacobian);
-            for (axis, &slope) in slot.jet.row(basis).iter().enumerate() {
+        }
+        out
+    }
+
+    /// The slot's columns of `C`.
+    fn coupling(&self, slot: &SupportOuterDifferentialSlot) -> Array2<f64> {
+        let mut out = self.flat_coupling(slot);
+        let parts = out.axis_chunks_iter_mut(Axis(1), self.residual.len());
+        for (mut part, slopes) in parts.zip(slot.jet.outer_iter()) {
+            for (axis, &slope) in slopes.iter().enumerate() {
                 part.row_mut(slot.coordinate_offset + axis)
                     .scaled_add(-slope, &self.residual);
             }
         }
         out
     }
+}
+
+/// For each atom, its place among all decoders and the rows and slots that use it.
+pub(super) fn decoder_uses(term: &SaeSupportSparseTerm) -> Vec<(Range<usize>, Vec<(usize, usize)>)> {
+    let mut place = 0;
+    term.atoms
+        .iter()
+        .zip(&term.atom_rows)
+        .map(|(atom, uses)| {
+            let start = place;
+            place += atom.basis_size() * term.output_dim;
+            (start..place, uses.clone())
+        })
+        .collect()
+}
+
+/// `D`.
+pub(super) fn decoder_block(system: &ArrowSchurSystem) -> Result<Array2<f64>, String> {
+    let operator = system.penalty_op.as_ref();
+    Ok(operator.ok_or("the arrow system has no decoder operator")?.to_dense())
+}
+
+/// Turn the lower triangle of `D` into that of `D − Cᵀ T⁻¹ C`, with `inverses` holding `T⁻¹` and
+/// `coupling` giving a slot's columns of `C`.
+pub(super) fn eliminate_rows(
+    decoders: &mut Array2<f64>,
+    rows: &[SupportOuterDifferentialRow],
+    atoms: &[(Range<usize>, Vec<(usize, usize)>)],
+    inverses: &[Array2<f64>],
+    coupling: impl Fn(&SupportOuterDifferentialRow, &SupportOuterDifferentialSlot) -> Array2<f64> + Sync,
+) {
+    let outputs = rows.first().map_or(0, |row| row.residual.len());
+    let mut strips = Vec::with_capacity(atoms.len());
+    let mut rest = decoders.view_mut();
+    for (place, uses) in atoms {
+        let (strip, below) = rest.split_at(Axis(0), place.len());
+        strips.push((strip, uses));
+        rest = below;
+    }
+    strips.into_par_iter().for_each(|(mut strip, uses)| {
+        for &(index, slot) in uses {
+            let row = &rows[index];
+            let own = &row.slots[slot];
+            let left = inverses[index].dot(&coupling(row, own));
+            for other in &row.slots {
+                if other.beta_offset <= own.beta_offset {
+                    general_mat_mul(
+                        -1.0,
+                        &left.t(),
+                        &coupling(row, other),
+                        1.0,
+                        &mut strip.slice_mut(s![.., other.decoder(outputs)]),
+                    );
+                }
+            }
+        }
+    });
 }
 
 impl<'a> ExactHessian<'a> {
@@ -158,11 +223,7 @@ impl<'a> ExactHessian<'a> {
                 system.k
             ));
         }
-        let decoders = system
-            .penalty_op
-            .as_ref()
-            .ok_or("the arrow system has no decoder operator")?
-            .to_dense();
+        let decoders = decoder_block(system)?;
         let coordinates = rows
             .par_iter()
             .zip(&system.rows)
@@ -187,17 +248,6 @@ impl<'a> ExactHessian<'a> {
         {
             return Err("the exact Hessian is not finite".to_string());
         }
-        let mut place = 0;
-        let atoms = term
-            .atoms
-            .iter()
-            .zip(&term.atom_rows)
-            .map(|(atom, uses)| {
-                let start = place;
-                place += atom.basis_size() * term.output_dim;
-                (start..place, uses.clone())
-            })
-            .collect();
         let metric = SaeArrowVector {
             t: stiffness(
                 system
@@ -213,7 +263,7 @@ impl<'a> ExactHessian<'a> {
             rows,
             coordinates,
             decoders,
-            atoms,
+            atoms: decoder_uses(term),
             metric,
         })
     }
@@ -374,33 +424,14 @@ impl<'a> ExactHessian<'a> {
 
     /// `S`, shifted, with its rows and columns divided by the root of the metric.
     fn reduce(&self, inverses: &[Array2<f64>], shift: f64) -> Result<Array2<f64>, String> {
-        let outputs = self.rows.first().map_or(0, |row| row.residual.len());
         let mut schur = self.decoders.clone();
-        let mut strips = Vec::with_capacity(self.atoms.len());
-        let mut rest = schur.view_mut();
-        for (place, uses) in &self.atoms {
-            let (strip, below) = rest.split_at(Axis(0), place.len());
-            strips.push((strip, uses));
-            rest = below;
-        }
-        strips.into_par_iter().for_each(|(mut strip, uses)| {
-            for &(index, slot) in uses {
-                let row = &self.rows[index];
-                let own = &row.slots[slot];
-                let left = inverses[index].dot(&row.coupling(own));
-                for other in &row.slots {
-                    if other.beta_offset <= own.beta_offset {
-                        general_mat_mul(
-                            -1.0,
-                            &left.t(),
-                            &row.coupling(other),
-                            1.0,
-                            &mut strip.slice_mut(s![.., other.decoder(outputs)]),
-                        );
-                    }
-                }
-            }
-        });
+        eliminate_rows(
+            &mut schur,
+            self.rows,
+            &self.atoms,
+            inverses,
+            SupportOuterDifferentialRow::coupling,
+        );
         let scale = self.metric.beta.mapv(|value| value.sqrt().recip());
         for row in 0..scale.len() {
             for column in 0..=row {
