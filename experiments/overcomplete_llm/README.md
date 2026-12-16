@@ -33,6 +33,7 @@ Needs a GPU, `transformers`, `datasets` and `matplotlib`. `$A` holds activations
 | --- | --- |
 | Activations | `harvest_residual_stream.py --model M --layer L --out-dir $A` |
 | Fit | `issue_2502_overcomplete_llm --train $A/train.npy --eval $A/eval.npy --out $F/pairs --arm pairs --atoms K --block-size 2 --block-topk k` |
+| Curves in the leading components, on the CPU | `fit_manifold.py --acts-dir $A --out-dir $F/circles --atoms K --active k` |
 | PCA, published and trained autoencoders | `pca_reference.py`, `qwen_sae_eval.py`, `topk_sae_baseline.py` |
 | Loss on the reconstruction | `splice_eval.py --acts-dir $A --arm pairs=$F/pairs/eval_recon.f32 --out splice.json` |
 | What the blocks respond to | `interpret_atoms.py --fit-dir $F/pairs --acts-dir $A --topk k --block-size 2 --n-blocks G --out interp.json` |
