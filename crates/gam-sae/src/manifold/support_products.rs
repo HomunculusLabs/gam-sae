@@ -193,7 +193,7 @@ impl Krylov {
 
     /// `vᵀ log(M + floor) v`.
     pub(super) fn logarithm(&self, floor: f64) -> f64 {
-        let shares = self.vectors.row(0).iter().zip(&self.values);
+        let shares = self.vectors.row(0).into_iter().zip(&self.values);
         let sum = shares.map(|(share, value)| share * share * (value + floor).ln());
         self.size * self.size * sum.sum::<f64>()
     }

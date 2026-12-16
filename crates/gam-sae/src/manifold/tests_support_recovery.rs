@@ -8,6 +8,7 @@ use super::tests::{deterministic_circle_noise, global_ev, planted_circle_data};
 use super::tests_chart_collapse_2691::{circular_recovery_r2, planted_circle_cloud};
 use super::tests_cocollapse_disjoint_2027::two_circle_whitened_target;
 use super::*;
+use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
 use gam_linalg::utils::splitmix64_hash;
 use std::f64::consts::{PI, TAU};
 
@@ -39,6 +40,41 @@ fn fit_sparse(
         initial_smoothness: 1.0,
         random_state,
     })
+}
+
+/// A fit of circles that starts with every row on all of them, at the given turns.
+fn fit_from(
+    target: ArrayView2<'_, f64>,
+    turns: &[Array1<f64>],
+) -> Result<SaeSupportOuterReport, String> {
+    let (n, k) = (target.nrows(), turns.len());
+    let spec = || SaeAssignmentAtomSpec {
+        latent_dim: 1,
+        manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
+        retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+    };
+    let assignment = SaeAssignmentState::from_topk_support_heterogeneous(
+        n,
+        k,
+        k,
+        (0..k).map(|_| spec()).collect(),
+        vec![(0..k as u32).collect(); n],
+        (0..n).map(|row| turns.iter().map(|turns| turns[row]).collect()).collect(),
+    )?;
+    let seed = build_sae_support_term_seed(SaeSupportTermSeedRequest {
+        assignment,
+        atom_basis: vec!["periodic".to_string(); k],
+        atom_dim: vec![1; k],
+        output_dim: target.ncols(),
+        random_state: 0,
+    })?;
+    run_sae_support_outer(SaeSupportOuterRequest {
+        term: seed.term,
+        target: &target - &target.mean_axis(ndarray::Axis(0)).ok_or("no rows")?,
+        initial_smoothness: 1.0,
+        ard_precisions: vec![vec![0.5]; k],
+    })
+    .map_err(|error| error.to_string())
 }
 
 /// The rows that use atom `atom`, and its fitted coordinates there.
@@ -196,32 +232,56 @@ fn support_fit_is_the_same_in_any_units() {
 #[test]
 fn support_term_separates_the_two_whitened_circles() {
     let mut cases = Cases::default();
-    for seed in SEEDS {
-        for (n, p) in [(96usize, 16usize), (120, 96)] {
-            let z = two_circle_whitened_target(n, p, 0.05);
+    for (n, p) in [(96usize, 16usize), (120, 96)] {
+        let z = two_circle_whitened_target(n, p, 0.05);
+        let compared = fit(z.view(), "periodic", 1, 1, 0).and_then(|one| {
+            let first = Array1::from_shape_fn(n, |row| row as f64 / n as f64);
+            let second = first.mapv(|turn| (2.0 * turn + 0.37 / n as f64).fract());
+            let truth = fit_from(z.view(), &[first, second])?;
+            let fitted = truth.term.reconstruct()?;
+            let centered = &z - &z.mean_axis(ndarray::Axis(0)).ok_or("no rows")?;
+            Ok((
+                true,
+                format!(
+                    "one atom: ev={:.4} criterion={:.3}; started from the truth: ev={:.4} \
+                     criterion={:.3} even-column energy={:.3?}",
+                    global_ev(z.view(), one.fitted.view()),
+                    one.outer.criterion.value(),
+                    global_ev(centered.view(), fitted.view()),
+                    truth.criterion.value(),
+                    even_energy(&truth.term),
+                ),
+            ))
+        });
+        cases.check(&format!("whitened pair n={n} p={p}"), compared);
+        for seed in SEEDS {
             cases.check(
                 &format!("whitened pair n={n} p={p} seed={seed}"),
                 fit(z.view(), "periodic", 2, 2, seed).map(|fit| {
                     let ev = global_ev(z.view(), fit.fitted.view());
-                    let even = fit
-                        .outer
-                        .term
-                        .atoms
-                        .iter()
-                        .map(|atom| {
-                            let energy = atom.decoder_coefficients().mapv(|value| value * value);
-                            energy.slice(s![.., ..;2]).sum() / energy.sum()
-                        })
-                        .collect::<Vec<f64>>();
+                    let even = even_energy(&fit.outer.term);
+                    let apart = even.len() == 2 && (even[0] - 0.5) * (even[1] - 0.5) < 0.0;
+                    let criterion = fit.outer.criterion.value();
                     (
-                        ev > 0.20 && (even[0] - 0.5) * (even[1] - 0.5) < 0.0,
-                        format!("ev={ev:.4} even-column energy={even:.3?}"),
+                        ev > 0.20 && apart,
+                        format!(
+                            "ev={ev:.4} criterion={criterion:.3} even-column energy={even:.3?}"
+                        ),
                     )
                 }),
             );
         }
     }
     cases.finish();
+}
+
+/// The share of each atom's decoder energy on the even columns.
+fn even_energy(term: &SaeSupportSparseTerm) -> Vec<f64> {
+    let share = |atom: &SaeManifoldAtom| {
+        let energy = atom.decoder_coefficients().mapv(|value| value * value);
+        energy.slice(s![.., ..;2]).sum() / energy.sum()
+    };
+    term.atoms.iter().map(share).collect()
 }
 
 /// Two circles of independent phase, one per column parity. Neither can stand in for the
