@@ -21,7 +21,6 @@ gam-identifiability = { git = "https://github.com/SauersML/gam.git", rev = "bcc5
 gam-linalg = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
 gam-linalg-test-support = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
 gam-math = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
-gam-model-api = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
 gam-predict = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
 gam-problem = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
 gam-runtime = { git = "https://github.com/SauersML/gam.git", rev = "bcc58e94001ee8f56db73591c166db36f0d0d404" }
