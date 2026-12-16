@@ -122,11 +122,15 @@ impl Circles {
 
 /// Fit blocks of two to circles, and check the planes and what is explained, also in
 /// rows that the fit did not see.
-fn planes_are_found(count: usize, share: f64, width: usize, rows: usize) {
+fn planes_are_found(count: usize, share: f64, width: usize, rows: usize, seed: u64) {
     let circles = Circles::new(count, share, 0, width);
     let (data, held) = circles.draw(rows, 0);
     let most = held.iter().copied().max().expect("there are rows");
-    let fitted = fit(&data.view(), &DictionaryConfig::new(count, 2, most)).unwrap();
+    let config = DictionaryConfig {
+        seed,
+        ..DictionaryConfig::new(count, 2, most)
+    };
+    let fitted = fit(&data.view(), &config).unwrap();
     let angles = circles.angles(fitted.dictionary.atoms.view());
     let found = angles.iter().filter(|&&angle| angle < 0.25).count();
     let worst = angles.iter().copied().fold(0.0, f64::max);
@@ -134,8 +138,9 @@ fn planes_are_found(count: usize, share: f64, width: usize, rows: usize) {
     let (other, _) = circles.draw(rows, HELD_OUT);
     let held_out = fitted.dictionary.explained_variance(&other.view()).unwrap();
     let summary = format!(
-        "{count} circles, at most {most} in a row ({:.1} on average): found {found}, worst \
-         angle {worst:.4}, explained {explained:.6}, held out {held_out:.6}, {} passes",
+        "{count} circles, at most {most} in a row ({:.1} on average), seed {seed}: found \
+         {found}, worst angle {worst:.4}, explained {explained:.6}, held out {held_out:.6}, \
+         {} passes",
         held.iter().sum::<usize>() as f64 / rows as f64,
         fitted.passes
     );
@@ -144,9 +149,13 @@ fn planes_are_found(count: usize, share: f64, width: usize, rows: usize) {
     assert!(explained > 0.99 && held_out > 0.98, "{summary}");
 }
 
+/// A third of the blocks may share a row. With a larger part, the start decides whether
+/// the blocks are the circles' planes.
 #[test]
-fn eight_circles() {
-    planes_are_found(8, 0.25, 48, 2400);
+fn sixteen_circles_from_every_start() {
+    for seed in 0..4 {
+        planes_are_found(16, 0.15, 48, 4000, seed);
+    }
 }
 
 /// Four blocks hold the four circles, which are 92% of the variance. The straight
