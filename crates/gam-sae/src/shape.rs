@@ -692,7 +692,8 @@ fn trace(
             .map(|axis| (noise / axis.dot(&axis)).sqrt().min(1.0))
             .collect();
         if turned || law == Law::Sphere {
-            spacing.fill(spacing[0]);
+            let along_longest = spacing[0];
+            spacing.fill(along_longest);
         }
         let (nodes, log_weights, coarse) = law.nodes(&spacing, n);
         let mut last = f64::NEG_INFINITY;
