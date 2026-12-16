@@ -1181,7 +1181,7 @@ mod exact_stationarity_admission_tests {
 
     /// #2283 — the terminal exact-Newton polish asks this ledger at the EXACT
     /// dimension it would build, and both criterion routes reach the polish. On one
-    /// host reading, the geometry #2731 reports for job 391502 (`n = 256`,
+    /// host reading, the geometry #2731 reports for one run (`n = 256`,
     /// `p = 2048`, 32 charts: `dim = 800` = 512 coordinates + 288 border) must be
     /// admitted, and the #2283 production cell (96 000 training rows × 2 active
     /// charts, same 288 border) must be refused, or the polish allocates that

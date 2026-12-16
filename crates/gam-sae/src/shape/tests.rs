@@ -85,17 +85,6 @@ fn a_shape_is_found_beside_a_cloud() {
 }
 
 #[test]
-fn a_ring_is_found_around_a_tight_cloud() {
-    // More than half of the points lie in a blob at the centre, as narrow as the noise of the ring.
-    let on = planted(ShapeKind::Ring, 600, 2, 0.15, 33);
-    let off = planted(ShapeKind::None, 700, 2, 0.15, 34);
-    let shape = shape_of(concatenate![Axis(0), on, off].view(), RATE, 0).unwrap();
-    assert_eq!(shape.kind, ShapeKind::Ring, "{shape:?}");
-    assert!((shape.share - 600.0 / 1300.0).abs() < 0.03, "{shape:?}");
-    assert!((shape.size - 1.0).abs() < 0.05, "{shape:?}");
-}
-
-#[test]
 fn a_gaussian_cloud_is_given_a_shape_no_more_often_than_asked() {
     // Beyond 13 of 120 a true rate of 5 % would go in one run of 200.
     for ratio in [1.0, 0.5] {

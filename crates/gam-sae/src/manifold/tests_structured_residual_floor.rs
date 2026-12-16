@@ -90,8 +90,8 @@ mod tests {
     }
 
     /// The inner iteration budget the production front door runs (`gamfit`'s
-    /// `sae_manifold_fit`, `n_iter = 50`). The fixture used to run 4. Guarded job
-    /// 581184 at bde47070e split the pass-0 premise's 2.107e-9 into radial 8.29e-10
+    /// `sae_manifold_fit`, `n_iter = 50`). The fixture used to run 4. One run
+    /// at bde47070e split the pass-0 premise's 2.107e-9 into radial 8.29e-10
     /// and tangential 1.28e-9, so the residual was mostly unconverged coordinates.
     const PRODUCTION_INNER_ITERATIONS: usize = 50;
 
@@ -204,9 +204,9 @@ mod tests {
         // perturbation that keeps the residual resolvable.
         //
         // The guard skips when the certified fit's reconstruction loss is within the
-        // objective resolution the certified state can resolve, `√(√(n·P)·ε)·|f|`. Guarded
-        // job 543027 at 96b42e9e8 read a standardized residual fraction of 2.02e-9 at
-        // smoothness 1 and σ = 3e-5, and job 558087 at 3aab85774 read 2.040e-9 at smoothness
+        // objective resolution the certified state can resolve, `√(√(n·P)·ε)·|f|`. One run
+        // at 96b42e9e8 read a standardized residual fraction of 2.02e-9 at
+        // smoothness 1 and σ = 3e-5, and one run at 3aab85774 read 2.040e-9 at smoothness
         // 1e-3 and σ = 5e-6: 1000× less smoothing and 36× less perturbation energy left the
         // residual where the solve's convergence put it. The premise message still reports
         // that fraction and its radial/tangential split.

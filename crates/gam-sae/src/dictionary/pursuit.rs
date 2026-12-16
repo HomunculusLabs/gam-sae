@@ -4,7 +4,7 @@
 //! leave unexplained. The codes are the least-squares coefficients on the picked
 //! atoms, so two picked blocks that overlap do not count the overlap twice.
 
-use super::{CONTIGUOUS, EMPTY, multiply_transposed};
+use super::{CONTIGUOUS, EMPTY, multiply_transposed, wide};
 use gam_runtime::resource::process_memory_availability;
 use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 use pulp::Arch;
@@ -12,7 +12,7 @@ use rayon::prelude::*;
 
 /// Below this share of its own squared length, what an atom adds to the atoms
 /// already picked is lost in single precision.
-pub(crate) const DEPENDENT: f64 = 1.0e-6;
+const DEPENDENT: f64 = 1.0e-6;
 
 /// Numbers handled together, so that they stay in the first-level cache.
 const CACHED: usize = 4096;
@@ -68,7 +68,7 @@ impl<'a> Pursuit<'a> {
             .into_par_iter()
             .map(|row| {
                 let row = row.as_slice().expect(CONTIGUOUS);
-                self.arch.dispatch(|| dot(row, row))
+                wide!(self.arch, dot(row, row))
             })
             .collect();
         let mut picked = Array2::from_elem(support.dim(), (EMPTY, 0.0));
@@ -136,9 +136,10 @@ impl<'a> Pursuit<'a> {
                     let residual = residual.as_slice_mut().expect(CONTIGUOUS);
                     let picked = picked.as_slice_mut().expect(CONTIGUOUS);
                     let floor = rounding(energy) as f32;
-                    self.arch.dispatch(|| {
+                    wide!(
+                        self.arch,
                         pick_row(table, self.block_size, floor, residual, directions, picked)
-                    });
+                    );
                 },
             );
     }
@@ -169,9 +170,10 @@ impl<'a> Pursuit<'a> {
                         let correlations = correlations.as_slice().expect(CONTIGUOUS);
                         let picked = picked.as_slice_mut().expect(CONTIGUOUS);
                         let floor = rounding(energy) as f32;
-                        picked[slot] = self
-                            .arch
-                            .dispatch(|| strongest(correlations, b, &picked[..slot], floor));
+                        picked[slot] = wide!(
+                            self.arch,
+                            strongest(correlations, b, &picked[..slot], floor)
+                        );
                         if picked[slot].0 == EMPTY {
                             return;
                         }
@@ -195,7 +197,7 @@ impl<'a> Pursuit<'a> {
     fn product(&self, i: usize, j: usize) -> f64 {
         match &self.table {
             Some(table) => f64::from(table[[i, j]]),
-            None => self.arch.dispatch(|| dot(self.atom(i), self.atom(j))),
+            None => wide!(self.arch, dot(self.atom(i), self.atom(j))),
         }
     }
 }
@@ -347,7 +349,7 @@ impl LeastSquares {
             }
             let pivot = factor[i * size + i];
             if pivot > 0.0 {
-                let mut value = pursuit.arch.dispatch(|| dot(row, pursuit.atom(atom(i))));
+                let mut value = wide!(pursuit.arch, dot(row, pursuit.atom(atom(i))));
                 for m in 0..i {
                     value -= factor[i * size + m] * solution[m];
                 }
@@ -374,13 +376,17 @@ mod tests {
     use super::*;
     use gam_linalg::utils::splitmix64;
 
+    fn random(state: &mut u64) -> f32 {
+        (splitmix64(state) >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+    }
+
     #[test]
     fn the_strongest_block_is_found_at_every_size() {
         let mut state = 3;
         for b in 1..4 {
             for blocks in [1, 15, 64, 65, 200] {
                 let residual: Vec<f32> = (0..blocks * b)
-                    .map(|_| (splitmix64(&mut state) >> 40) as f32 / (1u64 << 23) as f32 - 1.0)
+                    .map(|_| random(&mut state))
                     .collect();
                 let mut order: Vec<(f32, u32)> = residual
                     .chunks_exact(b)
@@ -399,6 +405,51 @@ mod tests {
                 assert_eq!(strongest(&residual, b, &taken, 0.0), (block, margin));
                 assert_eq!(strongest(&residual, b, &[], order[0].0), (EMPTY, 0.0));
             }
+        }
+    }
+
+    /// Without the table, every correlation is computed anew for every slot. The atoms
+    /// come in near copies, so one pick moves the correlations of many others.
+    #[test]
+    fn the_table_picks_what_full_correlations_pick() {
+        let (width, active, n) = (24, 5, 200);
+        let mut state = 5;
+        for (b, blocks) in [(1, 150), (2, 90), (3, 50)] {
+            let count = b * blocks;
+            let mut atoms = Array2::<f32>::zeros((count, width));
+            for atom in 0..count {
+                for column in 0..width {
+                    let near = atom.checked_sub(7 * b).map_or(0.0, |other| atoms[[other, column]]);
+                    atoms[[atom, column]] = near + 0.3 * random(&mut state);
+                }
+                let length = atoms.row(atom).dot(&atoms.row(atom)).sqrt();
+                atoms.row_mut(atom).mapv_inplace(|v| v / length);
+            }
+            let rows = Array2::from_shape_simple_fn((n, width), || random(&mut state));
+            let code = |uses: usize| {
+                let pursuit = Pursuit::new(atoms.view(), b, uses);
+                assert_eq!(pursuit.table.is_some(), uses > 0);
+                let mut support = Array2::from_elem((n, active), EMPTY);
+                let mut codes = Array2::zeros((n, active * b));
+                let mut losses = vec![0.0; n];
+                let mut margins = vec![0.0; blocks];
+                pursuit.code(
+                    rows.view(),
+                    support.view_mut(),
+                    codes.view_mut(),
+                    &mut losses,
+                    &mut margins,
+                    Array2::zeros((n, count)).view_mut(),
+                );
+                (support, losses, margins)
+            };
+            let (table, full) = (code(usize::MAX), code(0));
+            assert_eq!(table.0, full.0, "blocks of {b}");
+            let pairs = |a: &[f64], b: &[f64]| {
+                a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)
+            };
+            assert!(pairs(&table.1, &full.1) < 1.0e-4, "blocks of {b}");
+            assert!(pairs(&table.2, &full.2) < 1.0e-2, "blocks of {b}");
         }
     }
 }

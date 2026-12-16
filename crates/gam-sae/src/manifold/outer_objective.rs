@@ -640,7 +640,7 @@ impl OuterProbeTelemetry {
 /// #2267 — the warm start alone still left that factorization to be paid twice. On the
 /// dense route the probe's value was priced on an exact-`A` spectral block at the converged
 /// state, and the gradient lane re-converged the handed-off state and decomposed it again:
-/// job 1244553 (635-row example, K=8) re-priced `ρ₁` from its handoff to the same digits
+/// one run (635-row example, K=8) re-priced `ρ₁` from its handoff to the same digits
 /// (`½log|A|=1.221477e4 ½log|Φ|=1.217244e4`), each pricing about 330 s there. The handoff
 /// therefore also carries the evaluation the probe priced, and the gradient and EFS lanes
 /// differentiate that evaluation of the state they install.
@@ -965,11 +965,6 @@ pub(crate) fn assignment_strength_gradient_coordinate(rho: &SaeManifoldRho) -> O
 /// one order under the inner-objective stall tolerance — `log|S|` is the
 /// criterion's dominant term at wide `k`, so the Hutchinson error bar must sit
 /// well inside the tolerance that certifies the ρ-search stationary.
-///
-/// This is the SAE evidence surrogate's ONE policy. The support-sparse grouped
-/// LAML lane reads it too (`support_outer::evidence_log_det`): both criteria
-/// take a matrix-free `log|S|` and differentiate it, so a second policy beside
-/// this one would be two answers to the same question (#2576, #2470).
 const SAE_SURROGATE_LANE_QUADRATURE_REL_TOL: f64 = 1.0e-8;
 const SAE_SURROGATE_LANE_CG_REL_TOL: f64 = 1.0e-8;
 const SAE_SURROGATE_LANE_DEFLATION_SUBSPACE_ITERS: usize = 4;
@@ -1990,8 +1985,7 @@ impl SaeManifoldOuterObjective {
     /// component is no descent direction, so it is projected out as the certificate
     /// projects it. When the doubled plan prices the exact reduced Schur instead
     /// (`num_probes·k` now covers its build), there is no probe noise left and the
-    /// certificate stands iff the exact `‖Pg‖ ≤ b`. The support LAML's search judges
-    /// its certified points the same way (`run_support_outer_search`).
+    /// certificate stands iff the exact `‖Pg‖ ≤ b`.
     /// The judged point is the installed `current_rho`, which
     /// [`Self::certify_outer_result`] has verified bit-identical to the result's.
     pub(crate) fn validate_surrogate_certificate(

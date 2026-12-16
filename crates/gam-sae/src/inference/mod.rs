@@ -1,19 +1,8 @@
-//! SAE-level inference instruments that descended into `gam-sae` during the
-//! #1521 crate carve (top of the DAG).
-//!
-//! These modules consume the SAE manifold term (`crate::manifold`,
-//! `crate::chart_canonicalization`) plus solver/terms/problem items reached as
-//! `gam_solve::*`, `gam_terms::*`, and `gam_problem::*`. They were hoisted out
-//! of the monolith's `gam::inference::*` namespace and are reached as
-//! `gam_sae::inference::*`: gam-inference does not depend on gam-sae,
-//! so an SAE edit never rebuilds gam-inference, gam-predict, or gam-models' tests.
+//! Readings of a fitted model: its charts, atoms and shapes, and steering along them.
 
-pub mod atlas_holonomy;
 pub mod atlas_nerve;
 pub mod atom_lens;
-pub mod layer_transport;
 pub mod steering;
-pub mod transport_class;
 
 #[cfg(test)]
 mod tests_dose_units_2249;

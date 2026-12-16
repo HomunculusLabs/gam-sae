@@ -877,7 +877,7 @@ fn dense_exact_a_matches_finite_difference_of_the_kkt_gradient_2330() {
 }
 
 /// #2681 — the two-atom softmax fixture's inner solve crawls at fixed `rho` with a
-/// gradient that neither mover reduces. In census job 532879
+/// gradient that neither mover reduces. In one run
 /// (`fixed_point_certificate_covers_non_ordered_beta_bernoulli_exact_gradient`)
 /// the majorized walk read `‖g_row‖ ≈ 1e-6` and `‖g_β‖ ≈ 0.15` for 1280
 /// iterations, each lowering the objective by `gᵀΔ` to print precision. The two

@@ -1,8 +1,6 @@
-mod gated_sae_decoder_heaviside_contract;
 mod sae_1026_tiny_toy_parity;
 mod sae_arrow_schur_large_scale;
 mod sae_audit_is_invoked;
-mod sae_curvature_estimand_sims;
 mod sae_ev_vs_k_frontier;
 mod sae_factored_frame_solve;
 mod sae_manifold_circle_d2_ridge0_fits;

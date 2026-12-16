@@ -2,20 +2,20 @@
 //!
 //! The dense seed's `K×N×D` PCA tensor and `N×K` routing matrix are not valid
 //! representations when only `s = top_k` atoms exist in each row's local
-//! problem. This module consumes the typed front-door admission, routes the rows by
-//! a sparse dictionary fit ([`crate::dictionary`]) and constructs
+//! problem. This module consumes the typed front-door admission, takes each row's atoms
+//! from a sparse dictionary of blocks ([`super::support_blocks`]) and constructs
 //! [`SaeAssignmentState`] directly with heterogeneous, unpadded coordinate blocks.
 
 use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
-use crate::dictionary::{DictionaryConfig, EMPTY};
 use crate::front_door::{SaeFitAdmission, SaeFitLane};
-use faer::Side;
-use gam_linalg::faer_ndarray::{FaerEigh, fast_ata, fast_atb};
+use gam_linalg::faer_ndarray::{fast_ata, fast_atb};
 use gam_linalg::utils::splitmix64_hash;
+use gam_terms::latent::LatentManifold;
 use ndarray::{Array1, Array2, Array3, ArrayView2, Axis, s};
 use rayon::prelude::*;
 use std::f64::consts::TAU;
 
+use super::support_blocks::{eigen, route, whiten};
 use super::{
     SaeAtomBasisKind, SaeManifoldAtom, SaeReferenceRoughness, sae_atom_basis_kind_from_str,
     sae_build_atom_plans, sae_build_padded_basis_stacks, sae_pick_duchon_center_indices,
@@ -62,8 +62,7 @@ pub struct SaeSupportTermSeedReport {
 fn planner_design_rows(kind: &SaeAtomBasisKind) -> usize {
     if matches!(
         kind,
-        SaeAtomBasisKind::Duchon
-            | SaeAtomBasisKind::Linear
+        SaeAtomBasisKind::Linear
             | SaeAtomBasisKind::EuclideanPatch
             | SaeAtomBasisKind::Poincare
     ) {
@@ -109,6 +108,15 @@ fn effective_atom(
                 ));
             }
             2
+        }
+        // No penalty reaches the constant and linear rows of its decoder, so its coordinate can
+        // shrink for ever while they grow: the fit stays, the prior falls, and no state is a
+        // minimum.
+        SaeAtomBasisKind::Duchon => {
+            return Err(format!(
+                "build_sae_support_seed: atom {atom}: a Duchon atom has no scale of its own; use \
+                 'euclidean'"
+            ));
         }
         SaeAtomBasisKind::Cylinder | SaeAtomBasisKind::FiniteSet => {
             return Err(format!(
@@ -197,9 +205,7 @@ pub fn sae_support_effective_atom_dims(
 
 /// The minimum-norm solution of `gram · x = rhs` over the modes of `gram` above its rounding.
 fn solve_resolved(gram: &Array2<f64>, rhs: &Array2<f64>) -> Result<Array2<f64>, String> {
-    let (values, vectors) = gram
-        .eigh(Side::Lower)
-        .map_err(|error| format!("support seed eigensystem: {error}"))?;
+    let (values, vectors) = eigen(gram)?;
     let largest = values.iter().fold(0.0_f64, |largest, value| largest.max(*value));
     let floor = largest * f64::EPSILON * gram.nrows() as f64;
     let mut modes = vectors.t().dot(rhs);
@@ -219,20 +225,74 @@ fn embedded_width(spec: &SaeAssignmentAtomSpec) -> usize {
         .sum()
 }
 
+/// `width` columns of codes for each guess at where one of the closed shapes lies that whitened
+/// rows share.
+///
+/// The points of a circle or an ellipsoid have a quadratic function in common. So the quadratic
+/// functions of a row that vary least are sums of those of the shapes that all rows share, and
+/// each shape spans eigenvectors of such a sum. The first `functions` of them are read. There
+/// must be fewer quadratic functions than rows, or some are constant by chance.
+fn closed_starts(
+    white: &Array2<f64>,
+    width: usize,
+    functions: usize,
+) -> Result<Vec<Array2<f64>>, String> {
+    let (n, mut axes) = white.dim();
+    while axes * (axes + 1) / 2 >= n {
+        axes -= 1;
+    }
+    let pairs = (0..axes)
+        .flat_map(|a| (a..axes).map(move |b| (a, b)))
+        .collect::<Vec<_>>();
+    let weight = |(a, b): (usize, usize)| if a == b { 1.0 } else { 2.0_f64.sqrt() };
+    let mut products = Array2::<f64>::zeros((n, pairs.len()));
+    for (mut column, &(a, b)) in products.columns_mut().into_iter().zip(&pairs) {
+        column.assign(&(&white.column(a) * &white.column(b) * weight((a, b))));
+        let mean = column.sum() / n as f64;
+        column -= mean;
+    }
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (_, vectors) = eigen(&fast_ata(&products))?;
+    let mut starts = Vec::new();
+    for vector in vectors.columns().into_iter().take(functions) {
+        let mut function = Array2::<f64>::zeros((axes, axes));
+        for (&(a, b), &value) in pairs.iter().zip(vector) {
+            function[[a, b]] = value / weight((a, b));
+            function[[b, a]] = function[[a, b]];
+        }
+        let (values, directions) = eigen(&function)?;
+        let codes = white.slice(s![.., ..axes]).dot(&directions)
+            * &values.mapv(|value| value.abs().sqrt());
+        for from_top in [true, false] {
+            starts.push(Array2::from_shape_fn((n, width), |(row, column)| {
+                let place = column % axes;
+                codes[[row, if from_top { axes - 1 - place } else { place }]]
+            }));
+        }
+    }
+    Ok(starts)
+}
+
 /// One atom's start coordinates on the rows that selected it, one row each, taken on what the
 /// atoms before it leave of those rows; what this atom explains is then removed from them.
 ///
-/// From `codes`, one row each, it alternates between the least-squares linear image of the
+/// From a set of codes, one row each, it alternates between the least-squares linear image of the
 /// embedded coordinates ([`embedded_width`]) and the coordinates the rows' codes in that image
-/// give, while the image explains more. Where circles share all their rows, any plane in their
-/// span fits as well as theirs. In a plane that mixes them the codes' radius varies, so reading
-/// the angle strengthens whichever circle leads, and the plane settles on that one.
+/// give, while the image explains more.
+///
+/// Where shapes share all their rows, the directions that vary most mix them: two elongated
+/// circles vary most along the long axis of each. So a closed shape is looked for in whitened
+/// rows. There every direction counts the same, and coordinates explain most when they are those
+/// of one shape. Besides `codes` it is started from [`closed_starts`], and the best end counts.
 fn start_coordinates(
     residual: &mut Array2<f64>,
     rows: &[usize],
     codes: ArrayView2<'_, f64>,
     kind: &SaeAtomBasisKind,
     spec: &SaeAssignmentAtomSpec,
+    support_k: usize,
 ) -> Result<Array2<f64>, String> {
     if rows.is_empty() {
         return Ok(Array2::zeros((0, spec.latent_dim)));
@@ -242,6 +302,7 @@ fn start_coordinates(
         .map(|axis| axis_periods.get(axis).copied().flatten())
         .collect::<Vec<_>>();
     let width = embedded_width(spec);
+    let sphere = matches!(spec.manifold, LatentManifold::Sphere { .. });
     let read = |codes: &Array2<f64>| {
         let mut coords = Array2::<f64>::zeros((rows.len(), spec.latent_dim));
         let mut column = 0;
@@ -256,7 +317,8 @@ fn start_coordinates(
             } else {
                 column += 1;
                 let rms = (code.dot(&code) / rows.len() as f64).sqrt();
-                let along = if rms > 0.0 { &code / rms } else { code.to_owned() };
+                // The length of a sphere's point is set below, from all axes together.
+                let along = if rms > 0.0 && !sphere { &code / rms } else { code.to_owned() };
                 if matches!(kind, SaeAtomBasisKind::Mobius) {
                     along.mapv(f64::tanh)
                 } else {
@@ -295,111 +357,58 @@ fn start_coordinates(
     own -= &mean;
     // The codes along their principal axes, strongest first; an atom that needs more columns
     // than the block had starts from the same ones again.
-    let (_, axes) = codes
-        .t()
-        .dot(&codes)
-        .eigh(Side::Lower)
-        .map_err(|error| format!("support seed codes: {error}"))?;
+    let (_, axes) = eigen(&codes.t().dot(&codes))?;
     let along = codes.dot(&axes);
-    let mut coords = read(&Array2::from_shape_fn((rows.len(), width), |(row, column)| {
+    let mut starts = vec![Array2::from_shape_fn((rows.len(), width), |(row, column)| {
         along[[row, along.ncols() - 1 - column % along.ncols()]]
-    }));
-    let mut best: Option<(f64, Array2<f64>, Array2<f64>)> = None;
-    loop {
-        let mut embedded = embed(&coords);
+    })];
+    let circles = periods.iter().flatten().count();
+    let closed = circles > 0 || sphere;
+    let white = if closed { whiten(&own, support_k * width)? } else { Array2::zeros((0, 0)) };
+    let seen = if white.ncols() > 0 {
+        starts.extend(closed_starts(&white, width, support_k * circles.max(1))?);
+        white
+    } else {
+        own.clone()
+    };
+    let image_of = |coords: &Array2<f64>, seen: &Array2<f64>| -> Result<_, String> {
+        let mut embedded = embed(coords);
         let center = embedded.sum_axis(Axis(0)) / rows.len() as f64;
         embedded -= &center;
-        let cross = fast_atb(&embedded, &own);
+        let cross = fast_atb(&embedded, seen);
         let image = solve_resolved(&fast_ata(&embedded), &cross)?;
         let explained = (&image * &cross).sum();
-        let improved = best
-            .as_ref()
-            .is_none_or(|(before, _, _)| explained > before * (1.0 + f64::EPSILON.sqrt()));
-        if !improved {
-            break;
+        Ok((embedded, center, image, explained))
+    };
+    let mut best = None::<(f64, Array2<f64>)>;
+    for start in starts {
+        let mut coords = read(&start);
+        let mut reached = 0.0_f64;
+        loop {
+            let (_, center, image, explained) = image_of(&coords, &seen)?;
+            if !explained.is_finite() {
+                break;
+            }
+            if best.as_ref().is_none_or(|(most, _)| explained > *most) {
+                best = Some((explained, coords));
+            }
+            if explained <= reached * (1.0 + f64::EPSILON.sqrt()) {
+                break;
+            }
+            reached = explained;
+            let codes = solve_resolved(&image.dot(&image.t()), &image.dot(&seen.t()))?;
+            coords = read(&(&codes.t() + &center));
         }
-        let codes = solve_resolved(&image.dot(&image.t()), &image.dot(&own.t()))?;
-        best = Some((explained, coords, embedded.dot(&image)));
-        coords = read(&(&codes.t() + &center));
     }
-    let (_, coords, fitted) = best.expect("the first image is always kept");
+    let (_, coords) = best.ok_or("support seed: no start is finite")?;
+    let (embedded, _, image, _) = image_of(&coords, &own)?;
+    let fitted = embedded.dot(&image);
     for (index, &row) in rows.iter().enumerate() {
         let mut left = residual.row_mut(row);
         left -= &mean;
         left -= &fitted.row(index);
     }
     Ok(coords)
-}
-
-/// Which atoms each row starts with, and its codes on them.
-struct Routes {
-    /// `N × support_k`, distinct in each row.
-    support: Array2<u32>,
-    /// `N × (support_k · block_size)`.
-    values: Array2<f64>,
-    block_size: usize,
-}
-
-/// Start each atom from one block of a sparse dictionary of subspaces, wide enough for the
-/// atoms' embedded coordinates: a curved atom lies in the span of its linear image, and the
-/// dictionary fit finds which rows share one. The rows are scaled to unit variance, so the
-/// units of the target do not change what it finds.
-///
-/// A row that fewer atoms explain exactly takes the least used ones for the rest.
-fn route(
-    request: &SaeSupportSeedRequest<'_>,
-    atom_specs: &[SaeAssignmentAtomSpec],
-) -> Result<Routes, String> {
-    let (n_obs, output_dim) = request.target.dim();
-    let k_atoms = atom_specs.len();
-    let mean = request.target.sum_axis(Axis(0)) / n_obs as f64;
-    let centred = &request.target - &mean;
-    let energy = centred.iter().map(|value| value * value).sum::<f64>();
-    let scale = (energy / centred.len() as f64).sqrt();
-    if !(scale.is_finite() && scale > 0.0) {
-        return Err(format!(
-            "build_sae_support_seed: the target must be finite and vary between rows; its \
-             standard deviation is {scale}"
-        ));
-    }
-    let rows = centred.mapv(|value| (value / scale) as f32);
-    let blocks = k_atoms.min(n_obs);
-    let widest = atom_specs.iter().map(embedded_width).max().unwrap_or(1);
-    let block_size = widest.min(output_dim).min(n_obs / blocks);
-    let fit = crate::dictionary::fit(
-        &rows.view(),
-        &DictionaryConfig {
-            seed: request.random_state,
-            ..DictionaryConfig::new(blocks, block_size, request.support_k.min(blocks))
-        },
-    )?;
-    let mut uses = vec![0usize; k_atoms];
-    for &block in fit.codes.support.iter().filter(|&&block| block != EMPTY) {
-        uses[block as usize] += 1;
-    }
-    let mut support = Array2::from_elem((n_obs, request.support_k), EMPTY);
-    let mut values = Array2::zeros((n_obs, request.support_k * block_size));
-    support.slice_mut(s![.., ..fit.codes.support.ncols()]).assign(&fit.codes.support);
-    values
-        .slice_mut(s![.., ..fit.codes.values.ncols()])
-        .assign(&fit.codes.values.mapv(f64::from));
-    for mut support in support.outer_iter_mut() {
-        for slot in 0..support.len() {
-            if support[slot] == EMPTY {
-                let atom = (0..k_atoms)
-                    .filter(|&atom| !support.iter().any(|&taken| taken == atom as u32))
-                    .min_by_key(|&atom| uses[atom])
-                    .ok_or("build_sae_support_seed: support_k exceeds the number of atoms")?;
-                support[slot] = atom as u32;
-                uses[atom] += 1;
-            }
-        }
-    }
-    Ok(Routes {
-        support,
-        values,
-        block_size,
-    })
 }
 
 /// Construct the canonical TopK cold start without allocating a
@@ -456,65 +465,33 @@ pub fn build_sae_support_seed(
         ));
     }
 
-    let supports = route(&request, &atom_specs)?;
-    let mut atom_rows = vec![Vec::<usize>::new(); k_atoms];
-    let mut atom_codes = vec![Vec::<f64>::new(); k_atoms];
-    for (row, support) in supports.support.outer_iter().enumerate() {
-        let codes = supports.values.row(row);
-        for (&atom, codes) in support.iter().zip(codes.exact_chunks(supports.block_size)) {
-            atom_rows[atom as usize].push(row);
-            atom_codes[atom as usize].extend(codes);
-        }
-    }
-    let mut indices = supports
-        .support
-        .outer_iter()
-        .map(|support| support.to_vec())
+    let width = atom_specs.iter().map(embedded_width).max().unwrap_or(1);
+    let routes = route(request.target, k_atoms, width, request.support_k, request.random_state)?;
+    // An atom that no row uses would only add a decoder that nothing determines.
+    let retained_atom_indices = (0..k_atoms)
+        .filter(|&atom| !routes.rows[atom].is_empty())
         .collect::<Vec<_>>();
     let mut residual = request.target.to_owned();
-    let starts = (0..k_atoms)
-        .map(|atom| {
-            let shape = (atom_rows[atom].len(), supports.block_size);
-            start_coordinates(
-                &mut residual,
-                &atom_rows[atom],
-                ArrayView2::from_shape(shape, &atom_codes[atom])
-                    .map_err(|error| error.to_string())?,
-                &atom_kinds[atom],
-                &atom_specs[atom],
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(residual);
-    let mut placed = vec![0usize; k_atoms];
-    let coords = indices
-        .iter()
-        .map(|support| {
-            let mut block = Vec::new();
-            for &atom in support {
-                let atom = atom as usize;
-                block.extend(starts[atom].row(placed[atom]));
-                placed[atom] += 1;
-            }
-            block
-        })
-        .collect::<Vec<Vec<f64>>>();
-    // A hard-support dictionary has no likelihood term for an atom that occurs
-    // in zero rows. Keeping such an atom would add an unidentifiable decoder
-    // block and a singular evidence direction. Remove it at the seed boundary
-    // and remap supports once, in ascending original-atom order.
-    let retained_atom_indices = (0..k_atoms)
-        .filter(|&atom| !atom_rows[atom].is_empty())
-        .collect::<Vec<_>>();
-    let mut remap = vec![usize::MAX; k_atoms];
-    for (new, &old) in retained_atom_indices.iter().enumerate() {
-        remap[old] = new;
-    }
-    for row in &mut indices {
-        for atom in row {
-            *atom = remap[*atom as usize] as u32;
+    let mut indices = vec![Vec::new(); n_obs];
+    let mut coords = vec![Vec::new(); n_obs];
+    for (place, &atom) in retained_atom_indices.iter().enumerate() {
+        let rows = &routes.rows[atom];
+        let codes = ArrayView2::from_shape((rows.len(), routes.block_size), &routes.codes[atom])
+            .map_err(|error| error.to_string())?;
+        let start = start_coordinates(
+            &mut residual,
+            rows,
+            codes,
+            &atom_kinds[atom],
+            &atom_specs[atom],
+            request.support_k,
+        )?;
+        for (&row, point) in rows.iter().zip(start.outer_iter()) {
+            indices[row].push(place as u32);
+            coords[row].extend(point);
         }
     }
+    drop(residual);
     let atom_specs = retained_atom_indices
         .iter()
         .map(|&atom| atom_specs[atom].clone())
@@ -530,10 +507,9 @@ pub fn build_sae_support_seed(
     let assignment = SaeAssignmentState::from_topk_support_heterogeneous(
         n_obs,
         retained_atom_indices.len(),
-        request.support_k,
+        request.support_k.min(retained_atom_indices.len()),
         atom_specs,
         indices,
-        vec![vec![1.0; request.support_k]; n_obs],
         coords,
     )?;
     Ok(SaeSupportSeedReport {
@@ -727,6 +703,61 @@ mod tests {
         admit_topk_manifold_with_budget(n, p, k, d, s, usize::MAX).expect("admitted")
     }
 
+    /// Two circles of independent phase in every row, drawn out in eight columns to half axes of
+    /// 1.9 by 0.4 and 1.7 by 0.2. The plane of the two long axes varies more than either circle's
+    /// own, and one angle explains more of it than of a circle. Each atom must still start on one
+    /// circle, whatever codes it is given.
+    #[test]
+    fn elongated_circles_that_share_all_rows_start_apart() {
+        let (n, half_axes) = (240usize, [[1.9, 0.4], [1.7, 0.2]]);
+        let turns = [0.618_033_988_749_895, 0.754_877_666_246_693]
+            .map(|ratio| Array1::from_shape_fn(n, |row| TAU * (row as f64 * ratio).fract()));
+        // Orthogonal directions of eight columns.
+        let direction = |index: usize, column: usize| {
+            0.5 * (TAU * (column as f64 + 0.5) * (index + 1) as f64 / 16.0).cos()
+        };
+        let mut left = Array2::from_shape_fn((n, 8), |(row, column)| {
+            let noise = splitmix64_hash((8 * row + column) as u64) as f64 / u64::MAX as f64;
+            let signal = (0..2)
+                .map(|circle| {
+                    let (sine, cosine) = turns[circle][row].sin_cos();
+                    half_axes[circle][0] * cosine * direction(circle, column)
+                        + half_axes[circle][1] * sine * direction(circle + 2, column)
+                })
+                .sum::<f64>();
+            signal + 0.05 * (noise - 0.5)
+        });
+        let kind = SaeAtomBasisKind::Periodic;
+        let (_, spec) = effective_atom(1, &kind, 0).expect("circle");
+        let rows = (0..n).collect::<Vec<_>>();
+        let mut taken = Vec::new();
+        for atom in 0..2 {
+            let codes = Array2::from_shape_fn((n, 2), |(row, column)| left[[row, column]]);
+            let coords = start_coordinates(&mut left, &rows, codes.view(), &kind, &spec, 2)
+                .expect("start");
+            let agreement = turns.each_ref().map(|turns| {
+                [1.0, -1.0]
+                    .map(|sign| {
+                        let (mut along, mut across) = (0.0_f64, 0.0_f64);
+                        for (turn, coordinate) in turns.iter().zip(coords.column(0)) {
+                            let (sine, cosine) = (turn - sign * TAU * coordinate).sin_cos();
+                            along += cosine;
+                            across += sine;
+                        }
+                        along.hypot(across) / n as f64
+                    })
+                    .into_iter()
+                    .fold(0.0_f64, f64::max)
+            });
+            let circle = usize::from(agreement[1] > agreement[0]);
+            assert!(agreement[circle] > 0.98, "atom {atom}: {agreement:?}");
+            taken.push(circle);
+        }
+        assert_ne!(taken[0], taken[1]);
+        let rest = left.iter().map(|value| value * value).sum::<f64>() / left.len() as f64;
+        assert!(rest < 0.01, "{rest:.3e} of the rows' variance is left");
+    }
+
     /// The #2502 mixed portfolio, end to end through BOTH seed stages, in
     /// milliseconds. This is the micro-repro for the #2602 sphere seam: the
     /// sparse seed builds a 3-wide ambient state for a public-dim-2 sphere,
@@ -870,7 +901,6 @@ pub struct SaeSupportRehydrateRequest {
     pub support_k: usize,
     pub random_state: u64,
     pub support_indices: Vec<Vec<u32>>,
-    pub support_values: Vec<Vec<f64>>,
     pub coords: Vec<Vec<f64>>,
     pub decoder_blocks: Vec<Array2<f64>>,
 }
@@ -914,7 +944,6 @@ pub fn rehydrate_sae_support_term(
         request.support_k,
         atom_specs,
         request.support_indices,
-        request.support_values,
         request.coords,
     )?;
     let seeded = build_sae_support_term_seed(SaeSupportTermSeedRequest {

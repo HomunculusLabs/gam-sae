@@ -43,9 +43,6 @@ use rayon::prelude::*;
 use statrs::function::gamma::ln_gamma;
 use std::f64::consts::{PI, TAU};
 
-mod codes;
-pub use codes::block_shapes;
-
 /// An EM fit ends when a pass adds less than this to the log likelihood. Verdicts turn on whole nats.
 const TOLERANCE: f64 = 1e-3;
 
@@ -469,31 +466,6 @@ enum Law {
 }
 
 impl Law {
-    /// `c` and `A` (row 0 and the other rows) and the noise variance that these points suggest.
-    fn start(self, points: ArrayView2<'_, f64>, moments: &Moments, q: usize) -> (Array2<f64>, f64) {
-        let (along, across) = moments.variances.split_at(q);
-        // A tenth of the shape's own variance as noise, or what its axes leave over.
-        let inside = 0.1 * along.iter().sum::<f64>() / q as f64;
-        let noise = inside.max(across.iter().sum::<f64>() / across.len().max(1) as f64);
-        let mut map = Array2::<f64>::zeros((q + 1, points.ncols()));
-        map.row_mut(0).assign(&moments.mean);
-        for axis in 0..q {
-            let variance = (along[axis] - noise).max(0.01 * along[axis]);
-            let length = (variance * q as f64 / self.variance(q)).sqrt();
-            map.row_mut(axis + 1)
-                .assign(&(&moments.axes.column(axis) * length));
-        }
-        if self == Self::Exponential {
-            // The ray starts one standard deviation before the mean and runs towards the longer tail.
-            let along = (&points - &moments.mean).dot(&moments.axes.column(0));
-            let tail = along.iter().map(|t| t * t * t).sum::<f64>().signum();
-            let step = &map.row(1) * tail;
-            map.row_mut(0).scaled_add(-1.0, &step);
-            map.row_mut(1).assign(&step);
-        }
-        (map, noise)
-    }
-
     /// `E |u|²` about the law's own mean, summed over the `q` dimensions.
     fn variance(self, q: usize) -> f64 {
         match self {
@@ -595,43 +567,47 @@ impl Law {
     }
 }
 
-/// Fit `z = c + A u + σ ε` from the principal axes of the points, then with a cloud beside it, and keep the best. The
-/// likelihood has a maximum with the cloud around the shape and one with the cloud inside it, so there is a start for each.
+/// Fit `z = c + A u + σ ε` from the principal axes of the points, then once more with a cloud beside it, and keep the better.
 fn hidden_law(
     points: ArrayView2<'_, f64>,
     moments: &Moments,
     law: Law,
     q: usize,
 ) -> Result<Candidate, String> {
-    let (map, noise) = law.start(points, moments, q);
-    let (mut best, map, noise) =
+    let b = points.ncols();
+    let (along, across) = moments.variances.split_at(q);
+    // Start with a tenth of the shape's own variance as noise, or with what its axes leave over.
+    let inside = 0.1 * along.iter().sum::<f64>() / q as f64;
+    let noise = inside.max(across.iter().sum::<f64>() / across.len().max(1) as f64);
+    // Row 0 is c, the others are the columns of A.
+    let mut map = Array2::<f64>::zeros((q + 1, b));
+    map.row_mut(0).assign(&moments.mean);
+    for axis in 0..q {
+        let variance = (along[axis] - noise).max(0.01 * along[axis]);
+        let length = (variance * q as f64 / law.variance(q)).sqrt();
+        map.row_mut(axis + 1)
+            .assign(&(&moments.axes.column(axis) * length));
+    }
+    if law == Law::Exponential {
+        // The ray starts one standard deviation before the mean and runs towards the longer tail.
+        let along = (&points - &moments.mean).dot(&moments.axes.column(0));
+        let tail = along.iter().map(|t| t * t * t).sum::<f64>().signum();
+        let step = &map.row(1) * tail;
+        map.row_mut(0).scaled_add(-1.0, &step);
+        map.row_mut(1).assign(&step);
+    }
+    let (alone, map, noise) =
         trace(points, moments, law, map, noise, None)?.ok_or("a shape lost its points")?;
-    let around = Cloud {
+    let everywhere = Cloud {
         share: 0.5,
         mean: moments.mean.clone(),
         covariance: moments.covariance.clone(),
     };
-    let mut starts = vec![(map, noise, around)];
-    let (distance, _) = distances(points, &moments.mean, &moments.covariance)?;
-    let mut order: Vec<usize> = (0..distance.len()).collect();
-    order.sort_by(|&left, &right| distance[left].total_cmp(&distance[right]));
-    let outer = points.select(Axis(0), &order[order.len() / 2..]);
-    if let Ok(far) = Moments::of(outer.view()) {
-        let mut near = Array1::zeros(distance.len());
-        for &row in &order[..order.len() / 2] {
-            near[row] = 1.0;
-        }
-        let (map, noise) = law.start(outer.view(), &far, q);
-        starts.push((map, noise, Cloud::of(points, &near, noise)?));
-    }
-    for (map, noise, cloud) in starts {
-        if let Some((fitted, ..)) = trace(points, moments, law, map, noise, Some(cloud))?
-            && fitted.score > best.score
-        {
-            best = fitted;
-        }
-    }
-    Ok(best)
+    let accompanied = trace(points, moments, law, map, noise, Some(everywhere))?;
+    Ok(match accompanied {
+        Some((accompanied, ..)) if accompanied.score > alone.score => accompanied,
+        _ => alone,
+    })
 }
 
 /// EM over the nodes of a law, from the given `c` and `A` (the rows of `map`) and noise variance. `None` when too few

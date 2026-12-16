@@ -739,7 +739,7 @@ impl SaeManifoldTerm {
     /// `prepared` ([`Self::prepare_softmax_row_jets`]), built once per state, so an
     /// apply gathers only the direction and contracts it. Re-deriving them per apply
     /// cost the high-p gauge-deflated circle's dense exact-A build (p = 512, 1537
-    /// probes) 125–228 ms per probe: the busy eu-stack samples of pool job 614715 sat
+    /// probes) 125–228 ms per probe: the busy eu-stack samples of one run sat
     /// in `SaeSoftmaxRowJetInput::from_source`, the zeroed row-jet schedule and the
     /// border outputs' copies.
     fn contracted_softmax_bilinear_hvp(

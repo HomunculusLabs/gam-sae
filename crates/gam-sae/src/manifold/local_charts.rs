@@ -53,11 +53,7 @@
 //! injectivity, and conditioning checks establish that the fitted geometry is
 //! well posed; they do not turn its orientation signs into population claims.
 //! Consequently this module exposes an explicitly observed sign-cocycle readout,
-//! never an [`crate::inference::atlas_holonomy::AtlasSignedEdge`] or an exact
-//! holonomy certificate. A promotable noisy-topology result must instead go
-//! through [`crate::inference::atlas_holonomy::AtlasHolonomyCertificate::gaussian_pca`],
-//! whose independent pilot/inference rows, population bounds, familywise level,
-//! and typed refusals supply the finite-sample authority. For a one-dimensional
+//! never an exact holonomy certificate. For a one-dimensional
 //! chart the orthogonal Procrustes factor is still exactly a `±1` scalar, so the
 //! observed transition uses the same orientation convention as
 //! [`super::chart_atlas::UnitSpeedChartTransition`].
@@ -2874,7 +2870,7 @@ mod tests {
     /// signed width must be monotone in the planted width, read on one sheet of the double
     /// cover. The seed's coordinates identify `(s, w)` with its deck twin `(s + 1, −w)`, so a row
     /// the cut at `s = 0` separates from its column's first row carries the other
-    /// representative, and its width is read negated. Job 1198326 measured column 0 of this band
+    /// representative, and its width is read negated. One run measured column 0 of this band
     /// straddling the cut: row 0 at `(0, 0.5595)`, its neighbours at `s ≈ 0.99` with the
     /// opposite sign. The same read on
     /// `cylinder_strip(60, 14)`, whose handedness is a coboundary, must refuse. A seed that read

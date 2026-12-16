@@ -338,7 +338,7 @@ fn add_observation_noise(target: &mut Array2<f64>, seed: u64, scale: f64) {
 /// That race must decide, and it must decide a 2-D sheet. Which sheet, flat patch or Duchon
 /// sheet, is not part of the claim.
 ///
-/// Measured at fad378bbf8 (probe job 1161391), on the six-coordinate grid:
+/// Measured at fad378bbf8, on the six-coordinate grid:
 /// - The circle is offered and loses: raw REML +311.5 against the Duchon sheet's −550.6.
 ///   Sphere, torus, Möbius, projective plane and Klein bottle all score positive.
 /// - The Duchon sheet beats the flat patch (−534.3) by 16.3, far above either's rounding

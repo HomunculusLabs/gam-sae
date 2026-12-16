@@ -308,11 +308,9 @@ pub(crate) fn ard_axis_prior_value_grad_fd_consistent() {
     }
 }
 
-/// Prior energy and line-search increments must remain resolved below the
-/// `sqrt(EPSILON)` scale. This is the regime where subtracting endpoint energies
-/// falsely turns a nonzero Newton decrease into zero.
+/// The prior energy must remain resolved below the `sqrt(EPSILON)` scale.
 #[test]
-pub(crate) fn ard_axis_prior_tiny_energy_and_increment_are_resolved() {
+pub(crate) fn ard_axis_prior_tiny_energy_is_resolved() {
     let alpha = 1.7_f64;
     let tiny = 1.0e-12;
     let periodic = ArdAxisPrior::eval(alpha, tiny, Some(std::f64::consts::TAU));
@@ -324,25 +322,6 @@ pub(crate) fn ard_axis_prior_tiny_energy_and_increment_are_resolved() {
     assert!(
         (periodic.value - quadratic_limit).abs() <= 1.0e-15 * quadratic_limit,
         "tiny periodic energy must retain its quadratic limit"
-    );
-
-    for &period in &[None, Some(std::f64::consts::TAU)] {
-        let from = 0.7_f64;
-        let to = from + tiny;
-        let delta = ArdAxisPrior::value_delta(alpha, from, to, period);
-        let first_order = ArdAxisPrior::eval(alpha, from, period).grad * (to - from);
-        assert!(delta.is_finite() && delta > 0.0);
-        assert!(
-            (delta - first_order).abs() <= 2.0e-12 * first_order.abs(),
-            "stable prior increment {delta:.17e} must agree with its local derivative {first_order:.17e}"
-        );
-    }
-
-    let period = 1.0_f64;
-    let across_cut = ArdAxisPrior::value_delta(alpha, period - tiny, tiny, Some(period));
-    assert!(
-        across_cut.abs() <= 1.0e-4 * alpha * tiny * tiny,
-        "equivalent points across the periodic cut must have the same energy"
     );
 }
 
@@ -2797,7 +2776,7 @@ pub(crate) fn planted_circle_focus_1744() {
 /// the flexible seed. Uses the same 0.95 threshold as the full sweep.
 #[test]
 pub(crate) fn planted_circle_ordered_beta_bernoulli_n40_sigma018_reaches_high_ev_1744() {
-    // Guarded job 558089 at 3aab85774 read seed EV 0.9647 and a certified final ρ of
+    // One run at 3aab85774 read seed EV 0.9647 and a certified final ρ of
     // (-30.000, [19.12], [[-11.77]]) with EV -0.0002. The log shows the outer path there.
     gam_runtime::test_support::install_diagnostic_logger();
     let assignment_mode = PlantedCircleAssignmentMode::OrderedBetaBernoulli;

@@ -94,28 +94,51 @@ fn a_planted_dictionary_is_found() {
     assert!(found >= 44, "found {found} of 48 atoms");
 }
 
+/// Planes that share rows, and planes of which a row holds one: there nothing overlaps,
+/// so a fit can only go wrong in which atoms it puts together.
 #[test]
 fn planted_subspaces_are_found() {
-    let (truth, rows) = planted(6000, 32, 24, 2, 2, 0.01);
-    let fitted = fit(&rows.view(), &config(24, 2, 2)).unwrap();
-    assert!(
-        fitted.explained_variance() > 0.97,
-        "{}",
-        fitted.explained_variance()
-    );
-    // Two planes agree when the squared overlaps of their bases sum to two.
-    let overlaps = truth.atoms.dot(&fitted.dictionary.atoms.t());
-    let found = overlaps
-        .exact_chunks((2, 48))
-        .into_iter()
-        .filter(|plane| {
-            plane
-                .exact_chunks((2, 2))
+    for (rows, width, blocks, active, enough) in [(6000, 32, 24, 2, 22), (600, 8, 4, 1, 4)] {
+        let (truth, rows) = planted(rows, width, blocks, 2, active, 0.01);
+        for seed in 0..4 {
+            let config = DictionaryConfig {
+                seed,
+                ..config(blocks, 2, active)
+            };
+            let fitted = fit(&rows.view(), &config).unwrap();
+            // Two planes agree when the squared overlaps of their bases sum to two.
+            let overlaps = truth.atoms.dot(&fitted.dictionary.atoms.t());
+            let found = overlaps
+                .exact_chunks((2, 2 * blocks))
                 .into_iter()
-                .any(|pair| pair.iter().map(|v| v * v).sum::<f32>() > 1.98)
-        })
-        .count();
-    assert!(found >= 22, "found {found} of 24 planes");
+                .filter(|plane| {
+                    plane
+                        .exact_chunks((2, 2))
+                        .into_iter()
+                        .any(|pair| pair.iter().map(|v| v * v).sum::<f32>() > 1.98)
+                })
+                .count();
+            let explained = fitted.explained_variance();
+            assert!(
+                explained > 0.97 && found >= enough,
+                "seed {seed}: explained {explained}, found {found} of {blocks} planes"
+            );
+        }
+    }
+}
+
+/// As many atoms as columns explain every row exactly, so nothing is left to start from.
+#[test]
+fn rows_that_are_explained_exactly_end_the_fit() {
+    let (_, rows) = planted(200, 4, 3, 2, 1, 0.0);
+    for (blocks, b, active) in [(1, 4, 1), (4, 1, 4), (3, 2, 3)] {
+        let fitted = fit(&rows.view(), &config(blocks, b, active)).unwrap();
+        let explained = fitted.explained_variance();
+        assert!(
+            explained > 1.0 - 1.0e-5,
+            "{blocks} blocks of {b}: {explained}"
+        );
+    }
 }
 
 #[test]
@@ -123,13 +146,13 @@ fn the_error_never_rises_and_is_the_error_of_the_returned_model() {
     let (_, rows) = planted(3000, 24, 40, 2, 3, 0.3);
     let config = config(60, 2, 3);
     let (mean, _) = moments(&rows.view()).unwrap();
-    let mut state = State::new(&rows.view(), &config, mean);
-    let errors = state.settle(&rows.view(), &config).unwrap();
-    for pair in errors.windows(2) {
-        assert!(pair[1] <= pair[0] * (1.0 + 1.0e-6), "{pair:?}");
+    let mut state = State::new(&rows.view(), mean, Array2::zeros((120, 24)), 1, 6, 0);
+    state.code(&rows.view()).unwrap();
+    for _ in 0..30 {
+        let gain = state.turn(&rows.view(), config.tolerance).unwrap();
+        assert!(gain >= -1.0e-6 * state.error, "{gain}");
     }
     let fitted = fit(&rows.view(), &config).unwrap();
-    assert!(fitted.error <= errors[errors.len() - 1]);
     let rebuilt = fitted.dictionary.reconstruct(&fitted.codes);
     let error: f64 = (&rows - &rebuilt)
         .iter()

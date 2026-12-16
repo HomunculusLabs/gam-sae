@@ -301,9 +301,9 @@ fn clamp_basin_rows_enter_the_dense_assignment_log_strength_trace_2333() {
 /// difference in `log_lambda_sparse` over frozen θ̂, on the rung's own discrete
 /// stratum, is the arbiter. Since b5bf5a390 the arrow rows carry the gate's concave
 /// remainder, so a row with a switched-on logit prices a clamp basin, and no rung of
-/// this straddling gate is basin-free (job 603114: all ten rows on every rung). The
+/// this straddling gate is basin-free (all ten rows on every rung). The
 /// rungs differ instead in how many reduced-Schur directions they price as basins
-/// (job 603114: 3, 1, 1, 1, 3, 2 and 4), which is what this ladder adds over the
+/// (3, 1, 1, 1, 3, 2 and 4), which is what this ladder adds over the
 /// single rung of `clamp_basin_price_derivative_matches_the_lane_value_2915`. The
 /// majorizer-operator trace on the same factor differentiates `B` and is the
 /// positive control, because a straddling gate carries a nonzero remainder `ΔC` on
@@ -655,8 +655,8 @@ fn ard_trace_dense_and_probes_agree_on_clamp_basin_rows_2914() {
 /// prints before the assertion.
 #[test]
 fn softmax_lane_channels_match_the_lane_value_on_clamp_basin_rows_2913() {
-    // Job 609221: in Softmax mode no rung of the fixture's logistic-target state
-    // factors (PerRowFactorFailed on row 3). Census job 629295: once the target is
+    // In Softmax mode no rung of the fixture's logistic-target state
+    // factors (PerRowFactorFailed on row 3). Once the target is
     // re-drawn under the Softmax assignments, the residual curvature vanishes, and at a
     // lower assignment strength the rungs price clamp-basin rows (log_ard = −3 at
     // sparse shift −4: rows [1, 4, 6] with 3 reduced-Schur basins).
@@ -789,7 +789,7 @@ fn softmax_lane_channels_match_the_lane_value_on_clamp_basin_rows_2913() {
             term
         };
         let adjoint = theta.t[state.cache.row_offsets[row] + position];
-        // Job 656665: this state's θ entries reach 1e3, and a single central difference
+        // This state's θ entries reach 1e3, and a single central difference
         // at h = 1e-5 carries 1.4e-5 to 5.6e-5 relative truncation. Richardson over
         // (2h, h) removes the O(h²) term, and on every correct entry it agreed with
         // production to 1e-10..3e-8.

@@ -6,7 +6,6 @@ python experiments/shape_rates.py [clouds without a shape per line] [clouds with
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 
 import numpy as np
 
@@ -70,32 +69,6 @@ def names(draw, rows, draws, salt):
     return found, rows * max(shape.gain for shape in shapes)
 
 
-def codes_of_noise(active, dictionaries, fitted):
-    """Shapes in the codes of 64 planes, `active` for each row of Gaussian noise.
-
-    The noise has 32 columns whose variances fall as 1/k. The planes are random, or `fitted`
-    to the noise. Returns the names for the codes as they are, those that `Dictionary.shapes`
-    gives, and the mean number of rows per plane.
-    """
-    raw, cleared, rows = Counter(), Counter(), []
-    for seed in range(dictionaries):
-        rng = np.random.default_rng([active, seed])
-        noise = rng.normal(size=(32000 // active, 32)) / np.sqrt(np.arange(1, 33))
-        sae = gam_sae.fit_dictionary(noise if fitted else noise[:500], 128, active=2 * active)
-        if not fitted:
-            planes = np.linalg.qr(rng.normal(size=(64, 32, 2)))[0]
-            decoder = planes.transpose(0, 2, 1).reshape(128, 32).astype(np.float32)
-            sae = replace(sae, decoder=decoder, mean=np.zeros(32, np.float32))
-        codes = sae.encode(noise)
-        for block, shape in sae.shapes(noise, false_positive_rate=RATE, seed=seed).items():
-            shown = codes.values[codes.blocks == block]
-            rows.append(len(shown))
-            cleared[shape.name] += 1
-            if raw.total() < 200:
-                raw[gam_sae.shape_of(shown, false_positive_rate=RATE, seed=seed).name] += 1
-    return raw, cleared, int(np.mean(rows))
-
-
 def report(what, rows, found, right):
     total = sum(found.values())
     others = {name: count for name, count in found.most_common() if name != right}
@@ -109,12 +82,6 @@ if __name__ == "__main__":
             found, margin = names(draw, rows, empty, salt)
             report(what, rows, found, "none")
             print(f"{'':38s} largest margin {margin:.1f} nats", flush=True)
-    for fitted in (False, True):
-        for active in (1, 4):
-            raw, cleared, rows = codes_of_noise(active, -(-empty // 64), fitted)
-            what = f"noise, {active} of 64 {'fitted' if fitted else 'random'} planes"
-            report(what + ", raw", rows, raw, "none")
-            report(what, rows, cleared, "none")
     for salt, (what, draw) in enumerate(SHAPES.items(), len(NONE)):
         for noise in (0.1, 0.2, 0.3, 0.5):
 

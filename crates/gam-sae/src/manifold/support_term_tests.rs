@@ -2,210 +2,11 @@
 //! line-count gate). The module is still `support_term::tests`.
 #![cfg(test)]
 
+use super::exact_arrow::{ExactHessian, least_shift, probe};
+use super::linearized::Modes;
 use super::*;
 use crate::assignment_state::SaeAssignmentAtomSpec;
 use ndarray::array;
-
-/// Three atoms of two bases over two channels, with every atom shared by two
-/// rows so the scatter has a real accumulation order to preserve.
-fn beta_operator_fixture() -> SupportBetaOperator {
-    let width = 2usize;
-    let basis_sizes = vec![2usize, 2, 2];
-    let beta_offsets = vec![0usize, 4, 8];
-    // Deliberately not round: partial sums of these are not exactly
-    // representable, so a reassociated sum would differ in the low bits.
-    let phi = |a: f64, b: f64| ndarray::Array1::from(vec![a, b]);
-    let mk = |offset: usize, a: f64, b: f64| SupportBasisBlock {
-        beta_offset: offset,
-        phi: phi(a, b),
-    };
-    let third = 1.0_f64 / 3.0;
-    let root = 2.0_f64.sqrt() / 7.0;
-    let rows = vec![
-        SupportLinearizedRow {
-            blocks: vec![mk(0, third, root), mk(4, -root, third * 0.5)],
-            jacobian: ndarray::Array2::zeros((1, 1)),
-        },
-        SupportLinearizedRow {
-            blocks: vec![mk(4, third * 1.7, -root), mk(8, root * 3.1, third)],
-            jacobian: ndarray::Array2::zeros((1, 1)),
-        },
-        SupportLinearizedRow {
-            blocks: vec![mk(0, -third * 0.9, root * 2.3), mk(8, third, -root)],
-            jacobian: ndarray::Array2::zeros((1, 1)),
-        },
-    ];
-    let mut atom_blocks: Vec<Vec<(u32, u32)>> = vec![Vec::new(); 3];
-    for (row_index, row) in rows.iter().enumerate() {
-        for (block_index, block) in row.blocks.iter().enumerate() {
-            let atom = beta_offsets
-                .iter()
-                .position(|&o| o == block.beta_offset)
-                .expect("offset belongs to an atom");
-            atom_blocks[atom].push((row_index as u32, block_index as u32));
-        }
-    }
-    let penalties = vec![
-        array![[2.0, -0.5], [-0.5, 1.25]],
-        array![[1.0, third], [third, 3.0]],
-        array![[0.75, 0.0], [0.0, 0.5]],
-    ];
-    SupportBetaOperator {
-        rows,
-        atom_blocks,
-        beta_offsets,
-        basis_sizes,
-        penalties,
-        lambda_smooth: vec![0.7, 1.9, third],
-        output_dim: width,
-        beta_dim: 12,
-    }
-}
-
-/// The serial sweep `apply` replaced, kept here as the reference the fan-out
-/// has to reproduce exactly.
-fn beta_operator_apply_serially(
-    op: &SupportBetaOperator,
-    vector: ndarray::ArrayView1<'_, f64>,
-    out: &mut Array1<f64>,
-) {
-    out.fill(0.0);
-    let mut output = vec![0.0; op.output_dim];
-    for row in &op.rows {
-        output.fill(0.0);
-        for block in &row.blocks {
-            for basis in 0..block.phi.len() {
-                let base = block.beta_offset + basis * op.output_dim;
-                for channel in 0..op.output_dim {
-                    output[channel] += block.phi[basis] * vector[base + channel];
-                }
-            }
-        }
-        for block in &row.blocks {
-            for basis in 0..block.phi.len() {
-                let base = block.beta_offset + basis * op.output_dim;
-                for channel in 0..op.output_dim {
-                    out[base + channel] += block.phi[basis] * output[channel];
-                }
-            }
-        }
-    }
-    for atom in 0..op.penalties.len() {
-        let lambda = op.lambda_smooth[atom];
-        let m = op.basis_sizes[atom];
-        let offset = op.beta_offsets[atom];
-        for left in 0..m {
-            for right in 0..m {
-                let weight = lambda * op.penalties[atom][[left, right]];
-                for channel in 0..op.output_dim {
-                    out[offset + left * op.output_dim + channel] +=
-                        weight * vector[offset + right * op.output_dim + channel];
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn beta_operator_fan_out_is_bit_identical_to_the_serial_sweep() {
-    let op = beta_operator_fixture();
-    let vector = Array1::from(
-        (0..12)
-            .map(|i| ((i as f64) * 0.37).sin() + (i as f64) / 7.0)
-            .collect::<Vec<f64>>(),
-    );
-
-    let mut expected = Array1::<f64>::zeros(12);
-    beta_operator_apply_serially(&op, vector.view(), &mut expected);
-    let mut actual = Array1::<f64>::zeros(12);
-    op.apply(vector.view(), &mut actual);
-
-    for index in 0..12 {
-        // EXACT: reassociating the sum would move the low bits, and moving
-        // them is precisely what this test exists to forbid.
-        assert_eq!(
-            actual[index].to_bits(),
-            expected[index].to_bits(),
-            "entry {index}: fan-out {} is not bit-identical to serial {}",
-            actual[index],
-            expected[index]
-        );
-    }
-    // Guard against a fixture that made the assertion trivial.
-    assert!(
-        expected.iter().any(|v| v.abs() > 1e-6),
-        "fixture produced an all-zero reference, so the comparison proves nothing"
-    );
-}
-
-#[test]
-fn beta_operator_fan_out_is_stable_across_repeated_application() {
-    // rayon may split the work differently between calls; the result must
-    // not depend on how it happened to schedule.
-    let op = beta_operator_fixture();
-    let vector = Array1::from((0..12).map(|i| 1.0 / (i as f64 + 1.3)).collect::<Vec<f64>>());
-    let mut first = Array1::<f64>::zeros(12);
-    op.apply(vector.view(), &mut first);
-    for _ in 0..8 {
-        let mut again = Array1::<f64>::zeros(12);
-        op.apply(vector.view(), &mut again);
-        for index in 0..12 {
-            assert_eq!(again[index].to_bits(), first[index].to_bits());
-        }
-    }
-}
-
-#[test]
-fn beta_operator_blocks_diagonal_and_dense_match_column_probes() {
-    // #2576: the block-Jacobi build reads these instead of probing `apply`, so
-    // they must equal the probed columns. They add the same terms in the same
-    // order, so the comparison is exact.
-    use gam_solve::arrow_schur::{BetaBlockId, BetaPenaltyOp};
-    let op = beta_operator_fixture();
-    let k = op.beta_dim;
-    let mut probed = Array2::<f64>::zeros((k, k));
-    for column in 0..k {
-        let mut unit = Array1::<f64>::zeros(k);
-        unit[column] = 1.0;
-        let mut applied = Array1::<f64>::zeros(k);
-        op.apply(unit.view(), &mut applied);
-        probed.column_mut(column).assign(&applied);
-    }
-    let mut diagonal = vec![0.0_f64; k];
-    op.diagonal(&mut diagonal);
-    for index in 0..k {
-        assert_eq!(diagonal[index], probed[[index, index]], "diagonal entry {index}");
-    }
-    // Each atom's own range, then one range that spans atoms 0, 1 and 2.
-    let ranges = vec![0..4, 4..8, 8..12, 2..10];
-    for id in 0..ranges.len() {
-        let range = ranges[id].clone();
-        let width = range.end - range.start;
-        let mut block = Array2::<f64>::zeros((width, width));
-        op.block(BetaBlockId(id), &ranges, &mut block);
-        for bi in 0..width {
-            for bj in 0..width {
-                assert_eq!(
-                    block[[bi, bj]],
-                    probed[[range.start + bi, range.start + bj]],
-                    "range {range:?} entry ({bi}, {bj})"
-                );
-            }
-        }
-    }
-    let dense = op.to_dense();
-    for i in 0..k {
-        for j in 0..k {
-            assert_eq!(dense[[i, j]], probed[[i, j]], "dense entry ({i}, {j})");
-        }
-    }
-    // The spanning range has to hold a cross-atom coupling, or it checks
-    // nothing the per-atom ranges do not.
-    assert!(
-        (2..4).any(|i| (4..10).any(|j| probed[[i, j]] != 0.0)),
-        "fixture has no cross-atom coupling inside the spanning range"
-    );
-}
 
 /// `S` is rank 2 with null direction `e3`; `G` is full rank.
 fn penalized_solve_fixture() -> (Array2<f64>, Array2<f64>, Array2<f64>) {
@@ -215,69 +16,48 @@ fn penalized_solve_fixture() -> (Array2<f64>, Array2<f64>, Array2<f64>) {
     (gram, penalty, rhs)
 }
 
+/// A penalty of the strength that a search reaches when the data show no bend leaves the
+/// coefficients it does not reach to the data, and takes the others to zero.
 #[test]
-fn penalized_solve_survives_the_smoothing_fellner_schall_actually_produces() {
+fn decoder_modes_solve_under_a_penalty_sixteen_orders_above_the_data() {
     let (gram, penalty, rhs) = penalized_solve_fixture();
-    // The magnitude Fellner-Schall reaches when an atom's roughness goes to
-    // zero -- the ladder picking the linear rung, not a divergence.
-    let lambda = 2.2e16;
-
-    // The old route: assemble `G + lambda*S` and solve it. This must FAIL,
-    // or the fix below is answering a question nobody asked.
-    let mut assembled = &penalty * lambda;
-    assembled += &gram;
-    let assembled_result = SaeSupportSparseTerm::solve_psd_minimum_norm(
-        &assembled,
-        &rhs,
-        "assembled",
-    );
-    assert!(
-        assembled_result.is_err(),
-        "assembling G + lambda*S was expected to lose null(S) to its own rank floor, \
-         but it returned {assembled_result:?}"
-    );
-
-    let solved = SaeSupportSparseTerm::solve_penalized_normal_equations(
-        &gram, &penalty, lambda, &rhs, "penalized",
-    )
-    .expect("the lambda-free scaling must solve what the assembled matrix could not");
-
-    // Exact limit, by hand: the penalty annihilates everything outside
-    // null(S) = span(e3), so beta = e3 * (rhs_3 / G_33) = e3 * 3/2.
-    assert!(solved[[0, 0]].abs() < 1e-9, "range(S) must be driven to zero, got {}", solved[[0, 0]]);
-    assert!(solved[[1, 0]].abs() < 1e-9, "range(S) must be driven to zero, got {}", solved[[1, 0]]);
-    assert!(
-        (solved[[2, 0]] - 1.5).abs() < 1e-9,
-        "null(S) must keep its unpenalised least squares value 1.5, got {}",
-        solved[[2, 0]]
-    );
+    let modes = Modes::of(&(&gram + &(&penalty * 2.2e16)), 5).expect("modes");
+    assert!(modes.zero_directions().is_empty());
+    let solved = modes.solve(&rhs);
+    // `null(S)` is the last axis, so what is left there is `rhs₃ / G₃₃`.
+    for (value, expected) in solved.iter().zip([0.0, 0.0, 1.5]) {
+        assert!((value - expected).abs() < 1.0e-9, "{solved:?}");
+    }
 }
 
 #[test]
-fn penalized_solve_agrees_with_the_assembled_matrix_where_that_is_conditioned() {
+fn decoder_modes_solve_as_a_factorization_and_find_what_changes_nothing() {
     let (gram, penalty, rhs) = penalized_solve_fixture();
-    // Stability at 1e16 is worthless if it moved the answer at lambdas that
-    // were never in trouble.
-    for lambda in [0.0, 1e-3, 1.0, 25.0, 1e4] {
-        let mut assembled = &penalty * lambda;
-        assembled += &gram;
-        let reference =
-            SaeSupportSparseTerm::solve_psd_minimum_norm(&assembled, &rhs, "reference")
-                .expect("well-conditioned assembled solve");
-        let solved = SaeSupportSparseTerm::solve_penalized_normal_equations(
-            &gram, &penalty, lambda, &rhs, "penalized",
-        )
-        .expect("well-conditioned scaled solve");
-        for index in 0..3 {
-            let gap = (solved[[index, 0]] - reference[[index, 0]]).abs();
+    for lambda in [0.0, 1.0e-3, 1.0, 25.0, 1.0e4] {
+        let matrix = &gram + &(&penalty * lambda);
+        let expected = matrix
+            .cholesky(Side::Lower)
+            .expect("positive definite")
+            .solvevec(&rhs.column(0).to_owned());
+        let solved = Modes::of(&matrix, 5).expect("modes").solve(&rhs);
+        for (value, expected) in solved.iter().zip(&expected) {
             assert!(
-                gap < 1e-9 * reference[[index, 0]].abs().max(1.0),
-                "lambda={lambda} entry {index}: scaled {} vs assembled {}",
-                solved[[index, 0]],
-                reference[[index, 0]]
+                (value - expected).abs() < 1.0e-9 * expected.abs().max(1.0),
+                "lambda {lambda}: {value} and {expected}"
             );
         }
     }
+    // Two columns that are always equal: only their sum shows.
+    let shared = array![[4.0, 4.0, 1.0], [4.0, 4.0, 1.0], [1.0, 1.0, 1.0e9]];
+    let modes = Modes::of(&shared, 5).expect("modes");
+    let zero = modes.zero_directions();
+    assert_eq!(zero.len(), 1);
+    let sign = zero[0][0].signum();
+    for (value, expected) in zero[0].iter().zip([0.5_f64.sqrt(), -(0.5_f64.sqrt()), 0.0]) {
+        assert!((sign * value - expected).abs() < 1.0e-12, "{:?}", zero[0]);
+    }
+    let solved = modes.solve(&array![[8.0], [8.0], [2.0]]);
+    assert!((solved[[0, 0]] - 1.0).abs() < 1.0e-9 && (solved[[1, 0]] - 1.0).abs() < 1.0e-9);
 }
 use std::sync::Arc;
 
@@ -305,23 +85,21 @@ fn atom(
     .with_basis_second_jet(evaluator)
 }
 
-/// #2469: a frozen-decoder sweep that moves no coordinate while the certificate fails
-/// repeats forever, so the solve refuses instead of sweeping on. One row on a linear
-/// chart with slope `1.6e-8` sits at `t = 0` against target `1.3`, with no prior. Its
-/// gradient, `1.3 · 1.6e-8 ≈ 2.1e-8`, is above the certificate's bar
-/// `tol · max(1, |f|) = tol` (|f| = 0.845, tol ≈ 1.49e-8) and at or below the row skip's
-/// `tol · (1 + |f|)`, so every sweep skips the row and the second sweep proves the stall.
+/// A steep line whose two outputs pull the coordinate in opposite directions. What is left of
+/// the gradient, about `1e8 · 1e-15`, is above the tolerance but below the rounding of the two
+/// terms it is the difference of, so no step can be shown to help. Such a row is as solved as it
+/// can be. It must not turn into an error, which would take every other row of the call with it.
 #[test]
-fn frozen_decoder_solve_refuses_a_motionless_sweep_2469() {
+fn frozen_decoder_solve_keeps_a_row_no_step_can_improve_2469() {
     let evaluator: Arc<dyn SaeBasisSecondJet> =
         Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
     let atoms = vec![atom(
-        "motionless-line",
+        "steep-line",
         SaeAtomBasisKind::Linear,
         1,
         evaluator,
         &[0.0],
-        array![[0.0], [1.6e-8]],
+        array![[0.0, 0.0], [1.0e8, 1.0e8]],
     )];
     let state = SaeAssignmentState::from_topk_support_heterogeneous(
         1,
@@ -329,322 +107,70 @@ fn frozen_decoder_solve_refuses_a_motionless_sweep_2469() {
         1,
         vec![SaeAssignmentAtomSpec::euclidean(1)],
         vec![vec![0]],
-        vec![vec![1.0]],
         vec![vec![0.0]],
     )
     .expect("state");
     let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let target = array![[1.3_f64]];
-    let ard = vec![vec![0.0_f64]];
+    let target = array![[1.0_f64, -1.0 + 1.0e-15]];
     let tolerance = term.fixed_point_tolerance();
-    let error = term
-        .solve_coordinates_fixed_decoder(target.view(), &ard, tolerance, 1.0)
-        .expect_err("a row the sweep never moves cannot certify");
-    assert!(
-        error.contains("stalled at sweep 2"),
-        "the second motionless sweep proves the stall; got: {error}"
-    );
+    let gradient = 1.0e8 * (target[[0, 0]] + target[[0, 1]]);
+    assert!(gradient > 2.0 * tolerance, "the row must miss the tolerance; gradient {gradient:.3e}");
+    term.solve_coordinates(target.view(), &[vec![0.0]])
+        .expect("a row at the limit of its rounding is solved");
+    assert_eq!(term.assignment.coords_row(0), [0.0]);
 }
 
-/// #2469 (SPEC rule 23): the frozen-decoder solve has no sweep budget. One row on a
-/// linear chart, decode `f(t) = t`, starts at `t = 0` against target `4`, and a trust
-/// radius of `1e-2` moves it at most `1e-2` per sweep. It cannot come near the
-/// minimizer before sweep 400, so it must certify well past the 256 sweeps the engine
-/// budget used to allow.
+/// The width of a Möbius band ends at 1. With this decoder its image is a disc of radius 1. A
+/// row beyond the rim must come to rest on it, at the angle nearest to the row, and must not
+/// count what still pulls it outward. A row inside must leave the rim.
 #[test]
-fn frozen_decoder_solve_certifies_a_slow_row_past_256_sweeps_2469() {
+fn a_coordinate_stops_at_the_end_of_its_interval_and_leaves_it_again() {
     let evaluator: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
+        Arc::new(crate::basis::MobiusHarmonicEvaluator::new(1, 1).expect("band"));
+    // The basis is `1`, `w sin πs` and `w cos πs`.
     let atoms = vec![atom(
-        "slow-line",
-        SaeAtomBasisKind::Linear,
-        1,
+        "band",
+        SaeAtomBasisKind::Mobius,
+        2,
         evaluator,
-        &[0.0],
-        array![[0.0], [1.0]],
+        &[0.0, 0.0],
+        array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
     )];
     let state = SaeAssignmentState::from_topk_support_heterogeneous(
+        2,
         1,
         1,
-        1,
-        vec![SaeAssignmentAtomSpec::euclidean(1)],
-        vec![vec![0]],
-        vec![vec![1.0]],
-        vec![vec![0.0]],
-    )
-    .expect("state");
-    let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let target = array![[4.0_f64]];
-    let ard = vec![vec![1.0e-6_f64]];
-    let tolerance = term.fixed_point_tolerance();
-    let report = term
-        .solve_coordinates_fixed_decoder(target.view(), &ard, tolerance, 1.0e-2)
-        .expect("a row that crawls without stalling must certify");
-    assert!(report.recurred, "the solve returns only a recurred state");
-    assert!(
-        report.iterations > 256,
-        "a row limited to 1e-2 per sweep needs over 400 sweeps to reach t near 4; \
-         certified at sweep {}",
-        report.iterations
-    );
-}
-
-/// #2576: where the evidence lane takes the dense reduced Schur's complete spectrum, the
-/// profile adjoint's majorizer inverse folds over the bundle's vectors instead of running
-/// a √ε CG. The fold is that inverse only if the bundle priced the SAME reduced Schur the
-/// adjoint eliminates against: one assembled system and the same undamped row factors.
-/// On a resolved positive definite fixture the fold must solve the majorizer arrow
-/// `B x = r` to the backward error of a backward-stable dense solve, `dim²·ε` (the γ bound
-/// of the Householder tridiagonalisation the eigensystem rests on). A bundle priced at
-/// another λ, a stale operator, must miss that bar by orders of magnitude, or the bar
-/// discriminates nothing.
-#[test]
-fn majorizer_inverse_folds_the_dense_spectrum_bundle_into_the_arrow_inverse_2576() {
-    let periodic: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(PeriodicHarmonicEvaluator::new(3).expect("periodic"));
-    let patch: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(EuclideanPatchEvaluator::new(2, 1).expect("patch"));
-    let atoms = vec![
-        atom(
-            "circle",
-            SaeAtomBasisKind::Periodic,
-            1,
-            periodic,
-            &[0.05],
-            array![[0.2, -0.3], [1.1, 0.4], [-0.4, 0.9]],
-        ),
-        atom(
-            "plane",
-            SaeAtomBasisKind::Linear,
-            2,
-            patch,
-            &[0.1, -0.2],
-            array![[0.3, 0.1], [2.0, -0.7], [-1.0, 1.3]],
-        ),
-    ];
-    let specs = vec![
-        SaeAssignmentAtomSpec {
-            latent_dim: 1,
-            manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
+        vec![SaeAssignmentAtomSpec {
+            latent_dim: 2,
+            manifold: SaeAtomBasisKind::Mobius.latent_manifold(2),
             retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
-        },
-        SaeAssignmentAtomSpec::euclidean(2),
-    ];
-    // Rows fire both atoms, the circle alone, or the plane alone, so both constant
-    // columns are identified separately and the decoder gram spans every coefficient
-    // without leaning on the penalties' rank.
-    let n_obs = 9usize;
-    let mut indices = Vec::with_capacity(n_obs);
-    let mut gates = Vec::with_capacity(n_obs);
-    let mut coords = Vec::with_capacity(n_obs);
-    let mut target = Array2::<f64>::zeros((n_obs, 2));
-    for row in 0..n_obs {
-        let s = row as f64;
-        let phase = 0.18 * (0.7 * s + 0.3).sin();
-        let plane = [0.8 * (1.3 * s).cos(), 0.2 * s - 0.8];
-        match row % 3 {
-            0 => {
-                indices.push(vec![0u32, 1]);
-                gates.push(vec![1.0, 1.0]);
-                coords.push(vec![phase, plane[0], plane[1]]);
-            }
-            1 => {
-                indices.push(vec![0u32]);
-                gates.push(vec![1.0]);
-                coords.push(vec![phase]);
-            }
-            _ => {
-                indices.push(vec![1u32]);
-                gates.push(vec![1.0]);
-                coords.push(plane.to_vec());
-            }
-        }
-        target[[row, 0]] = (0.9 * s).sin() + 0.3;
-        target[[row, 1]] = (0.5 * s).cos() - 0.1 * s;
-    }
-    let state = SaeAssignmentState::from_topk_support_heterogeneous(
-        n_obs, 2, 2, specs, indices, gates, coords,
+        }],
+        vec![vec![0]; 2],
+        vec![vec![0.2, 0.5], vec![0.6, 1.0]],
     )
     .expect("state");
-    let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let ard = vec![vec![1.0], vec![1.0, 1.0]];
-    let lambda = vec![0.4, 2.2];
-    let system = term
-        .assemble_arrow_schur(target.view(), &lambda, &ard)
-        .expect("assemble");
-    let dense_bundle = |system: &ArrowSchurSystem| {
-        let mut lane =
-            gam_solve::arrow_schur::SurrogateLaneState::new(sae_surrogate_lane_config());
-        lane.request_logdet_derivative_bundle();
-        let options = gam_solve::arrow_schur::ArrowSolveOptions::inexact_pcg()
-            .with_evidence_unit_deflation(gam_solve::arrow_schur::SPECTRAL_DEFLATION_REL_FLOOR);
-        gam_solve::arrow_schur::matrix_free_arrow_evidence_evaluation(
-            system,
-            0.0,
-            0.0,
-            &options,
-            gam_solve::arrow_schur::SCHUR_SLQ_LOGDET_PROBES,
-            gam_solve::arrow_schur::SCHUR_SLQ_LOGDET_LANCZOS_STEPS,
-            gam_solve::arrow_schur::SCHUR_SLQ_LOGDET_SEED,
-            &mut lane,
-            true,
-        )
-        .expect("dense evidence evaluation");
-        lane.take_logdet_derivative_bundle()
-            .expect("the evaluation emits its derivative bundle")
-    };
-    let bundle = dense_bundle(&system);
-    let vectors = bundle
-        .exact_inverse_vectors()
-        .expect("a dense spectrum bundle spans the inverse it priced");
-    assert_eq!(vectors.len(), system.k, "one vector per reduced-Schur mode");
-    let factors = CpuBatchedBlockSolver
-        .factor_blocks(&system.rows, 0.0, system.d, true)
-        .expect("row factors");
-
-    let coordinate_dim = *system.row_offsets.last().unwrap_or(&0);
-    let dim = coordinate_dim + system.k;
-    let mut majorizer = Array2::<f64>::zeros((dim, dim));
-    for column in 0..dim {
-        let mut unit = SaeArrowVector {
-            t: Array1::zeros(coordinate_dim),
-            beta: Array1::zeros(system.k),
-        };
-        if column < coordinate_dim {
-            unit.t[column] = 1.0;
-        } else {
-            unit.beta[column - coordinate_dim] = 1.0;
-        }
-        let applied = support_arrow_majorizer_apply(&system, &unit).expect("majorizer apply");
-        majorizer
-            .slice_mut(ndarray::s![..coordinate_dim, column])
-            .assign(&applied.t);
-        majorizer
-            .slice_mut(ndarray::s![coordinate_dim.., column])
-            .assign(&applied.beta);
+    let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
+    let (angles, radii) = ([0.3_f64, 0.7], [2.0_f64, 0.7]);
+    let target = Array2::from_shape_fn((2, 2), |(row, column)| {
+        let (sine, cosine) = (std::f64::consts::PI * angles[row]).sin_cos();
+        radii[row] * [sine, cosine][column]
+    });
+    let ard = vec![vec![0.0; 2]];
+    let left = term
+        .solve_coordinates(target.view(), &ard)
+        .expect("both rows are solved");
+    for (row, width) in [1.0_f64, 0.7].into_iter().enumerate() {
+        let point = term.assignment.coords_row(row);
+        assert!((point[0] - angles[row]).abs() < 1.0e-6, "row {row}: angle {}", point[0]);
+        assert!((point[1] - width).abs() < 1.0e-6, "row {row}: width {}", point[1]);
     }
-    let symmetric = (&majorizer + &majorizer.t()) * 0.5;
-    let (spectrum, _) = symmetric.eigh(Side::Lower).expect("majorizer spectrum");
-    let lowest = spectrum.iter().copied().fold(f64::INFINITY, f64::min);
-    let highest = spectrum.iter().copied().fold(0.0_f64, f64::max);
-    // The reduced Schur's spectrum lies inside B's, so a B resolved above √ε·‖B‖ leaves
-    // no mode for the evidence to pin, and the bundle must be the plain inverse.
-    assert!(
-        lowest > f64::EPSILON.sqrt() * highest,
-        "the fixture must be resolved positive definite: spectrum [{lowest:.3e}, {highest:.3e}]"
-    );
-
-    let rhs = SaeArrowVector {
-        t: Array1::from_shape_fn(coordinate_dim, |i| (0.37 * i as f64).sin() + 0.1),
-        beta: Array1::from_shape_fn(system.k, |i| (0.61 * i as f64).cos() - 0.2),
-    };
-    let mut rhs_flat = Array1::<f64>::zeros(dim);
-    rhs_flat
-        .slice_mut(ndarray::s![..coordinate_dim])
-        .assign(&rhs.t);
-    rhs_flat
-        .slice_mut(ndarray::s![coordinate_dim..])
-        .assign(&rhs.beta);
-    let backward_error = |solved: &SaeArrowVector| {
-        let mut flat = Array1::<f64>::zeros(dim);
-        flat.slice_mut(ndarray::s![..coordinate_dim])
-            .assign(&solved.t);
-        flat.slice_mut(ndarray::s![coordinate_dim..])
-            .assign(&solved.beta);
-        let residual = &rhs_flat - &majorizer.dot(&flat);
-        residual.dot(&residual).sqrt()
-            / (highest * flat.dot(&flat).sqrt() + rhs_flat.dot(&rhs_flat).sqrt())
-    };
-
-    let folded = support_arrow_majorizer_inverse(&system, &factors, &rhs, Some(vectors))
-        .expect("folded majorizer inverse");
-    let iterated = support_arrow_majorizer_inverse(&system, &factors, &rhs, None)
-        .expect("CG majorizer inverse");
-    let folded_error = backward_error(&folded);
-    let iterated_error = backward_error(&iterated);
-    let bar = (dim * dim) as f64 * f64::EPSILON;
-    assert!(
-        folded_error <= bar,
-        "the dense-spectrum fold must invert the majorizer arrow: backward error \
-         {folded_error:.3e} > dim²·ε = {bar:.3e} (the √ε CG route reaches {iterated_error:.3e})"
-    );
-
-    let stale_lambda = vec![lambda[0] * 16.0, lambda[1] / 16.0];
-    let stale_system = term
-        .assemble_arrow_schur(target.view(), &stale_lambda, &ard)
-        .expect("stale assemble");
-    let stale_bundle = dense_bundle(&stale_system);
-    let stale = support_arrow_majorizer_inverse(
-        &system,
-        &factors,
-        &rhs,
-        stale_bundle.exact_inverse_vectors(),
-    )
-    .expect("stale fold");
-    let stale_error = backward_error(&stale);
-    assert!(
-        stale_error > f64::EPSILON.sqrt(),
-        "a bundle priced at another λ must not invert this arrow, or the bar above \
-         discriminates nothing: backward error {stale_error:.3e}"
-    );
-}
-
-/// #2634: the positive-definite certificate that spares the saddle classifier
-/// its eigensystems decides in both directions at its own band. `S₀` is
-/// planted with a unit diagonal and `λ_min(S₀) = t`: the block
-/// `[[1, 1 − t], [1 − t, 1]]` (eigenvalues `t` and `2 − t`) beside an identity,
-/// so the certificate's scaling is exact to rounding and its band is
-/// `δ = (3n² + n + 2)·ε·‖S₀‖_F`. With `A = S₀ + τ·I` and `B = I`, `A − τ·B = S₀`
-/// for either sign of `τ`.
-#[test]
-fn shifted_pd_certificate_decides_at_its_band_in_both_directions_2634() {
-    let dim = 6usize;
-    let planted = |t: f64, tau: f64| {
-        let mut a = Array2::<f64>::eye(dim);
-        a[[0, 1]] = 1.0 - t;
-        a[[1, 0]] = 1.0 - t;
-        for index in 0..dim {
-            a[[index, index]] += tau;
-        }
-        a
-    };
-    let identity = Array2::<f64>::eye(dim);
-    let n = dim as f64;
-    let delta = (3.0 * n * n + n + 2.0) * f64::EPSILON * (n + 2.0).sqrt();
-    for tau in [-0.5 * support_outer_curvature_floor(), 0.3] {
-        let certified =
-            certify_shifted_pd(planted(2.0 * delta, tau).view(), identity.view(), tau)
-                .expect("λ_min(S₀) = 2δ is certified");
-        assert_eq!(certified.dim, dim);
-        assert_eq!(certified.tau, tau);
-        assert!(
-            matches!(certified.band, BandProvenance::Dense { scaled_frobenius } if scaled_frobenius > 0.0),
-            "{:?}",
-            certified.band
-        );
-        assert!(
-            (certified.delta - delta).abs() <= 1.0e-6 * delta,
-            "band {} against the planted {delta}",
-            certified.delta
-        );
-        for t in [0.5 * delta, -delta] {
-            let refusal = certify_shifted_pd(planted(t, tau).view(), identity.view(), tau)
-                .expect_err("λ_min(S₀) inside or below the band is refused");
-            assert!(
-                matches!(refusal, ShiftedPdRefusal::CholeskyFailed { pivot: Some(_), .. }),
-                "λ_min(S₀) = {t:e} at τ = {tau:e}: {refusal:?}"
-            );
-        }
-    }
-    let mut indefinite = Array2::<f64>::eye(dim);
-    indefinite[[3, 3]] = -1.0;
-    assert_eq!(
-        certify_shifted_pd(indefinite.view(), identity.view(), 0.0),
-        Err(ShiftedPdRefusal::NonPositiveDiagonal {
-            index: 3,
-            value: -1.0
-        })
-    );
+    assert!((left[0] - 0.5).abs() < 1.0e-9 && left[1] < 1.0e-9, "{left:?}");
+    let gradient = term
+        .linearize(target.view(), &[1.0], &ard)
+        .expect("linearized fit")
+        .gradient()
+        .t;
+    assert!(gradient.iter().all(|value| value.abs() < 1.0e-5), "{gradient}");
 }
 
 /// #2634 second-order gate: a periodic chart can be first-order attracted
@@ -679,7 +205,6 @@ fn exact_generalized_mode_escapes_a_periodic_saddle_2634() {
         1,
         specs,
         vec![vec![0]],
-        vec![vec![1.0]],
         vec![vec![0.5]],
     )
     .expect("state");
@@ -687,280 +212,211 @@ fn exact_generalized_mode_escapes_a_periodic_saddle_2634() {
     let target = array![[0.0_f64]];
     let lambda = vec![1.0_f64];
     let ard = vec![vec![1.0_f64]];
-    let system = term
-        .assemble_arrow_schur(target.view(), &lambda, &ard)
-        .expect("arrow system");
-    let (beta_offsets, _) = term.beta_layout().expect("beta layout");
-    let rows = term
-        .support_outer_differential_rows(target.view(), &ard, &beta_offsets)
-        .expect("exact differential rows");
-    let mode = term
-        .support_outer_negative_curvature_mode(&system, &rows)
-        .expect("curvature classification")
-        .expect("the planted saddle has a resolved negative mode");
-    assert!(
-        mode.curvature < -f64::EPSILON.sqrt(),
-        "planted generalized curvature must be resolved negative, got {}",
-        mode.curvature,
-    );
-
+    let falling = term
+        .with_exact_hessian(target.view(), &lambda, &ard, true, |hessian| hessian.falling())
+        .expect("curvature")
+        .expect("the planted saddle curves down");
+    assert!(falling.curvature < -0.1, "{:.3e}", falling.curvature);
     let before = term
         .penalized_objective(target.view(), &lambda, &ard)
         .expect("saddle objective");
-    let escaped = term
-        .escape_support_negative_curvature(
-            target.view(),
-            &lambda,
-            &ard,
-            &mode,
-            before,
-            1.0,
-            &mut Vec::new(),
-            &mut Vec::new(),
-        )
-        .expect("exact saddle escape")
-        .expect("one orientation must descend exact negative curvature");
-    assert!(escaped < before, "escape must strictly lower the objective");
-
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, 1.0e-8, 1.0)
-        .expect("escaped state converges to a minimum basin");
-    assert!(report.recurred && report.objective < before);
+        .solve_fixed_point(target.view(), &lambda, &ard, 1.0e-8)
+        .expect("the solve leaves the saddle");
+    assert!(report.objective < before);
+    let coordinate = term.assignment.coords_row(0)[0];
+    assert!(
+        (coordinate - coordinate.round()).abs() <= 1.0e-6,
+        "the prior's minimum is at zero, not {coordinate}"
+    );
 }
 
-/// #2634 — the support first-order screen accepts the same two currencies as
-/// the dense manifold lane. Replicating rows makes the raw decoder gradient
-/// extensive while its diagonal curvature grows by the identical factor;
-/// only the componentwise diagonal-scaled limb remains invariant. The screen
-/// schedules the exact Newton displacement certificate (#2933 F08).
+/// Ten circles in eight columns, five in the first four and five in the last four, each row on
+/// one of either kind, or every fourth on only one. The planes of one kind meet at 36° or more,
+/// and each circle starts its turn elsewhere, so a point of one circle is often nearer to a tried
+/// point of another than to one of its own. Every new row must still find its circles and no
+/// other, and lie on them exactly, and what it finds must not depend on the rows given with it.
 #[test]
-fn support_first_order_screen_survives_raw_global_refusal_2634() {
-    let rows = 1_024usize;
+fn placed_rows_find_their_own_circles() {
     let evaluator: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
-    let atoms = vec![atom(
-        "replicated-line",
-        SaeAtomBasisKind::Linear,
-        1,
-        evaluator,
-        &[0.0],
-        array![[0.0], [10.0]],
-    )];
-    let coordinates: Vec<Vec<f64>> = (0..rows)
-        .map(|row| vec![if row % 2 == 0 { -10.0 } else { 10.0 }])
-        .collect();
-    let state = SaeAssignmentState::from_topk_support_heterogeneous(
-        rows,
-        1,
-        1,
-        vec![SaeAssignmentAtomSpec::euclidean(1)],
-        vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
-        coordinates,
-    )
-    .expect("state");
-    let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let fitted = term.reconstruct().expect("fitted");
-    let target = fitted.mapv(|value| value + 1.0e-4);
-    let lambda = vec![0.0];
-    let ard = vec![vec![0.0]];
-    let stationarity = term
-        .raw_stationarity(target.view(), &lambda, &ard)
-        .expect("stationarity");
-    let objective = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    let objective_scale = objective.abs().max(1.0);
-    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
-    let tolerance = 1.0e-5;
+        Arc::new(PeriodicHarmonicEvaluator::new(3).expect("periodic"));
+    let (rows, circles) = (200_usize, 10_usize);
+    let atoms = (0..circles)
+        .map(|circle| {
+            let (tilt, turn) = (
+                std::f64::consts::PI * (circle % 5) as f64 / 5.0,
+                std::f64::consts::TAU * circle as f64 / 15.0,
+            );
+            let first = 4 * (circle / 5);
+            let mut decoder = Array2::<f64>::zeros((3, 8));
+            for (basis, [along, across]) in
+                [[turn.cos(), turn.sin()], [-turn.sin(), turn.cos()]].into_iter().enumerate()
+            {
+                decoder[[basis + 1, first]] = along * tilt.cos();
+                decoder[[basis + 1, first + 1]] = across * tilt.cos();
+                decoder[[basis + 1, first + 2]] = along * tilt.sin();
+                decoder[[basis + 1, first + 3]] = across * tilt.sin();
+            }
+            atom(
+                "circle",
+                SaeAtomBasisKind::Periodic,
+                1,
+                Arc::clone(&evaluator),
+                &[0.0],
+                decoder,
+            )
+        })
+        .collect::<Vec<_>>();
+    let specs = vec![
+        SaeAssignmentAtomSpec {
+            latent_dim: 1,
+            manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
+            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+        };
+        circles
+    ];
+    let supports = (0..rows)
+        .map(|row| {
+            let mut own = vec![(row % 5) as u32, (5 + row / 5 % 5) as u32];
+            if row % 4 == 2 {
+                own.remove(row / 4 % 2);
+            }
+            own
+        })
+        .collect::<Vec<_>>();
+    let turns = |shift: f64| {
+        supports
+            .iter()
+            .enumerate()
+            .map(|(row, own)| {
+                [0.618_034, 0.754_878][..own.len()]
+                    .iter()
+                    .map(|ratio| (ratio * row as f64 + shift).fract())
+                    .collect::<Vec<f64>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let build = |shift: f64| {
+        let state = SaeAssignmentState::from_topk_support_heterogeneous(
+            rows,
+            circles,
+            2,
+            specs.clone(),
+            supports.clone(),
+            turns(shift),
+        )
+        .expect("state");
+        SaeSupportSparseTerm::new(atoms.clone(), state).expect("term")
+    };
+    let fitted = build(0.0);
+    let target = build(0.03).reconstruct().expect("new rows");
+    let prior = vec![vec![0.0]; circles];
+    let place = |target: ArrayView2<'_, f64>| {
+        fitted.place_rows(target, &prior, 1.0e4).expect("placed rows")
+    };
+    let placed = place(target.view());
+    for (row, support) in supports.iter().enumerate() {
+        assert_eq!(placed.assignment.support_indices(row), support.as_slice(), "row {row}");
+    }
+    let left = placed.raw_residual(target.view()).expect("residual");
+    let largest = left.iter().fold(0.0_f64, |largest, value| largest.max(value.abs()));
+    assert!(largest < 1.0e-6, "a row is {largest:.3e} off its circles");
 
-    assert!(
-        stationarity.max_abs() > tolerance * objective_scale,
-        "the replicated raw/global certificate must refuse"
-    );
-    assert!(
-        stationarity.scaled_max_abs() <= tolerance * parameter_scale,
-        "the componentwise diagonal-scaled screen must be intensive"
-    );
-    assert!(stationarity.first_order_screen(
-        objective_scale,
-        parameter_scale,
-        tolerance
-    ));
+    let alone = place(target.slice(ndarray::s![7..8, ..]));
+    assert_eq!(alone.assignment.support_indices(0), placed.assignment.support_indices(7));
+    for (alone, together) in
+        alone.assignment.coords_row(0).iter().zip(placed.assignment.coords_row(7))
+    {
+        assert!((alone - together).abs() < 1.0e-9, "{alone} alone, {together} together");
+    }
 
-    let error = accumulate_parameter_scaled_gradient(
-        &mut 0.0,
-        1.0,
-        0.0,
-        SaeInnerKktScaleBlock::SharedDecoder,
-        0,
-    )
-    .expect_err("zero curvature cannot scale a nonzero gradient");
-    assert!(matches!(
-        error,
-        SaeInnerKktScaleError::InvalidCurvature { .. }
-    ));
+    // The row leaves eight circles unused. Without them it keeps its fit.
+    let (small, used) = alone.without_unused_atoms().expect("the used circles");
+    assert_eq!(used, supports[7].iter().map(|&atom| atom as usize).collect::<Vec<_>>());
+    assert_eq!(small.assignment.support_indices(0), [0, 1]);
+    assert_eq!(
+        small.reconstruct().expect("two circles"),
+        alone.reconstruct().expect("ten circles")
+    );
 }
 
-/// #2576 — a linear atom's affine gauge is profiled to the prior-selected
-/// representative: the fit is unchanged, the penalized objective strictly
-/// decreases, the routed coordinates are centered, and a second profile finds
-/// nothing left to install.
+/// #2576 — `t = a + b·t'` leaves the image of a line or a parabola where it is, so only the
+/// priors choose among such coordinates. Started far from the best ones, the solve must end
+/// where neither `a` nor `b` lowers the priors' energy
+/// `½α Σt² + ½λ (g₁‖β₁‖² + g₂‖β₂‖²)`, with `g` the diagonal of the atom's penalty.
 #[test]
-fn linear_affine_gauge_profile_lowers_the_prior_at_a_fixed_fit_2576() {
+fn the_priors_choose_among_affine_coordinates_2576() {
     let rows = 8usize;
-    let evaluator: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
-    let probe = Array2::from_shape_vec((1, 1), vec![0.0]).expect("probe");
-    let (phi, jet) = evaluator.evaluate(probe.view()).expect("evaluate");
-    let atoms = vec![
-        SaeManifoldAtom::new_with_provided_function_gram(
-            "offset-line",
+    let (alpha, lambda) = (1.0, 0.5);
+    let cases = [
+        (
             SaeAtomBasisKind::Linear,
-            1,
-            phi,
-            jet,
             array![[0.3, -0.2], [2.0, 0.5]],
-            array![[0.0, 0.0], [0.0, 1.0]],
-        )
-        .expect("atom")
-        .with_basis_second_jet(evaluator),
-    ];
-    let coordinates: Vec<Vec<f64>> = (0..rows)
-        .map(|row| vec![5.0 + 3.0 * (row as f64 - 3.5) / 3.5])
-        .collect();
-    let state = SaeAssignmentState::from_topk_support_heterogeneous(
-        rows,
-        1,
-        1,
-        vec![SaeAssignmentAtomSpec::euclidean(1)],
-        vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
-        coordinates,
-    )
-    .expect("state");
-    let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let before = term.reconstruct().expect("fitted");
-    let target = before.mapv(|value| value + 1.0e-3);
-    let lambda = vec![0.5];
-    let ard = vec![vec![1.0]];
-    let objective_before = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-
-    assert_eq!(
-        term.profile_linear_affine_gauges(&lambda, &ard)
-            .expect("profile"),
-        1,
-        "an offset, unscaled linear atom must be profiled"
-    );
-    let after = term.reconstruct().expect("fitted");
-    let scale = before.iter().fold(1.0_f64, |acc, value| acc.max(value.abs()));
-    assert!(
-        before
-            .iter()
-            .zip(after.iter())
-            .all(|(left, right)| (left - right).abs() <= 1.0e-10 * scale),
-        "the affine gauge must leave the reconstruction unchanged"
-    );
-    let objective_after = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    assert!(
-        objective_after < objective_before,
-        "profiling must lower the penalized objective: {objective_before} -> {objective_after}"
-    );
-    let mean = (0..rows)
-        .map(|row| term.assignment.coords_for_slot(row, 0)[0])
-        .sum::<f64>()
-        / rows as f64;
-    assert!(mean.abs() <= 1.0e-12, "profiled coordinates must be centered, mean {mean}");
-    assert_eq!(
-        term.profile_linear_affine_gauges(&lambda, &ard)
-            .expect("profile"),
-        0,
-        "a profiled atom is already at its prior-selected representative"
-    );
-}
-
-/// #2576 — the degree-2 patch counterpart: profiling an offset, unscaled patch
-/// atom leaves the fit unchanged and strictly lowers the penalized objective,
-/// and a further profile never raises it.
-#[test]
-fn euclidean_patch_affine_gauge_profile_lowers_the_prior_at_a_fixed_fit_2576() {
-    let rows = 8usize;
-    let evaluator: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(EuclideanPatchEvaluator::new(1, 2).expect("patch"));
-    let probe = Array2::from_shape_vec((1, 1), vec![0.0]).expect("probe");
-    let (phi, jet) = evaluator.evaluate(probe.view()).expect("evaluate");
-    // The flat Dirichlet Gram over reference rows [-1, 0, 1]: the sum of
-    // `∇φ(r)∇φ(r)ᵀ` with `∇φ = [0, 1, 2r]`, zero on the constant.
-    let atoms = vec![
-        SaeManifoldAtom::new_with_provided_function_gram(
-            "offset-patch",
+            array![0.0, 1.0],
+            (5.0, 3.0),
+        ),
+        // The slope's square summed over reference rows at −1, 0 and 1.
+        (
             SaeAtomBasisKind::EuclideanPatch,
-            1,
-            phi,
-            jet,
             array![[0.3, -0.2], [2.0, 0.5], [0.4, 0.1]],
-            array![[0.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 8.0]],
-        )
-        .expect("atom")
-        .with_basis_second_jet(evaluator),
+            array![0.0, 3.0, 8.0],
+            (2.5, 1.5),
+        ),
     ];
-    let coordinates: Vec<Vec<f64>> = (0..rows)
-        .map(|row| vec![2.5 + 1.5 * (row as f64 - 3.5) / 3.5])
-        .collect();
-    let state = SaeAssignmentState::from_topk_support_heterogeneous(
-        rows,
-        1,
-        1,
-        vec![SaeAssignmentAtomSpec::euclidean(1)],
-        vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
-        coordinates,
-    )
-    .expect("state");
-    let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let before = term.reconstruct().expect("fitted");
-    let target = before.mapv(|value| value + 1.0e-3);
-    let lambda = vec![0.5];
-    let ard = vec![vec![1.0]];
-    let objective_before = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
+    for (kind, decoder, stiffness, (center, half_width)) in cases {
+        let evaluator: Arc<dyn SaeBasisSecondJet> =
+            Arc::new(EuclideanPatchEvaluator::new(1, decoder.nrows() - 1).expect("patch"));
+        let (phi, jet) = evaluator.evaluate(array![[0.0]].view()).expect("evaluate");
+        let atoms = vec![
+            SaeManifoldAtom::new_with_provided_function_gram(
+                "far-off",
+                kind.clone(),
+                1,
+                phi,
+                jet,
+                decoder,
+                Array2::from_diag(&stiffness),
+            )
+            .expect("atom")
+            .with_basis_second_jet(evaluator),
+        ];
+        let state = SaeAssignmentState::from_topk_support_heterogeneous(
+            rows,
+            1,
+            1,
+            vec![SaeAssignmentAtomSpec::euclidean(1)],
+            vec![vec![0]; rows],
+            (0..rows)
+                .map(|row| vec![center + half_width * (row as f64 - 3.5) / 3.5])
+                .collect(),
+        )
+        .expect("state");
+        let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
+        let target = term.reconstruct().expect("fitted");
+        let tolerance = term.fixed_point_tolerance();
+        term.solve_fixed_point(target.view(), &[lambda], &[vec![alpha]], tolerance)
+            .expect("solve");
 
-    assert_eq!(
-        term.profile_euclidean_patch_affine_gauges(&lambda, &ard)
-            .expect("profile"),
-        1,
-        "an offset, unscaled patch atom must be profiled"
-    );
-    let after = term.reconstruct().expect("fitted");
-    let scale = before.iter().fold(1.0_f64, |acc, value| acc.max(value.abs()));
-    assert!(
-        before
-            .iter()
-            .zip(after.iter())
-            .all(|(left, right)| (left - right).abs() <= 1.0e-9 * scale),
-        "the affine gauge must leave the reconstruction unchanged"
-    );
-    let objective_after = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    assert!(
-        objective_after < objective_before,
-        "profiling must lower the penalized objective: {objective_before} -> {objective_after}"
-    );
-    term.profile_euclidean_patch_affine_gauges(&lambda, &ard)
-        .expect("profile");
-    let objective_again = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    assert!(
-        objective_again <= objective_after,
-        "a further profile must not raise the objective: {objective_after} -> {objective_again}"
-    );
+        let coordinates = (0..rows)
+            .map(|row| term.assignment.coords_for_slot(row, 0)[0])
+            .collect::<Array1<f64>>();
+        let decoder = term.atoms[0].decoder_coefficients();
+        // How the energy changes with `a` and with `ln b`. The slope of the image is
+        // `β₁ + 2aβ₂` in the moved coordinates, and `βₘ` grows as `bᵐ`.
+        let mut shift = -alpha * coordinates.sum();
+        let mut scale = -alpha * coordinates.dot(&coordinates);
+        let size = -scale;
+        for degree in 1..decoder.nrows() {
+            let own = decoder.row(degree);
+            scale += lambda * degree as f64 * stiffness[degree] * own.dot(&own);
+            if degree == 2 {
+                shift += 2.0 * lambda * stiffness[1] * decoder.row(1).dot(&own);
+            }
+        }
+        assert!(size > 1.0, "{kind:?}: the atom collapsed, Σt² = {size:.3e}");
+        assert!(shift.abs() < 1.0e-5 * size, "{kind:?}: a shift by {shift:.3e} is left");
+        assert!(scale.abs() < 1.0e-5 * size, "{kind:?}: a scale by {scale:.3e} is left");
+    }
 }
 
 /// #2933 F08 fixture: one degree-1 patch atom `f(t) = β₀ + β₁t` over eight rows
@@ -970,8 +426,7 @@ fn euclidean_patch_affine_gauge_profile_lowers_the_prior_at_a_fixed_fit_2576() {
 /// when `β₁*² = αT/λ = T`. The target `y = (β₁* + α/β₁*)·t₀` leaves the residual
 /// `r = α·t₀/β₁*`. That residual balances every coordinate's prior pull, and
 /// because `Σt₀ = 0` and `Σt₀r = αT/β₁* = λβ₁*` it balances both decoder
-/// gradients too. Neither affine profiler touches a degree-1 patch, so the orbit
-/// is left to the solve.
+/// gradients too.
 fn scale_orbit_fixture_2933(
     alpha: f64,
     orbit_scale: f64,
@@ -997,7 +452,6 @@ fn scale_orbit_fixture_2933(
         1,
         vec![SaeAssignmentAtomSpec::euclidean(1)],
         vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
         base.iter().map(|&t| vec![orbit_scale * t]).collect(),
     )
     .expect("state");
@@ -1007,87 +461,57 @@ fn scale_orbit_fixture_2933(
     (term, target, vec![alpha], vec![vec![alpha]], slope)
 }
 
-/// #2933 F08 — a diagonal-scaled gradient is not the remaining Newton
-/// displacement. Five percent along the scale orbit (`α = 1e-6`) the state is
-/// `β₁* − β₁*/1.05 ≈ 0.135` from the optimum in the slope and `0.05` in every
-/// coordinate, yet the first-order screen passes on its diagonal limb: the
-/// gradient is small only because the orbit's curvature is. The exact Newton
-/// displacement recovers both distances to first order and refuses. At the
-/// stationary point itself it certifies.
+/// #2933 F08 — five percent along the scale orbit (`α = 1e-6`) the state is
+/// `β₁* − β₁*/1.05 ≈ 0.135` from the optimum in the slope and `0.05` in every coordinate,
+/// although the gradient is small, because the orbit hardly curves. The exact Newton
+/// displacement recovers both distances to first order. At the stationary point itself it is
+/// within tolerance.
 #[test]
-fn exact_newton_displacement_sees_the_orbit_the_diagonal_misses_2933_f08() {
+fn exact_newton_displacement_measures_the_distance_along_an_orbit_2933_f08() {
     let alpha = 1.0e-6;
     let orbit_scale = 1.05;
     let (term, target, lambda, ard, slope) = scale_orbit_fixture_2933(alpha, orbit_scale);
     let tolerance = term.fixed_point_tolerance();
-    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
-    let objective = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    let stationarity = term
-        .raw_stationarity(target.view(), &lambda, &ard)
-        .expect("stationarity");
-    assert!(
-        stationarity.scaled_max_abs() <= tolerance * parameter_scale
-            && stationarity.first_order_screen(
-                objective.abs().max(1.0),
-                parameter_scale,
-                tolerance
-            ),
-        "the fixture must hide the orbit from the diagonal: scaled {:.3e} vs bound {:.3e}",
-        stationarity.scaled_max_abs(),
-        tolerance * parameter_scale,
-    );
-    let (displacement, _) = term
-        .exact_newton_solve(target.view(), &lambda, &ard)
-        .expect("exact Newton displacement");
+    let displacement = term.newton_displacement(target.view(), &lambda, &ard);
+    let largest =
+        |values: &Array1<f64>| values.iter().fold(0.0_f64, |max, value| max.max(value.abs()));
     let slope_distance = slope - slope / orbit_scale;
     let coordinate_distance = orbit_scale - 1.0;
-    assert!(
-        displacement.decoder_max_abs >= 0.5 * slope_distance
-            && displacement.decoder_max_abs <= 2.0 * slope_distance,
-        "decoder displacement {:.6e} must recover the slope distance {slope_distance:.6e}",
-        displacement.decoder_max_abs,
-    );
-    assert!(
-        displacement.coordinate_max_abs >= 0.5 * coordinate_distance
-            && displacement.coordinate_max_abs <= 2.0 * coordinate_distance,
-        "coordinate displacement {:.6e} must recover the coordinate distance \
-         {coordinate_distance:.6e}",
-        displacement.coordinate_max_abs,
-    );
-    assert!(!displacement.certifies(parameter_scale, tolerance));
+    for (found, planted) in [
+        (largest(&displacement.decoder), slope_distance),
+        (largest(&displacement.coordinates), coordinate_distance),
+    ] {
+        assert!(
+            found >= 0.5 * planted && found <= 2.0 * planted,
+            "displacement {found:.6e} must recover the distance {planted:.6e}"
+        );
+    }
 
     let (optimum, target, lambda, ard, _) = scale_orbit_fixture_2933(alpha, 1.0);
-    let optimum_scale = optimum.parameter_iterate_scale().expect("parameter scale");
-    let (at_optimum, _) = optimum
-        .exact_newton_solve(target.view(), &lambda, &ard)
-        .expect("exact Newton displacement at the optimum");
+    let at_optimum = optimum.newton_displacement(target.view(), &lambda, &ard);
+    let bound = tolerance * optimum.parameter_iterate_scale();
     assert!(
-        at_optimum.certifies(optimum_scale, tolerance),
-        "the stationary point must certify: displacement {:.3e} vs bound {:.3e}",
+        at_optimum.max_abs() <= bound,
+        "the stationary point must certify: {:.3e} against {bound:.3e}",
         at_optimum.max_abs(),
-        tolerance * optimum_scale,
     );
 }
 
 /// #2933 F08 — `solve_fixed_point` returns only a state whose exact Newton
 /// displacement is within tolerance, and that state is the optimum. Started five
-/// percent along the scale orbit with `α = 1e-7`, the alternation moves along the
-/// orbit by about `α/2` of its remaining distance per cycle. So the objective
-/// recurrence, the state recurrence and the diagonal-scaled screen all pass
+/// percent along the scale orbit with `α = 1e-7`, alternating sweeps move along the
+/// orbit by about `α/2` of its remaining distance per cycle, so they look settled
 /// while the slope is still `0.135` from `β₁* = √8`. The analytic optimum, not
-/// the certificate's own number, is the oracle.
+/// the solve's own number, is the oracle.
 #[test]
 fn fixed_point_certifies_the_orbit_optimum_not_its_crawl_2933_f08() {
     let alpha = 1.0e-7;
     let (mut term, target, lambda, ard, slope) = scale_orbit_fixture_2933(alpha, 1.05);
     let tolerance = term.fixed_point_tolerance();
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
         .expect("the orbit optimum is certifiable");
-    assert!(report.recurred);
-    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
+    let parameter_scale = term.parameter_iterate_scale();
     assert!(
         report.newton_displacement.certifies(parameter_scale, tolerance),
         "returned displacement {:.3e} vs bound {:.3e}",
@@ -1149,7 +573,6 @@ fn support_outer_fixture_2933() -> (SaeSupportSparseTerm, Array2<f64>, Vec<f64>,
         1,
         specs,
         vec![vec![0], vec![1]],
-        vec![vec![9.0], vec![-4.0]],
         vec![vec![0.1], vec![3.0, 1.0]],
     )
     .expect("state");
@@ -1165,13 +588,10 @@ fn support_outer_fixture_2933() -> (SaeSupportSparseTerm, Array2<f64>, Vec<f64>,
 /// #2933 F08 — a support fit driven to round-off certifies. `support_outer`'s
 /// objective asks this fixture's fixed point for `1e-9`, below the fixture's
 /// resolution `fixed_point_tolerance()` (≈ 2.3e-8 at six cells), so the fixed point
-/// runs on to a state whose gradient is round-off. There `‖g − AΔ‖ ≤ √ε‖g‖` is
-/// unreachable: with the floor removed, `support_penalized_deviance_derivative_
-/// equals_penalty_energy` (same fixture and tolerance) refused at ‖g‖ 3.2e-15 against
-/// a rounding band of 1.7e-15, relative residual 3.3e-3 (job 1117261). Only the
-/// rounding floor `β_g + γ_dim·‖A‖·‖Δ‖` certifies that state. At
-/// `fixed_point_tolerance()` the certificate already passed above round-off, so this
-/// test passed with the floor removed and did not pin it (same job).
+/// runs on to a state whose gradient is round-off. The plane atom can also rotate its
+/// coordinates and slopes together, so the exact Hessian is singular there. The
+/// displacement must leave that direction out: round-off along it, divided by the shift
+/// the factorization adds, would be larger than the tolerance.
 #[test]
 fn fixed_point_certifies_a_state_converged_to_roundoff_2933_f08() {
     let (mut term, target, lambda, ard) = support_outer_fixture_2933();
@@ -1182,10 +602,9 @@ fn fixed_point_certifies_a_state_converged_to_roundoff_2933_f08() {
         "the control must ask for less than the fixture resolves, or it never reaches round-off",
     );
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
         .expect("a support fit converged to round-off must certify");
-    assert!(report.recurred);
-    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
+    let parameter_scale = term.parameter_iterate_scale();
     assert!(
         report.newton_displacement.certifies(parameter_scale, tolerance),
         "returned displacement {:.3e} vs bound {:.3e}",
@@ -1194,58 +613,99 @@ fn fixed_point_certifies_a_state_converged_to_roundoff_2933_f08() {
     );
 }
 
-/// #2576 — no cycle count ends the support fixed point: a state no cycle can move is
-/// refused where it is reached. At the scale-orbit fixture's analytic optimum (`α = 1`),
-/// asked for a tolerance below anything f64 resolves, the sweeps change nothing the
-/// objective's rounding band or the gradients' rounding bands can see, the first-order
-/// screen cannot pass, and the coupled step finds no measured decrease. Cycle 1 has no
-/// previous state to compare with and cycle 2 no previous gradient band, so cycle 3 is
-/// the first the progress rule can judge, and the refusal must come there. Under the
-/// retired cycle budget the same state cycled to `2·max_iter` and refused as a
-/// non-recurrence.
+/// Asked for less than f64 resolves, the solve stops where no step shows any more, instead of
+/// going on for ever or failing (#2576).
 #[test]
-fn a_state_no_cycle_moves_refuses_as_a_proven_stall_2576() {
-    let (mut term, target, lambda, ard, _) = scale_orbit_fixture_2933(1.0, 1.0);
-    let error = term
-        .solve_fixed_point(target.view(), &lambda, &ard, f64::MIN_POSITIVE, 1.0)
-        .expect_err("a tolerance below the arithmetic's resolution cannot certify");
+fn fixed_point_returns_when_the_tolerance_is_below_rounding_2576() {
+    let (mut term, target, lambda, ard, _) = scale_orbit_fixture_2933(1.0, 1.5);
+    let report = term
+        .solve_fixed_point(target.view(), &lambda, &ard, f64::MIN_POSITIVE)
+        .expect("a solve at the arithmetic's resolution returns");
     assert!(
-        error.contains("stalled at cycle 3:"),
-        "the refusal must be the proven stall at the first cycle the rule can judge; \
-         got: {error}"
+        report.newton_displacement.max_abs() <= 1.0e-12 && report.iterations < 40,
+        "{:.3e} left after {} rounds",
+        report.newton_displacement.max_abs(),
+        report.iterations,
     );
 }
 
-/// #2576 — no cycle count phases or stops the support fixed point, so a solve that
-/// needs more cycles than any budget would have allowed still certifies on its own
-/// trajectory. The scale-orbit fixture (`α = 1`) starts at orbit scale 2: every row's
-/// coordinate sits at `|t| = 2` and the optimum is `|t| = 1`. A trust radius of `r`
-/// moves a row by at most `r` per cycle, so no alternating trajectory can certify in
-/// fewer than `1/r` cycles, and every cycle it takes lowers the objective measurably.
-/// A count that stops the alternation or hands it to the coupled step first cannot
-/// return this trajectory: with the retired 256-cycle budget the solve ended its
-/// alternation at cycle 256.
+/// The coupled step does the travelling where solving in turn would crawl (#2576). The scale-orbit
+/// fixture (`α = 1`) starts at orbit scale 2, so every row's coordinate sits at `|t| = 2` and
+/// the optimum is `|t| = 1`. Solving for coordinates and decoders in turn barely moves along the
+/// orbit, because the data hold the product of the two.
 #[test]
-fn fixed_point_certifies_a_crawl_past_any_cycle_budget_2576() {
+fn fixed_point_does_not_crawl_along_an_orbit_2576() {
     let (mut term, target, lambda, ard, slope) = scale_orbit_fixture_2933(1.0, 2.0);
-    let trust_radius = 1.0e-3;
     let tolerance = term.fixed_point_tolerance();
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, trust_radius)
-        .expect("a crawl that lowers the objective every cycle must run to its certificate");
-    assert!(report.recurred);
-    let minimum_cycles = ((2.0 - 1.0) / trust_radius) as usize;
-    assert!(
-        report.iterations >= minimum_cycles,
-        "a row moving at most {trust_radius:.1e} per cycle cannot travel from |t| = 2 to 1 \
-         in {} cycles",
-        report.iterations
-    );
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
+        .expect("the orbit optimum is reached");
+    assert!(report.iterations < 40, "{} rounds", report.iterations);
     let fitted_slope = term.atoms[0].decoder_coefficients()[[1, 0]];
     assert!(
         (fitted_slope - slope).abs() <= 1.0e-4 * slope,
-        "certified slope {fitted_slope:.9e} must be the orbit optimum {slope:.9e}",
+        "slope {fitted_slope:.9e} must be the orbit optimum {slope:.9e}",
     );
+}
+
+/// A circle a thousand or more times larger than the noise, drawn with two harmonics. Against the
+/// data, neither the turn of its angles nor a change of their spacing that the second harmonic
+/// follows curves the objective by more than a billionth. The fit must reach the minimum all the
+/// same, from any turn, and soon. Newton steps alone took over 5000 rounds for the smaller one,
+/// and stopped short of the minimum for the larger. The minima are those of a separate program.
+#[test]
+fn fixed_point_reaches_the_minimum_where_data_outweigh_the_priors() {
+    use std::f64::consts::TAU;
+    let rows = 48usize;
+    let planted = |row: usize| {
+        let even = row as f64 / rows as f64;
+        even + 0.2 * (TAU * even + 1.0).sin() / TAU + 0.21
+    };
+    for (radius, lambda, minimum) in [(1.0e3, 1.0e-5, 34.988173), (1.0e4, 1.0e-7, 35.047203)] {
+        for turn in [0.07, 0.4] {
+            let evaluator: Arc<dyn SaeBasisSecondJet> =
+                Arc::new(PeriodicHarmonicEvaluator::new(5).expect("periodic"));
+            let circle = atom(
+                "circle",
+                SaeAtomBasisKind::Periodic,
+                1,
+                evaluator,
+                &[0.0],
+                Array2::zeros((5, 3)),
+            );
+            let state = SaeAssignmentState::from_topk_support_heterogeneous(
+                rows,
+                1,
+                1,
+                vec![SaeAssignmentAtomSpec {
+                    latent_dim: 1,
+                    manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
+                    retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+                }],
+                vec![vec![0]; rows],
+                (0..rows)
+                    .map(|row| vec![planted(row) + turn + 1.0e-3 * (1.7 * row as f64).sin()])
+                    .collect(),
+            )
+            .expect("state");
+            let mut term = SaeSupportSparseTerm::new(vec![circle], state).expect("term");
+            let target = Array2::from_shape_fn((rows, 3), |(row, column)| match column {
+                0 => radius * (TAU * planted(row)).cos(),
+                1 => radius * (TAU * planted(row)).sin(),
+                _ => 1.0 - 2.0 * (row % 2) as f64,
+            });
+            let tolerance = term.fixed_point_tolerance();
+            let report = term
+                .solve_fixed_point(target.view(), &[lambda], &[vec![1.0]], tolerance)
+                .expect("the circle is fitted");
+            assert!(
+                report.iterations < 100 && (report.objective - minimum).abs() < 1.0e-5,
+                "radius {radius}, turn {turn}: {:.7} after {} rounds",
+                report.objective,
+                report.iterations,
+            );
+        }
+    }
 }
 
 /// #2576 — certification never skips the curvature audit. One degree-1 patch atom
@@ -1254,19 +714,16 @@ fn fixed_point_certifies_a_crawl_past_any_cycle_budget_2576() {
 /// `y = ±1`. Every gradient is exactly zero: the residual is `y`, and `Σy = 0`, `t = 0`
 /// and `β₁ = 0` zero the decoder, coordinate and prior terms. Every block's own curvature
 /// is positive (`α` per coordinate, `n + λ` and `λ` on the decoder), so no sweep moves the
-/// state, and the first-order screen and the exact Newton displacement both certify it.
+/// state, and the Newton step is zero.
 /// Only the coupled curvature sees the saddle: the data term couples each coordinate to
 /// the slope by `−y`, so the slope's Schur complement is `λ − Σy²/α = 1 − n < 0`. The
 /// only other stationary points are the two minima `β₁ = ±√(√n − 1)`,
 /// `t = β₁y/(β₁² + α)`, `β₀ = 0`.
 ///
-/// The pencil has `n + 2 = 514` directions, more than the `2·256 = 512` cycles the
-/// retired budget bought, so an audit admitted by that count was skipped and the saddle
-/// was certified. Admitted by the in-core ledger alone, the audit runs, the solve
-/// escapes, and the state it certifies is the analytic minimum. The planted state's own
-/// resolved negative mode is the control that the audit is what separates them.
+/// The solve must leave the saddle for the analytic minimum. The planted state's own falling
+/// direction is the control.
 #[test]
-fn certification_audits_curvature_at_any_cycle_count_2576() {
+fn fixed_point_leaves_a_saddle_only_the_coupling_shows_2576() {
     let rows = 512usize;
     let evaluator: Arc<dyn SaeBasisSecondJet> =
         Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
@@ -1284,7 +741,6 @@ fn certification_audits_curvature_at_any_cycle_count_2576() {
         1,
         vec![SaeAssignmentAtomSpec::euclidean(1)],
         vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
         vec![vec![0.0]; rows],
     )
     .expect("state");
@@ -1293,37 +749,31 @@ fn certification_audits_curvature_at_any_cycle_count_2576() {
         Array2::from_shape_fn((rows, 1), |(row, _)| if row % 2 == 0 { -1.0 } else { 1.0 });
     let lambda = vec![1.0_f64];
     let ard = vec![vec![1.0_f64]];
-    let (beta_offsets, beta_dim) = term.beta_layout().expect("beta layout");
-    // The retired budget bought `2 · SAE_SUPPORT_INNER_FIXED_POINT_MAX_ITER` = 512 directions.
-    assert!(term.coordinate_state_len() + beta_dim > 2 * 256);
-    let negative_mode = |term: &SaeSupportSparseTerm| {
-        let system = term
-            .assemble_arrow_schur(target.view(), &lambda, &ard)
-            .expect("arrow system");
-        let differential = term
-            .support_outer_differential_rows(target.view(), &ard, &beta_offsets)
-            .expect("exact differential rows");
-        term.support_outer_negative_curvature_mode(&system, &differential)
-            .expect("curvature classification")
+    let falling = |term: &SaeSupportSparseTerm, held: bool| {
+        term.with_exact_hessian(target.view(), &lambda, &ard, held, |hessian| hessian.falling())
+            .expect("curvature")
     };
-    let planted = negative_mode(&term).expect("the planted state carries a resolved negative mode");
-    assert!(
-        planted.curvature < -f64::EPSILON.sqrt(),
-        "planted generalized curvature must be resolved negative, got {}",
-        planted.curvature
-    );
+    // A unit slope with `t = y`, which adds `n` to its square of one in the metric.
+    let curvature = (1.0 - rows as f64) / (1.0 + rows as f64);
+    for held in [true, false] {
+        let planted = falling(&term, held).expect("the planted state curves down");
+        assert!(
+            (planted.curvature - curvature).abs() < 1.0e-6,
+            "{:.9e} must be {curvature:.9e}",
+            planted.curvature
+        );
+    }
     let saddle_objective = term
         .penalized_objective(target.view(), &lambda, &ard)
         .expect("saddle objective");
     let tolerance = term.fixed_point_tolerance();
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
-        .expect("the audited solve escapes the saddle and certifies a minimum");
-    assert!(report.recurred && report.objective < saddle_objective);
-    assert!(
-        negative_mode(&term).is_none(),
-        "the certified state must carry no resolved negative curvature"
-    );
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
+        .expect("the solve leaves the saddle");
+    assert!(report.objective < saddle_objective);
+    for held in [true, false] {
+        assert!(falling(&term, held).is_none(), "the returned state must curve up");
+    }
     let minimum_slope = ((rows as f64).sqrt() - 1.0).sqrt();
     let decoder = term.atoms[0].decoder_coefficients();
     assert!(
@@ -1344,10 +794,8 @@ fn certification_audits_curvature_at_any_cycle_count_2576() {
 fn planted_decoder_offset_refuses_under_the_roundoff_floor_2933_f08() {
     let (mut term, target, lambda, ard, _) = scale_orbit_fixture_2933(1.0, 1.0);
     let tolerance = term.fixed_point_tolerance();
-    let optimum_scale = term.parameter_iterate_scale().expect("parameter scale");
-    let (at_optimum, _) = term
-        .exact_newton_solve(target.view(), &lambda, &ard)
-        .expect("exact Newton displacement at the optimum");
+    let optimum_scale = term.parameter_iterate_scale();
+    let at_optimum = term.newton_displacement(target.view(), &lambda, &ard);
     assert!(
         at_optimum.certifies(optimum_scale, tolerance),
         "the optimum must certify: displacement {:.3e} vs bound {:.3e}",
@@ -1361,10 +809,8 @@ fn planted_decoder_offset_refuses_under_the_roundoff_floor_2933_f08() {
     term.atoms[0]
         .set_decoder_coefficients(decoder)
         .expect("plant the slope offset");
-    let displaced_scale = term.parameter_iterate_scale().expect("parameter scale");
-    let (displaced, _) = term
-        .exact_newton_solve(target.view(), &lambda, &ard)
-        .expect("exact Newton displacement at the displaced state");
+    let displaced_scale = term.parameter_iterate_scale();
+    let displaced = term.newton_displacement(target.view(), &lambda, &ard);
     let (beta_offsets, _) = term.beta_layout().expect("beta layout");
     // `offset(atom) + basis · P + channel` for basis 1, channel 0.
     let slope_index = beta_offsets[0] + term.output_dim;
@@ -1385,14 +831,13 @@ fn planted_decoder_offset_refuses_under_the_roundoff_floor_2933_f08() {
     );
 }
 
-/// #2576 — the dense stationarity pencil read off the arrow's blocks is the column-probe
-/// pencil bit for bit. Four rows each carry a periodic atom and a plane patch, so every
-/// row has two slots and the cross-atom `H_ββ` and cross-slot `H_tt` entries exist.
-/// `P = 2`, the periodic axis has the von-Mises prior, and the residual does not vanish,
-/// so both blocks of exact corrections are populated. The oracle is the probe build that
-/// `support_outer_dense_hessian_matrices` replaced.
+/// The factorization by rows decides and solves as the dense exact Hessian does. Four rows
+/// each carry a periodic atom and a plane patch, so every row has two slots and the
+/// cross-atom decoder and cross-slot coordinate entries exist. Near the fit the Hessian is
+/// positive definite; far from it, it is not. The dense matrix is built column by column
+/// from the exact Hessian's apply.
 #[test]
-fn dense_pencil_assembly_is_its_column_probes_2576() {
+fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
     let periodic_eval: Arc<dyn SaeBasisSecondJet> =
         Arc::new(PeriodicHarmonicEvaluator::new(3).expect("periodic"));
     let patch_eval: Arc<dyn SaeBasisSecondJet> =
@@ -1430,7 +875,6 @@ fn dense_pencil_assembly_is_its_column_probes_2576() {
         2,
         specs,
         vec![vec![0, 1]; rows],
-        vec![vec![1.3, -0.8], vec![0.6, 2.1], vec![-1.7, 0.9], vec![2.4, -0.3]],
         vec![
             vec![0.1, 3.0, 1.0],
             vec![0.37, -0.5, 0.8],
@@ -1440,110 +884,50 @@ fn dense_pencil_assembly_is_its_column_probes_2576() {
     )
     .expect("state");
     let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let target = array![[1.4, -0.3], [4.3, 0.8], [-2.1, 1.7], [0.6, -1.1]];
+    let offset = array![[0.4, -0.3], [-0.7, 0.8], [-0.1, 0.5], [0.6, -0.9]];
     let lambda = vec![0.35, 2.8];
     let ard = vec![vec![1.0], vec![1.0, 0.5]];
-    let system = term
-        .assemble_arrow_schur(target.view(), &lambda, &ard)
-        .expect("arrow system");
-    let (beta_offsets, beta_len) = term.beta_layout().expect("beta layout");
-    let differential = term
-        .support_outer_differential_rows(target.view(), &ard, &beta_offsets)
-        .expect("exact differential rows");
-    let t_len = *system.row_offsets.last().unwrap_or(&0);
-    assert_eq!((t_len, beta_len), (12, 12));
-    let (exact, majorizer) = term
-        .support_outer_dense_hessian_matrices(&system, &differential, t_len, beta_len)
-        .expect("assembled pencil");
-    let (probed_exact, probed_majorizer) =
-        dense_pencil_by_column_probes(&term, &system, &differential, t_len, beta_len);
-    assert_eq!(majorizer, probed_majorizer, "the assembled majorizer must be the probed one");
-    assert_eq!(exact, probed_exact, "the assembled exact Hessian must be the probed one");
-    // Both correction blocks are populated, or the equality above could not see one of
-    // them missing.
-    let largest_gap = |block: ndarray::ArrayView2<'_, f64>, reference: ndarray::ArrayView2<'_, f64>| {
-        block
-            .iter()
-            .zip(reference.iter())
-            .fold(0.0_f64, |largest, (left, right)| largest.max((left - right).abs()))
-    };
-    let coordinate_gap = largest_gap(
-        exact.slice(ndarray::s![..t_len, ..t_len]),
-        majorizer.slice(ndarray::s![..t_len, ..t_len]),
-    );
-    let cross_gap = largest_gap(
-        exact.slice(ndarray::s![..t_len, t_len..]),
-        majorizer.slice(ndarray::s![..t_len, t_len..]),
-    );
-    assert!(
-        coordinate_gap > 0.0 && cross_gap > 0.0,
-        "the exact corrections must be populated: coordinate block {coordinate_gap:.3e}, \
-         cross block {cross_gap:.3e}"
-    );
-}
-
-/// The column-probe build `support_outer_dense_hessian_matrices` replaced (#2576): both
-/// operators applied to every unit vector, then symmetrized. The oracle of
-/// `dense_pencil_assembly_is_its_column_probes_2576`.
-fn dense_pencil_by_column_probes(
-    term: &SaeSupportSparseTerm,
-    system: &ArrowSchurSystem,
-    rows: &[SupportOuterDifferentialRow],
-    t_len: usize,
-    beta_len: usize,
-) -> (Array2<f64>, Array2<f64>) {
-    let dim = t_len + beta_len;
-    let mut exact = Array2::<f64>::zeros((dim, dim));
-    let mut majorizer = Array2::<f64>::zeros((dim, dim));
-    for column in 0..dim {
-        let mut unit = SaeArrowVector {
-            t: Array1::zeros(t_len),
-            beta: Array1::zeros(beta_len),
-        };
-        if column < t_len {
-            unit.t[column] = 1.0;
-        } else {
-            unit.beta[column - t_len] = 1.0;
-        }
-        let applied = term
-            .support_outer_exact_hessian_apply(system, rows, &unit)
-            .expect("exact Hessian apply");
-        exact
-            .slice_mut(ndarray::s![..t_len, column])
-            .assign(&applied.t);
-        exact
-            .slice_mut(ndarray::s![t_len.., column])
-            .assign(&applied.beta);
-        let applied_b = support_arrow_majorizer_apply(system, &unit).expect("majorizer apply");
-        majorizer
-            .slice_mut(ndarray::s![..t_len, column])
-            .assign(&applied_b.t);
-        majorizer
-            .slice_mut(ndarray::s![t_len.., column])
-            .assign(&applied_b.beta);
-    }
-    for row in 0..dim {
-        for column in 0..row {
-            let symmetric = 0.5 * (exact[[row, column]] + exact[[column, row]]);
-            exact[[row, column]] = symmetric;
-            exact[[column, row]] = symmetric;
-            let symmetric_b = 0.5 * (majorizer[[row, column]] + majorizer[[column, row]]);
-            majorizer[[row, column]] = symmetric_b;
-            majorizer[[column, row]] = symmetric_b;
+    let (t_len, beta_len) = (12, 12);
+    for (reach, curves_up) in [(1.0e-2, true), (30.0, false)] {
+        let target = term.reconstruct().expect("fitted") + &offset * reach;
+        let dim = t_len + beta_len;
+        for held in [true, false] {
+            term.with_exact_hessian(target.view(), &lambda, &ard, held, |hessian| {
+                let dense = dense_hessian(hessian);
+                let (spectrum, _) = dense.eigh(Side::Lower).expect("dense spectrum");
+                assert_eq!(spectrum[0] > 0.0, curves_up, "reach {reach}: {spectrum:?}");
+                let factor = hessian.factor(least_shift()).expect("factor");
+                let falling = hessian.falling().expect("curvature");
+                assert_eq!((factor.is_some(), falling.is_some()), (curves_up, !curves_up));
+                if let Some(factor) = factor {
+                    let rhs = Array1::from_shape_fn(dim, |i| (0.37 * i as f64).sin() + 0.1);
+                    let solved = flat(&factor.solve(&split(&rhs, t_len)).expect("solve"));
+                    let expected = dense
+                        .cholesky(Side::Lower)
+                        .expect("dense factor")
+                        .solvevec(&rhs);
+                    let gap = (&solved - &expected).mapv(f64::abs).sum();
+                    let size = expected.mapv(f64::abs).sum();
+                    assert!(gap <= 1.0e-9 * size, "gap {gap:.3e} against {size:.3e}");
+                }
+                if let Some(falling) = falling {
+                    let direction = flat(&falling.direction);
+                    let curvature = direction.dot(&dense.dot(&direction));
+                    assert!(curvature < 0.0, "the direction must curve down: {curvature:.3e}");
+                    assert!((curvature - falling.curvature).abs() <= 1.0e-9 * curvature.abs());
+                }
+            });
         }
     }
-    (exact, majorizer)
 }
 
 /// #2933 F08 — the exact Newton displacement solves at a row the majorizer does not
 /// curve. At `t = 1/2 + 1e-8` the von-Mises prior's PSD clamp is 0 and a cosine
 /// decoder's tangent is about `4π²·1e-8`, so the row's majorizer block is about
 /// 1.6e-13, while the exact block carries the residual curvature `−r·f'' = 4π²` less
-/// the prior's `1`. Preconditioned by `B⁻¹`, such a row was amplified by the
-/// reciprocal of its majorizer block, and flexible GMRES could not certify: the
-/// two-circle Tier-2 witness had `B = 5.8e-14` against `A = 12.4` (lane probe
-/// 1249076). The exact-A preconditioner's row block `B_i + (A_i − B_i)_+` is `A_i`
-/// there.
+/// the prior's `1`. A solve preconditioned by the majorizer amplified such a row by the
+/// reciprocal of its block: the two-circle Tier-2 witness had `B = 5.8e-14` against
+/// `A = 12.4`.
 #[test]
 fn exact_newton_displacement_solves_at_a_row_the_majorizer_does_not_curve_2933_f08() {
     let evaluator: Arc<dyn SaeBasisSecondJet> =
@@ -1571,7 +955,6 @@ fn exact_newton_displacement_solves_at_a_row_the_majorizer_does_not_curve_2933_f
         1,
         specs,
         vec![vec![0]; n],
-        vec![vec![1.0]; n],
         coordinates.iter().map(|&t| vec![t]).collect(),
     )
     .expect("state");
@@ -1581,47 +964,25 @@ fn exact_newton_displacement_solves_at_a_row_the_majorizer_does_not_curve_2933_f
         decoder[[0, 0]] + decoder[[1, 0]] * phase.sin() + decoder[[2, 0]] * phase.cos()
             + residuals[row]
     });
-    let lambda = vec![1.0_f64];
+    // Strong enough that the decoder cannot follow the row, which would make this a saddle.
+    let lambda = vec![10.0_f64];
     let ard = vec![vec![1.0_f64]];
-    let system = term
-        .assemble_arrow_schur(target.view(), &lambda, &ard)
-        .expect("arrow system");
-    let (beta_offsets, beta_dim) = term.beta_layout().expect("beta layout");
-    let rows = term
-        .support_outer_differential_rows(target.view(), &ard, &beta_offsets)
-        .expect("exact differential rows");
-    let coordinate_dim = *system.row_offsets.last().unwrap_or(&0);
-    let (exact, majorizer) = term
-        .support_outer_dense_hessian_matrices(&system, &rows, coordinate_dim, beta_dim)
-        .expect("dense pencil");
-    let preconditioner = term
-        .support_exact_a_preconditioner_rows(&system, &rows)
-        .expect("preconditioner rows");
-    let solved = term.exact_newton_solve(target.view(), &lambda, &ard);
-    println!(
-        "[#2933 F08 flat tangent] majorizer {:.3e}, exact {:.3e}, preconditioner {:.3e}; \
-         solve {:?}",
-        majorizer[[0, 0]],
-        exact[[0, 0]],
-        preconditioner[0].htt[[0, 0]],
-        solved.as_ref().map(|(displacement, _)| displacement.max_abs()),
-    );
+    let at = term
+        .linearize(target.view(), &lambda, &ard)
+        .expect("linearized fit");
+    let majorizer = at.rows[0].majorizer[[0, 0]];
     assert!(
-        majorizer[[0, 0]] <= f64::EPSILON.sqrt() * exact[[0, 0]],
-        "the fixture's row must be one the majorizer does not curve: B {:.3e} vs A {:.3e}",
-        majorizer[[0, 0]],
-        exact[[0, 0]],
+        majorizer <= f64::EPSILON.sqrt(),
+        "the fixture's row must be one the majorizer does not curve: {majorizer:.3e}",
     );
+    let displacement = term.newton_displacement(target.view(), &lambda, &ard);
+    // Divided by the majorizer's block instead of its own curvature of about 4π², the row
+    // would move by many orders of magnitude more than one.
     assert!(
-        (preconditioner[0].htt[[0, 0]] - exact[[0, 0]]).abs() <= 1.0e-12 * exact[[0, 0]],
-        "the preconditioner's row block must be the exact block where it exceeds the \
-         majorizer: {:.12e} vs {:.12e}",
-        preconditioner[0].htt[[0, 0]],
-        exact[[0, 0]],
+        displacement.coordinates[0].abs() < 1.0,
+        "{:.3e}",
+        displacement.coordinates[0],
     );
-    let (displacement, _) = solved
-        .expect("the exact Newton displacement certifies at a row the majorizer does not curve");
-    assert!(displacement.max_abs().is_finite());
 }
 
 /// A periodic atom whose penalty leaves its constant column unpenalized (#2576).
@@ -1675,7 +1036,6 @@ fn constant_redistribution_fixture_2576(
         2,
         specs,
         routes.iter().map(|route| route.to_vec()).collect(),
-        vec![vec![1.0, 1.0]; rows],
         (0..rows)
             .map(|row| vec![0.05 + 0.13 * row as f64, 0.61 - 0.07 * row as f64])
             .collect(),
@@ -1698,9 +1058,9 @@ fn fixed_point_returns_where_an_exact_symmetry_makes_the_minimum_an_orbit_2576()
     ] {
         let tolerance = term.fixed_point_tolerance();
         let report = term
-            .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
+            .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
-        let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
+        let parameter_scale = term.parameter_iterate_scale();
         assert!(
             report.newton_displacement.certifies(parameter_scale, tolerance),
             "{name}: displacement {:.3e}",
@@ -1745,20 +1105,13 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
             retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         }],
         vec![vec![0]; n],
-        vec![vec![1.0]; n],
         start.clone(),
     )
     .expect("state");
-    let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
+    let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
     let target = Array2::from_shape_fn((n, p), |(row, out)| 2.0 * wave(200 + p * row + out));
     let (lambda, ard) = (vec![0.7], vec![vec![0.5; 3]]);
-    let (offsets, beta_dim) = term.beta_layout().expect("beta layout");
-    let system = term
-        .assemble_arrow_schur(target.view(), &lambda, &ard)
-        .expect("arrow system");
-    let rows = term
-        .support_outer_differential_rows(target.view(), &ard, &offsets)
-        .expect("differential rows");
+    let (_, beta_dim) = term.beta_layout().expect("beta layout");
     for trial in 0..6 {
         let mut direction = SaeArrowVector {
             t: Array1::from_shape_fn(3 * n, |index| wave(300 + 97 * trial + index)),
@@ -1770,29 +1123,16 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
             let outward = step.dot(&point);
             step.scaled_add(-outward, &point);
         }
-        let slope = (0..n)
-            .map(|row| {
-                let step = direction.t.slice(ndarray::s![3 * row..3 * row + 3]);
-                system.rows[row].gt.dot(&step)
-            })
-            .sum::<f64>()
-            + system.gb.dot(&direction.beta);
-        let applied = term
-            .support_outer_exact_hessian_apply(&system, &rows, &direction)
-            .expect("exact Hessian");
-        let curvature = applied.t.dot(&direction.t) + applied.beta.dot(&direction.beta);
-        let snapshot = start.concat();
-        let decoder = vec![term.atoms[0].decoder_coefficients().clone()];
+        let (slope, curvature) =
+            term.with_exact_hessian(target.view(), &lambda, &ard, true, |hessian| {
+                (
+                    sae_inner(&hessian.at.gradient(), &direction),
+                    sae_inner(&hessian.apply(&direction), &direction),
+                )
+            });
         let h = 1.0e-3;
-        let mut at = |scale: f64| {
-            let (mut step, mut trial) = (Vec::new(), Vec::new());
-            term.install_scaled_arrow_displacement(
-                &snapshot, &decoder, &offsets, &direction, scale, &mut step, &mut trial,
-            )
-            .expect("move");
-            term.penalized_objective(target.view(), &lambda, &ard)
-                .expect("objective")
-        };
+        let at =
+            |scale: f64| term.objective_along(target.view(), &lambda, &ard, &direction, scale);
         // Fourth-order central differences.
         let (near, far) = ([at(h), at(-h)], [at(2.0 * h), at(-2.0 * h)]);
         let here = at(0.0);
@@ -1817,7 +1157,7 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
 /// reached, which keeps a residual. There the ambient gradient is the constraint's
 /// normal multiplier (`|g_z| = 1.40e-3`, tangent `6.0e-16` measured). The
 /// frozen-decoder solve must certify the state in place rather than refuse it as a
-/// stall, and the joint certificate must read the same tangent measure.
+/// stall.
 #[test]
 fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
     let n = 12usize;
@@ -1866,17 +1206,14 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
             retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         }],
         vec![vec![0]; n],
-        vec![vec![1.0]; n],
         start.clone(),
     )
     .expect("state");
     let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
     let ard = vec![vec![0.0_f64; 3]];
     let tolerance = term.fixed_point_tolerance();
-    let report = term
-        .solve_coordinates_fixed_decoder(target.view(), &ard, tolerance, 0.25)
+    term.solve_coordinates(target.view(), &ard)
         .expect("a Riemannian stationary sphere row certifies");
-    assert!(report.recurred, "the solve returns only a recurred state");
     for row in 0..n {
         assert_eq!(
             term.assignment.coords_row(row),
@@ -1886,23 +1223,6 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
     }
 
     let residual = term.raw_residual(target.view()).expect("residual");
-    let kkt_scale = report.objective.abs().max(1.0);
-    assert!(
-        report.coordinate_max_abs <= tolerance * kkt_scale,
-        "tangent coordinate KKT {:.3e} > {:.3e}",
-        report.coordinate_max_abs,
-        tolerance * kkt_scale
-    );
-    let stationarity = term
-        .raw_stationarity_with_residual(&residual, &[0.0], &ard)
-        .expect("stationarity");
-    assert!(
-        stationarity.coordinate_max_abs <= tolerance * kkt_scale,
-        "the joint certificate reads the same tangent measure: {:.3e}",
-        stationarity.coordinate_max_abs
-    );
-    assert!(stationarity.coordinate_scaled_max_abs.is_finite());
-
     // The fixture must exercise the constrained case: the certified row keeps a
     // residual whose ambient gradient is its normal multiplier, far above tolerance.
     let solved = Array2::from_shape_fn((n, 3), |(row, axis)| term.assignment.coords_row(row)[axis]);
@@ -1937,7 +1257,7 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
             .map(|(g, u)| (g - normal * u).abs())
             .fold(0.0_f64, f64::max);
         assert!(
-            tangent <= tolerance * kkt_scale,
+            tangent <= tolerance,
             "row {row}: tangent gradient {tangent:.3e} above tolerance"
         );
         ambient_max = gradient
@@ -1945,10 +1265,244 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
             .fold(ambient_max, |max, value| max.max(value.abs()));
     }
     assert!(
-        ambient_max > 1.0e3 * tolerance * kkt_scale,
+        ambient_max > 1.0e3 * tolerance,
         "row {stationary_row} is not a constrained stationary point with a residual (ambient KKT {ambient_max:.3e})"
     );
 }
 
 #[path = "support_term_phase_3258_tests.rs"]
 mod phase_3258;
+
+fn flat(vector: &SaeArrowVector) -> Array1<f64> {
+    ndarray::concatenate![ndarray::Axis(0), vector.t, vector.beta]
+}
+
+fn split(flat: &Array1<f64>, coordinates: usize) -> SaeArrowVector {
+    SaeArrowVector {
+        t: flat.slice(ndarray::s![..coordinates]).to_owned(),
+        beta: flat.slice(ndarray::s![coordinates..]).to_owned(),
+    }
+}
+
+/// The exact Hessian, column by column.
+fn dense_hessian(hessian: &ExactHessian<'_>) -> Array2<f64> {
+    let gradient = hessian.at.gradient();
+    let dim = gradient.t.len() + gradient.beta.len();
+    let mut dense = Array2::<f64>::zeros((dim, dim));
+    for column in 0..dim {
+        let mut unit = Array1::<f64>::zeros(dim);
+        unit[column] = 1.0;
+        let applied = hessian.apply(&split(&unit, gradient.t.len()));
+        dense.column_mut(column).assign(&flat(&applied));
+    }
+    dense
+}
+
+/// Where every row is fitted exactly and no prior curves down, the Gauss–Newton Hessian is the
+/// exact one, so the evidence must be the log determinant of the dense exact Hessian. Its
+/// derivatives by the state, the smoothing strengths and the prior precisions must be those of
+/// its value, for rows that share atoms of different shapes. No penalty reaches the constants, and
+/// every row uses the same atoms, so only the sum of their constants shows. The last circle has
+/// no rows, so its constant does not show at all, and the rest of it only in its penalty.
+///
+/// From probes the value is another one, but the slopes must be its own. Over all unit vectors
+/// the mean is the trace, so there everything must be as without probes.
+#[test]
+fn evidence_is_a_log_determinant_with_its_derivatives() {
+    let (n, p) = (6usize, 3usize);
+    let wave = |index: usize| (1.7 * index as f64 + 0.4).sin();
+    let circle: Arc<dyn SaeBasisSecondJet> =
+        Arc::new(PeriodicHarmonicEvaluator::new(3).expect("periodic"));
+    let plane: Arc<dyn SaeBasisSecondJet> =
+        Arc::new(EuclideanPatchEvaluator::new(2, 1).expect("patch"));
+    let sphere = crate::basis::AmbientSphereHarmonicEvaluator::new(2).expect("degree two");
+    let sphere_width = sphere.basis_size();
+    let sphere: Arc<dyn SaeBasisSecondJet> = Arc::new(sphere);
+    let point = |atom: usize, row: usize| -> Vec<f64> {
+        let at = |axis: usize| wave(40 * atom + 3 * row + axis);
+        match atom {
+            0 => vec![0.2 * at(0)],
+            1 => vec![at(0), at(1)],
+            _ => {
+                let radius = (at(0).powi(2) + at(1).powi(2) + at(2).powi(2)).sqrt();
+                (0..3).map(|axis| at(axis) / radius).collect()
+            }
+        }
+    };
+    for with_sphere in [false, true] {
+        let mut shapes = vec![
+            (SaeAtomBasisKind::Periodic, 1usize, Arc::clone(&circle), 3usize),
+            (SaeAtomBasisKind::Linear, 2, Arc::clone(&plane), 3),
+        ];
+        if with_sphere {
+            shapes.push((SaeAtomBasisKind::Sphere, 3, Arc::clone(&sphere), sphere_width));
+        }
+        let used = shapes.len();
+        shapes.push((SaeAtomBasisKind::Periodic, 1, Arc::clone(&circle), 3));
+        let atoms = shapes
+            .iter()
+            .enumerate()
+            .map(|(index, (kind, d, evaluator, width))| {
+                let decoder = Array2::from_shape_fn((*width, p), |(basis, out)| {
+                    wave(500 + 100 * index + p * basis + out)
+                });
+                let start = Array2::from_shape_fn((1, *d), |(_, axis)| {
+                    f64::from(u8::from(axis == 0))
+                });
+                let (phi, jet) = evaluator.evaluate(start.view()).expect("evaluate");
+                let mut penalty = Array2::<f64>::eye(*width);
+                penalty[[0, 0]] = 0.0;
+                SaeManifoldAtom::new_with_provided_function_gram(
+                    "shape",
+                    kind.clone(),
+                    *d,
+                    phi,
+                    jet,
+                    decoder,
+                    penalty,
+                )
+                .expect("atom")
+                .with_basis_second_jet(Arc::clone(evaluator))
+            })
+            .collect::<Vec<_>>();
+        let specs = shapes
+            .iter()
+            .map(|(kind, d, _, _)| SaeAssignmentAtomSpec {
+                latent_dim: *d,
+                manifold: kind.latent_manifold(*d),
+                retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+            })
+            .collect();
+        let state = SaeAssignmentState::from_topk_support_heterogeneous(
+            n,
+            shapes.len(),
+            used,
+            specs,
+            vec![(0..used as u32).collect(); n],
+            (0..n)
+                .map(|row| (0..used).flat_map(|atom| point(atom, row)).collect())
+                .collect(),
+        )
+        .expect("state");
+        let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
+        let target = term.reconstruct().expect("exact fit");
+        let lambda = (0..shapes.len())
+            .map(|atom| 0.7 + 0.4 * atom as f64)
+            .collect::<Vec<_>>();
+        let ard = shapes
+            .iter()
+            .enumerate()
+            .map(|(atom, (_, d, _, _))| vec![0.5 + 0.3 * atom as f64; *d])
+            .collect::<Vec<_>>();
+        let at = term
+            .linearize(target.view(), &lambda, &ard)
+            .expect("linearized fit");
+        let shape = (at.gram.nrows(), p);
+        let width = shape.0 * p;
+        let units = (0..width)
+            .map(|index| {
+                let mut unit = Array2::<f64>::zeros(shape);
+                unit[[index / p, index % p]] = (width as f64).sqrt();
+                unit
+            })
+            .collect::<Vec<_>>();
+        let all = |starts: &[Array2<f64>]| {
+            let found = term.evidence_from(&at, &lambda, starts).expect("evidence");
+            let mut numbers = flat(&found.state).to_vec();
+            numbers.extend(flat(&found.adjoint));
+            numbers.extend(found.penalties.iter().map(|slope| slope.log_det));
+            numbers.extend(found.priors.iter().flatten().map(|slope| slope.log_det));
+            // The symmetry of a sphere counts as a constant with probes, and not without.
+            numbers.push(if with_sphere { 0.0 } else { found.reduced_log_det });
+            numbers
+        };
+        for (index, (held, probed)) in all(&[]).into_iter().zip(all(&units)).enumerate() {
+            assert!(
+                (held - probed).abs() <= 1.0e-5 * (1.0 + held.abs()),
+                "with sphere {with_sphere}, number {index}: {held:.9e}, from probes {probed:.9e}"
+            );
+        }
+        for starts in [Vec::new(), vec![probe(shape, 0), probe(shape, 1)]] {
+            let evidence = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
+                let at = term
+                    .linearize(target.view(), lambda, ard)
+                    .expect("linearized fit");
+                term.evidence_from(&at, lambda, &starts).expect("evidence")
+            };
+            let value = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
+                let evidence = evidence(term, lambda, ard);
+                evidence.row_log_det + evidence.reduced_log_det
+            };
+            let here = evidence(&term, &lambda, &ard);
+            assert_eq!(here.idle, used * p);
+            if !with_sphere && starts.is_empty() {
+                let dense = term.with_exact_hessian(target.view(), &lambda, &ard, true, dense_hessian);
+                let (values, _) = dense.eigh(Side::Lower).expect("dense spectrum");
+                let mut values = values.to_vec();
+                values.sort_by(f64::total_cmp);
+                let (zero, seen) = values.split_at(here.idle);
+                assert!(
+                    zero.iter().all(|value| value.abs() < 1.0e-10) && seen[0] > 1.0e-6,
+                    "{values:?}"
+                );
+                let expected = seen.iter().map(|value| value.ln()).sum::<f64>();
+                let given = here.row_log_det + here.reduced_log_det;
+                assert!(
+                    (given - expected).abs() <= 1.0e-9 * expected.abs(),
+                    "log|H| is {given:.12e}, the dense one {expected:.12e}"
+                );
+            }
+
+            let h = 1.0e-3;
+            let check = |what: String, given: f64, at: &dyn Fn(f64) -> f64| {
+                let measured = (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) / (12.0 * h);
+                assert!(
+                    (given - measured).abs() <= 1.0e-6 * (1.0 + measured.abs()),
+                    "with sphere {with_sphere}, {} probes, {what}: {given:.9e}, measured {measured:.9e}",
+                    starts.len()
+                );
+            };
+            for trial in 0..6 {
+                let mut direction = SaeArrowVector {
+                    t: Array1::from_shape_fn(here.state.t.len(), |at| wave(900 + 97 * trial + at)),
+                    beta: Array1::from_shape_fn(here.state.beta.len(), |at| {
+                        wave(1700 + 89 * trial + at)
+                    }),
+                };
+                if with_sphere {
+                    // Coordinates on the sphere move along it.
+                    for row in 0..n {
+                        let point = Array1::from(point(2, row));
+                        let own = 6 * row + 3..6 * row + 6;
+                        let mut step = direction.t.slice_mut(ndarray::s![own]);
+                        let outward = step.dot(&point);
+                        step.scaled_add(-outward, &point);
+                    }
+                }
+                check(
+                    format!("state direction {trial}"),
+                    sae_inner(&here.state, &direction),
+                    &|scale: f64| value(&term.moved(&direction, scale), &lambda, &ard),
+                );
+            }
+            for atom in 0..shapes.len() {
+                let given = here.penalties[atom].log_det;
+                check(format!("smoothing of atom {atom}"), given, &|step: f64| {
+                    let mut lambda = lambda.clone();
+                    lambda[atom] *= step.exp();
+                    value(&term, &lambda, &ard)
+                });
+                for (axis, slope) in here.priors[atom].iter().enumerate() {
+                    let what = format!("precision of atom {atom}, axis {axis}");
+                    check(what, slope.log_det, &|step: f64| {
+                        let mut ard = ard.clone();
+                        ard[atom][axis] *= step.exp();
+                        value(&term, &lambda, &ard)
+                    });
+                }
+            }
+            // Two penalized directions per output, by which the penalty's normalizer moves too.
+            assert!((here.penalties[used].log_det - (2 * p) as f64).abs() < 1.0e-9);
+        }
+    }
+}

@@ -64,7 +64,7 @@ mod exact_hessian_fixture_tests {
     /// `converged_state_with_residual` prices through the criterion, and the criterion
     /// carries an accepted state to its root before pricing it (`refine_accepted_root`,
     /// ae0d368e20). At that root the gradient sits inside the KKT tolerance and no
-    /// polish step resolves a decrease: bis2 (job 1162220) read the entry `‖g‖` as
+    /// polish step resolves a decrease: one run read the entry `‖g‖` as
     /// 4.67e-16 at ae0d368e20 against 1.01e-4 at its parent, with byte-identical test
     /// bodies. A polish test built on it measures an early return.
     ///
@@ -288,7 +288,7 @@ mod amortized_encoder_tests {
     ///
     /// The fixture's root is frozen and re-assembled at ρ_eval = (sparse −0.5, smooth −1.5,
     /// ARD [−1.2, −1.0]). There `A` has one resolved negative direction that the bounded ARD
-    /// concave clamp does not explain. Probe job 1157737 (pre-F07 Euclidean classifier) read
+    /// concave clamp does not explain. One run (pre-F07 Euclidean classifier) read
     /// λ = −5.010035e-2 against edge 3.846366e-9 and basin curvature −5.034747e-2 with a zero
     /// clamp diagonal. The cache is factored through the production freeze lane
     /// (`inner_max_iter == 0`), which neither converges nor prices, so the verdict is read from

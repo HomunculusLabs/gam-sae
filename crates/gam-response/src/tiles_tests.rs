@@ -370,8 +370,8 @@ fn chaos_rows_match_the_closed_form_rows_within_the_derived_band() {
 /// no row stops above the saturation order, so the orders past it move no route and no value.
 ///
 /// The band is not compared word for word. It is an upper bound on a row's error, and the full table charges the
-/// coefficient errors of every order it carries, so the two tables' bands may differ in their last bits (gate 1288792:
-/// ExactGelu, bias 0, unit 0, equal value bits, band bits 4404238933005659811 kept against 4404238933005659817 full)
+/// coefficient errors of every order it carries, so the two tables' bands may differ in their last bits (ExactGelu,
+/// bias 0, unit 0, equal value bits, band bits 4404238933005659811 kept against 4404238933005659817 full)
 /// and both be valid. What each band must do is bound its own table's measured error: [`sweep`] compares every row of
 /// each table, full and from its own column on, against the closed-form row within that table's band plus the
 /// reference's, and must find no violation. The corrupted-coefficient control in

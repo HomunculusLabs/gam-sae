@@ -174,7 +174,6 @@ fn support_term(case: &QuotientCase, coords: &Array2<f64>) -> SaeSupportSparseTe
         1,
         vec![spec],
         vec![vec![0]; n],
-        vec![vec![1.0]; n],
         (0..n).map(|row| coords.row(row).to_vec()).collect(),
     )
     .expect("support state");
@@ -304,7 +303,7 @@ fn dense_objective_is_deck_invariant_on_every_quotient_2933() {
     }
 }
 
-/// Support-sparse route: the same invariance through its own prior cache.
+/// Support-sparse route: the same invariance of its objective and its evidence.
 #[test]
 fn support_objective_is_deck_invariant_on_every_quotient_2933() {
     for case in quotient_cases() {
@@ -332,13 +331,30 @@ fn support_objective_is_deck_invariant_on_every_quotient_2933() {
             case.name
         );
 
-        let cover_system = cover
-            .assemble_arrow_schur(target.view(), &lambda_smooth, &ard)
-            .expect("cover support assembly");
-        let twin_system = twin
-            .assemble_arrow_schur(target.view(), &lambda_smooth, &ard)
-            .expect("twin support assembly");
-        assert_systems_transform("support", &case, &cover_system, &twin_system);
+        // The evidence reads the gradient and both Hessians. The deck turns the sign of what it
+        // says of a coordinate, and changes nothing else.
+        let numbers = |term: &SaeSupportSparseTerm, turned: bool| {
+            let at = term
+                .linearize(target.view(), &lambda_smooth, &ard)
+                .expect("linearized support term");
+            let evidence = term.evidence(&at, &lambda_smooth).expect("support evidence");
+            let mut numbers = vec![evidence.row_log_det, evidence.reduced_log_det];
+            for slope in evidence.penalties.iter().chain(evidence.priors.iter().flatten()) {
+                numbers.extend([slope.energy, slope.log_det, slope.response]);
+            }
+            for vector in [&evidence.state, &evidence.adjoint] {
+                numbers.extend(vector.t.iter().enumerate().map(|(place, value)| {
+                    value * if turned { case.sign(place % case.latent_dim) } else { 1.0 }
+                }));
+                numbers.extend(&vector.beta);
+            }
+            numbers
+        };
+        let (of_cover, of_twin) = (numbers(&cover, false), numbers(&twin, true));
+        assert_eq!(of_cover.len(), of_twin.len());
+        for (place, (&expected, &found)) in of_cover.iter().zip(&of_twin).enumerate() {
+            assert_close(&format!("support {} number {place}", case.name), found, expected);
+        }
     }
 }
 

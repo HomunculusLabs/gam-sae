@@ -247,7 +247,7 @@ pub struct UnitSpeedReparameterization {
 /// square-sum runs in output order), so every speed is bit-identical to the
 /// serial loop. On the `2·ARC_LENGTH_GRID_CELLS + 1`-node Simpson grid at
 /// `p = 2048` this function was 29.6% of the self time in a 30 s perf window of
-/// the `charts = 8` fit (job 448182).
+/// the `charts = 8` fit.
 pub(crate) fn curve_speeds(
     jet: &ndarray::Array3<f64>,
     decoder: ArrayView2<'_, f64>,

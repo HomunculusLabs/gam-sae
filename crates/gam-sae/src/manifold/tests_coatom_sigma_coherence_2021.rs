@@ -6,7 +6,7 @@
 //! is load-bearing (the single-shot linear read, not the iterated fitter fixed
 //! point — see the `gam-whitened-encode-detangles-coherence` note).
 //!
-//! Scope discipline (team-lead guardrails): PROOF-ONLY. Planted decoders, no
+//! Scope discipline: PROOF-ONLY. Planted decoders, no
 //! fitter, and the reusable [`coatom_precision_apply`] constructor is NOT wired
 //! into any fit install path here — the end-to-end install stays held behind the
 //! healthy multi-atom fit. The constructor is built in the SAME Woodbury form the

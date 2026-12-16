@@ -16,26 +16,67 @@
 //! 2. put the atoms at the least-squares solution for these codes;
 //! 3. give a block that no row uses to rows that are explained badly.
 //!
-//! None of these can raise the error. Once a turn no longer lowers it by more than the
-//! stated share, the fit exchanges blocks that others could almost replace for
-//! directions that hold much of the unexplained part, and settles again. It ends when
-//! an exchange no longer pays, and takes that last one back.
+//! A turn cannot raise the error, but turns alone get stuck: two atoms share a feature
+//! while another has none, or a block holds halves of two features. A row that may use
+//! more blocks than it holds features hides this, because its spare blocks repair what
+//! the wrong ones miss. So the fit takes three detours:
+//!
+//! - It starts with single atoms, and lets a row use one block's worth of them, then
+//!   twice as many, up to what is allowed.
+//! - Once a turn no longer lowers the error by more than the stated share, it exchanges
+//!   atoms that others could almost replace for directions that would explain more. If
+//!   the error does not fall below what it was, it takes them back and tries half as
+//!   many, down to one.
+//! - Then it makes blocks of atoms that the same rows use, and takes turns with these.
+//!   A wrong block shows as soon as its atoms are free again, so the fit takes the
+//!   blocks apart, exchanges atoms and makes new blocks, for as long as the error of
+//!   the blocks falls by the stated share for every pass over the rows that this takes.
+//!
+//! The error alone does not always say which plane belongs to which feature. If a row may
+//! use every block, any rotation of the atoms explains it equally well. The same happens
+//! nearly as badly when rows hold many features at once and may use more blocks than they
+//! need: with 64 circles in 160 columns, 13 in a row on average and 24 allowed, the fit
+//! explains 99.7% of new rows and none of its blocks is the plane of one circle.
 
 mod decoder;
 mod fit;
+mod group;
 mod pursuit;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use fit::{draw, settle};
 pub use fit::{DictionaryConfig, DictionaryFit, fit};
 
 use crate::rows::Rows;
 use faer::linalg::matmul::matmul;
 use faer::{Accum, MatMut, MatRef, get_global_parallelism};
-use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, ArrayViewMut2, s};
-pub(crate) use pursuit::DEPENDENT;
+use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, ArrayViewMut2, Axis, s};
 use pursuit::Pursuit;
 use rayon::prelude::*;
+
+/// A piece of work for [`wide!`].
+struct Wide<F>(F);
+
+impl<R, F: FnMut() -> R> pulp::WithSimd for Wide<F> {
+    type Output = R;
+
+    #[inline(always)]
+    fn with_simd<S: pulp::Simd>(mut self, _: S) -> R {
+        (self.0)()
+    }
+}
+
+/// Evaluate an expression with the widest vectors that this processor has.
+///
+/// `Arch::dispatch` calls a plain closure through a function that is not inlined. That
+/// function is compiled for the oldest x86-64 processors, and so are its loops.
+macro_rules! wide {
+    ($arch:expr, $work:expr) => {
+        $arch.dispatch(super::Wide(#[inline(always)] || $work))
+    };
+}
+use wide;
 
 /// Marks a slot of [`Codes::support`] that holds no block. Such slots come last.
 pub const EMPTY: u32 = u32::MAX;
@@ -166,7 +207,7 @@ fn moments(rows: &impl Rows) -> Result<(Array1<f32>, f64), String> {
 }
 
 /// `out = left · rightᵀ`.
-pub(crate) fn multiply_transposed(
+fn multiply_transposed(
     mut out: ArrayViewMut2<'_, f32>,
     left: ArrayView2<'_, f32>,
     right: ArrayView2<'_, f32>,
@@ -218,8 +259,13 @@ fn code_rows(
     for start in (0..n).step_by(batch) {
         let taken = start..(start + batch).min(n);
         let mut part = centred.slice_mut(s![..taken.len(), ..]);
-        rows.read(start, part.view_mut());
-        part -= &dictionary.mean;
+        part.axis_chunks_iter_mut(Axis(0), 64)
+            .into_par_iter()
+            .enumerate()
+            .for_each(|(chunk, mut part)| {
+                rows.read(start + 64 * chunk, part.view_mut());
+                part -= &dictionary.mean;
+            });
         let part = part.view();
         let mut support = codes.support.slice_mut(s![taken.clone(), ..]);
         let mut values = codes.values.slice_mut(s![taken.clone(), ..]);

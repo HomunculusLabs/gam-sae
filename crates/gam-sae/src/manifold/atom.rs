@@ -431,27 +431,6 @@ impl ArdAxisPrior {
         }
     }
 
-    /// Stable signed energy change `V(to) - V(from)`.
-    ///
-    /// Line searches need the change itself, which can be many orders of
-    /// magnitude smaller than either endpoint energy near a stationary point.
-    /// Subtracting two calls to [`Self::eval`] would erase that signal. These
-    /// difference identities evaluate the increment directly for both supported
-    /// geometries and remain valid across a periodic branch cut.
-    pub(crate) fn value_delta(alpha: f64, from: f64, to: f64, period: Option<f64>) -> f64 {
-        let delta = to - from;
-        match period {
-            None => alpha * delta * (from + 0.5 * delta),
-            Some(p) => {
-                let kappa = std::f64::consts::TAU / p;
-                let midpoint = from + 0.5 * delta;
-                let midpoint_phase = kappa * midpoint;
-                let half_delta_phase = 0.5 * kappa * delta;
-                (2.0 * alpha / (kappa * kappa)) * midpoint_phase.sin() * half_delta_phase.sin()
-            }
-        }
-    }
-
     // The periodic ARD curvature `V'' = α·cos(κt)` is signed, so the operator the
     // Newton/Schur majorizer installs is the homogeneity-preserving smooth PSD
     // clamp `α·s_{τ₀}(cos κt)` (#2339). Both the clamp and its derived temperature

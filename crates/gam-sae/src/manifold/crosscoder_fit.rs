@@ -455,7 +455,7 @@ pub fn run_auto_sae_crosscoder_fit(
     // homoscedastic reconstruction objective, dividing columns by their RMS is
     // not a reparametrization — it changes the estimand (noise-dominated
     // columns are amplified to unit RMS and the fit spends capacity explaining
-    // them). Measured on the cluster 13021686: the real-Qwen tiny-crawl gate refused
+    // them). Measured: the real-Qwen tiny-crawl gate refused
     // at the co-collapse floor (EV 0.4566 vs null 0.4583) and planted
     // transport recovery collapsed (phase R² 0.139, smooth R² 0.837). The
     // conditioning fix for the κ~1e8 within-block spread must live in the

@@ -1876,7 +1876,7 @@ impl SaeManifoldTerm {
     /// the pool width at a time and committed serially in atom order. The committed
     /// state is bit-identical to the one-atom-at-a-time loop, the first failing
     /// atom's error is the one returned, and at most one batch of prepared charts is
-    /// held at once. Job 510613 read `hook_retract=1.29–1.30 s` of a 2.98–3.21 s
+    /// held at once. One run read `hook_retract=1.29–1.30 s` of a 2.98–3.21 s
     /// inner iteration at `p = 2048, charts = 32`, at 1.6 cores.
     pub(crate) fn retract_unit_speed_charts_in_loop(&mut self) -> Result<usize, String> {
         use crate::chart_canonicalization::CanonicalChartTopology;
@@ -6517,7 +6517,7 @@ impl SaeManifoldTerm {
     /// sign-definite. Where `R` is positive the step model understates the curvature
     /// and a unit step overshoots: on the logit of an atom with routing mass `a`,
     /// Gauss–Newton curvature is `O(a²)` while `R` is `O(a)`. Measured on the 2132
-    /// anchor (pool job 531611, C=3 K=3 softmax): the row gradient norm rises
+    /// anchor (C=3 K=3 softmax): the row gradient norm rises
     /// 10^0.18× across α = 1 steps and falls 10^0.32× across α < 1 steps, a period-2
     /// cycle, while every re-gauge hook left the state untouched. `GN + R₊ ⪰ GN + R`
     /// makes the row block a majorizer of the row-local data term again, so the unit
@@ -6993,7 +6993,7 @@ impl SaeManifoldTerm {
         // objective. The collapse-prevention gates are installed only at the
         // assembly chokepoint, and `SaeManifoldTerm::clone` resets them to `None`,
         // so a cloned term banked an objective without the barrier energies its
-        // first assembly adds. Pool job 604252 (`g5.refine2681.604252.txt`) read the
+        // first assembly adds. One run read the
         // exit warranty compare 5.233943e1 against a 2.556672e0 bank and restore it.
         // Install what that assembly would install, under its own streaming guard.
         if !self.streaming_gates_frozen {
