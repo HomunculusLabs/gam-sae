@@ -1296,6 +1296,29 @@ fn pair_covariance_keeps_the_closed_form_on_the_diagonal() {
 }
 
 #[test]
+fn pair_covariance_of_a_unit_with_itself_stays_at_rounding_when_the_law_is_rounded() {
+    // `X = b + E` against itself and against `b − E`, at `b = 1/2`, with a covariance one rounding inside the boundary:
+    // `1 − ρ² = 2.2e-16`. With `m = b Φ(b) + φ(b)`, the covariances are `(b² + 1) Φ(b) + b φ(b) − m²` and
+    // `∫_{−b}^{b} (b + x)(b − x) φ(x) dx − m²`.
+    let b = 0.5;
+    let (cdf, pdf) = (normal_cdf(b), normal_pdf(b));
+    let mean = b * cdf + pdf;
+    let variance = (b * b + 1.0) * cdf + b * pdf - mean * mean;
+    let overlap = (b * b - 1.0) * (2.0 * cdf - 1.0) + 2.0 * b * pdf;
+    let covariance = 1.0 - accumulation_growth(1);
+    for (sign, exact) in [(1.0, variance), (-1.0, overlap - mean * mean)] {
+        let pair = PreactivationPair {
+            covariance_rounding: accumulation_growth(8),
+            ..exact_pair(b, b, 1.0, 1.0, sign * covariance)
+        };
+        let got = pair_covariance(GaussianActivation::Relu, pair).expect("a pair on the boundary");
+        eprintln!("boundary {sign}: {got:?} against {exact:e}");
+        assert!((got.value - exact).abs() <= got.band + accumulation_growth(16), "{got:?} misses {exact:e}");
+        assert!(got.band < accumulation_growth(200), "the band {:e} is not at rounding", got.band);
+    }
+}
+
+#[test]
 fn pair_covariance_is_exactly_zero_for_independent_units() {
     for activation in [GaussianActivation::Relu, GaussianActivation::ExactGelu] {
         for pair in [
