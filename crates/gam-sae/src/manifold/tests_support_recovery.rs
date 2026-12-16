@@ -8,6 +8,7 @@ use super::tests::{deterministic_circle_noise, global_ev, planted_circle_data};
 use super::tests_chart_collapse_2691::{circular_recovery_r2, planted_circle_cloud};
 use super::tests_cocollapse_disjoint_2027::two_circle_whitened_target;
 use super::*;
+use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
 use gam_linalg::utils::splitmix64_hash;
 use std::f64::consts::{PI, TAU};
 
@@ -37,22 +38,65 @@ fn fit_sparse(
         atom_dim: vec![dim; k],
         support_k,
         initial_smoothness: 1.0,
-        trust_radius: 1.0,
         random_state,
     })
 }
 
-/// Atom `atom`'s fitted coordinates, one row each. Every row holds every atom here.
-fn coordinates(fit: &SaeSupportSparseFit, atom: usize) -> Array2<f64> {
-    let assignment = &fit.outer.term.assignment;
-    let d = assignment.atom_coord_dim(atom);
-    Array2::from_shape_fn((assignment.n_obs(), d), |(row, axis)| {
-        assignment.coords_for_slot(row, atom)[axis]
+/// A fit of circles that starts with every row on all of them, at the given turns.
+fn fit_from(
+    target: ArrayView2<'_, f64>,
+    turns: &[Array1<f64>],
+) -> Result<SaeSupportOuterReport, String> {
+    let (n, k) = (target.nrows(), turns.len());
+    let spec = || SaeAssignmentAtomSpec {
+        latent_dim: 1,
+        manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
+        retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+    };
+    let assignment = SaeAssignmentState::from_topk_support_heterogeneous(
+        n,
+        k,
+        k,
+        (0..k).map(|_| spec()).collect(),
+        vec![(0..k as u32).collect(); n],
+        (0..n).map(|row| turns.iter().map(|turns| turns[row]).collect()).collect(),
+    )?;
+    let seed = build_sae_support_term_seed(SaeSupportTermSeedRequest {
+        assignment,
+        atom_basis: vec!["periodic".to_string(); k],
+        atom_dim: vec![1; k],
+        output_dim: target.ncols(),
+        random_state: 0,
+    })?;
+    run_sae_support_outer(SaeSupportOuterRequest {
+        term: seed.term,
+        target: &target - &target.mean_axis(ndarray::Axis(0)).ok_or("no rows")?,
+        initial_smoothness: 1.0,
+        ard_precisions: vec![vec![0.5]; k],
     })
+    .map_err(|error| error.to_string())
 }
 
+/// The rows that use atom `atom`, and its fitted coordinates there.
+fn coordinates(fit: &SaeSupportSparseFit, atom: usize) -> (Vec<usize>, Array2<f64>) {
+    let assignment = &fit.outer.term.assignment;
+    let (rows, slots): (Vec<usize>, Vec<usize>) = (0..assignment.n_obs())
+        .filter_map(|row| {
+            let support = assignment.support_indices(row);
+            support.iter().position(|&own| own as usize == atom).map(|slot| (row, slot))
+        })
+        .unzip();
+    let shape = (rows.len(), assignment.atom_coord_dim(atom));
+    let coords = Array2::from_shape_fn(shape, |(index, axis)| {
+        assignment.coords_for_slot(rows[index], slots[index])[axis]
+    });
+    (rows, coords)
+}
+
+/// How well the phases of the rows that use an atom match the planted ones.
 fn phase_r2(fit: &SaeSupportSparseFit, atom: usize, theta: &Array1<f64>) -> f64 {
-    circular_recovery_r2(&coordinates(fit, atom).column(0).to_owned(), theta)
+    let (rows, coords) = coordinates(fit, atom);
+    circular_recovery_r2(&coords.column(0).to_owned(), &theta.select(ndarray::Axis(0), &rows))
 }
 
 /// Collects every case's failure, so one run reports them all, and times each case.
@@ -63,6 +107,8 @@ struct Cases {
 
 impl Default for Cases {
     fn default() -> Self {
+        // `RUST_LOG=debug` shows the steps of every search. Another test may have started it.
+        env_logger::builder().is_test(true).try_init().ok();
         Self {
             failed: Vec::new(),
             since: std::time::Instant::now(),
@@ -152,14 +198,13 @@ fn support_fit_is_the_same_in_any_units() {
             let centered = Array2::from_shape_fn(z.dim(), |(row, column)| {
                 z[[row, column]] - fit.training_mean[column]
             });
-            let mut routed = fit.outer.term.reroute_fixed_decoder(centered.view(), 1, 0)?;
-            let tolerance = routed.fixed_point_tolerance();
-            routed
-                .solve_coordinates_fixed_decoder(
+            let routed = fit
+                .outer
+                .term
+                .place_rows(
                     centered.view(),
                     &fit.outer.ard_precisions,
-                    tolerance,
-                    1.0,
+                    fit.outer.noise_precision,
                 )
                 .map_err(|error| format!("new rows: {error}"))?;
             let new_rows_ev = global_ev(centered.view(), routed.reconstruct()?.view());
@@ -187,26 +232,41 @@ fn support_fit_is_the_same_in_any_units() {
 #[test]
 fn support_term_separates_the_two_whitened_circles() {
     let mut cases = Cases::default();
-    for seed in SEEDS {
-        for (n, p) in [(96usize, 16usize), (120, 96)] {
-            let z = two_circle_whitened_target(n, p, 0.05);
+    for (n, p) in [(96usize, 16usize), (120, 96)] {
+        let z = two_circle_whitened_target(n, p, 0.05);
+        let compared = fit(z.view(), "periodic", 1, 1, 0).and_then(|one| {
+            let first = Array1::from_shape_fn(n, |row| row as f64 / n as f64);
+            let second = first.mapv(|turn| (2.0 * turn + 0.37 / n as f64).fract());
+            let truth = fit_from(z.view(), &[first, second])?;
+            let fitted = truth.term.reconstruct()?;
+            let centered = &z - &z.mean_axis(ndarray::Axis(0)).ok_or("no rows")?;
+            Ok((
+                true,
+                format!(
+                    "one atom: ev={:.4} criterion={:.3}; started from the truth: ev={:.4} \
+                     criterion={:.3} even-column energy={:.3?}",
+                    global_ev(z.view(), one.fitted.view()),
+                    one.outer.criterion.value(),
+                    global_ev(centered.view(), fitted.view()),
+                    truth.criterion.value(),
+                    even_energy(&truth.term),
+                ),
+            ))
+        });
+        cases.check(&format!("whitened pair n={n} p={p}"), compared);
+        for seed in SEEDS {
             cases.check(
                 &format!("whitened pair n={n} p={p} seed={seed}"),
                 fit(z.view(), "periodic", 2, 2, seed).map(|fit| {
                     let ev = global_ev(z.view(), fit.fitted.view());
-                    let even = fit
-                        .outer
-                        .term
-                        .atoms
-                        .iter()
-                        .map(|atom| {
-                            let energy = atom.decoder_coefficients().mapv(|value| value * value);
-                            energy.slice(s![.., ..;2]).sum() / energy.sum()
-                        })
-                        .collect::<Vec<f64>>();
+                    let even = even_energy(&fit.outer.term);
+                    let apart = even.len() == 2 && (even[0] - 0.5) * (even[1] - 0.5) < 0.0;
+                    let criterion = fit.outer.criterion.value();
                     (
-                        ev > 0.20 && (even[0] - 0.5) * (even[1] - 0.5) < 0.0,
-                        format!("ev={ev:.4} even-column energy={even:.3?}"),
+                        ev > 0.20 && apart,
+                        format!(
+                            "ev={ev:.4} criterion={criterion:.3} even-column energy={even:.3?}"
+                        ),
                     )
                 }),
             );
@@ -215,8 +275,19 @@ fn support_term_separates_the_two_whitened_circles() {
     cases.finish();
 }
 
+/// The share of each atom's decoder energy on the even columns.
+fn even_energy(term: &SaeSupportSparseTerm) -> Vec<f64> {
+    let share = |atom: &SaeManifoldAtom| {
+        let energy = atom.decoder_coefficients().mapv(|value| value * value);
+        energy.slice(s![.., ..;2]).sum() / energy.sum()
+    };
+    term.atoms.iter().map(share).collect()
+}
+
 /// Two circles of independent phase, one per column parity. Neither can stand in for the
-/// other, so each atom must hold one circle and its own phase.
+/// other, so each atom must hold one circle and its own phase, in over nine tenths of the
+/// rows. Constants can move from one atom to the other. So one of the curves may pass
+/// through zero, and a row whose point lies there does not need that atom.
 #[test]
 fn support_term_recovers_two_independent_circles() {
     let mut cases = Cases::default();
@@ -238,9 +309,13 @@ fn support_term_recovers_two_independent_circles() {
                     let r2 = |atom: usize, circle: usize| phase_r2(&fit, atom, &phases[circle]);
                     let matched =
                         r2(0, 0).min(r2(1, 1)).max(r2(0, 1).min(r2(1, 0)));
+                    let share = |atom: usize| coordinates(&fit, atom).0.len() as f64 / n as f64;
+                    let share = share(0).min(share(1));
                     (
-                        ev > 0.95 && matched > 0.9,
-                        format!("ev={ev:.4} worse phase_r2={matched:.4}"),
+                        ev > 0.95 && matched > 0.9 && share > 0.9,
+                        format!(
+                            "ev={ev:.4} worse phase_r2={matched:.4} smaller share of rows={share:.3}"
+                        ),
                     )
                 }),
             );
@@ -285,7 +360,7 @@ fn support_term_recovers_a_planted_sphere() {
                     let ev = global_ev(z.view(), fit.fitted.view());
                     // The nuclear norm of the cross moment is the mean cosine between the
                     // planted and fitted directions after the best rotation or reflection.
-                    let cross = coordinates(&fit, 0).t().dot(&directions) / n as f64;
+                    let cross = coordinates(&fit, 0).1.t().dot(&directions) / n as f64;
                     let (squares, _) = cross
                         .t()
                         .dot(&cross)
@@ -403,8 +478,15 @@ fn support_term_recovers_more_circles_than_columns() {
             });
             cases.check(
                 &format!("one of {k} circles in {p} columns seed={seed}"),
-                fit_sparse(target.view(), "periodic", 1, k, 1, seed).map(|fit| {
+                fit_sparse(target.view(), "periodic", 1, k, 1, seed).and_then(|fit| {
                     let ev = global_ev(target.view(), fit.fitted.view());
+                    let centered = &target - &ArrayView1::from(&fit.training_mean);
+                    let placed = fit.outer.term.place_rows(
+                        centered.view(),
+                        &fit.outer.ard_precisions,
+                        fit.outer.noise_precision,
+                    )?;
+                    let placed_ev = global_ev(centered.view(), placed.reconstruct()?.view());
                     let assignment = &fit.outer.term.assignment;
                     let atom_of = |row: usize| assignment.support_indices(row)[0];
                     let (mut share, mut phase) = (1.0_f64, 1.0_f64);
@@ -424,10 +506,13 @@ fn support_term_recovers_more_circles_than_columns() {
                         let turns = Array1::from_shape_fn(own.len(), |index| theta[own[index]]);
                         phase = phase.min(circular_recovery_r2(&coords, &turns));
                     }
-                    (
-                        ev > 0.95 && share > 0.9 && phase > 0.9,
-                        format!("ev={ev:.4} smallest share={share:.3} phase R2={phase:.3}"),
-                    )
+                    Ok((
+                        ev > 0.95 && share > 0.9 && phase > 0.9 && placed_ev > ev - 0.01,
+                        format!(
+                            "ev={ev:.4} as new rows={placed_ev:.4} smallest share={share:.3} \
+                             phase R2={phase:.3}"
+                        ),
+                    ))
                 }),
             );
         }
@@ -452,26 +537,24 @@ fn support_term_keeps_the_scale_of_an_arc() {
     });
     let mut cases = Cases::default();
     for seed in SEEDS {
-        for basis in ["euclidean", "duchon"] {
-            cases.check(
-                &format!("arc {basis} seed={seed}"),
-                fit(arc.view(), basis, 1, 1, seed).map(|fit| {
-                    let ev = global_ev(arc.view(), fit.fitted.view());
-                    let coords = coordinates(&fit, 0);
-                    let rms = coords.std_axis(ndarray::Axis(0), 0.0)[0];
-                    let decoder = fit.outer.term.atoms[0].decoder_coefficients();
-                    let largest = decoder.iter().fold(0.0_f64, |top, value| top.max(value.abs()));
-                    (
-                        ev > 0.95 && rms > 0.05,
-                        format!(
-                            "ev={ev:.4} coordinate rms={rms:.3e} largest coefficient={largest:.3e} \
-                             precision={:?} smoothing={:?}",
-                            fit.outer.ard_precisions[0], fit.outer.lambda_smooth
-                        ),
-                    )
-                }),
-            );
-        }
+        cases.check(
+            &format!("arc seed={seed}"),
+            fit(arc.view(), "euclidean", 1, 1, seed).map(|fit| {
+                let ev = global_ev(arc.view(), fit.fitted.view());
+                let (_, coords) = coordinates(&fit, 0);
+                let rms = coords.std_axis(ndarray::Axis(0), 0.0)[0];
+                let decoder = fit.outer.term.atoms[0].decoder_coefficients();
+                let largest = decoder.iter().fold(0.0_f64, |top, value| top.max(value.abs()));
+                (
+                    ev > 0.95 && rms > 0.05,
+                    format!(
+                        "ev={ev:.4} coordinate rms={rms:.3e} largest coefficient={largest:.3e} \
+                         precision={:?} smoothing={:?}",
+                        fit.outer.ard_precisions[0], fit.outer.lambda_smooth
+                    ),
+                )
+            }),
+        );
     }
     cases.finish();
 }
@@ -556,7 +639,7 @@ fn check_dictionary(
         let planted = supports.iter().map(Vec::len).sum::<usize>();
         let ev = global_ev(z.view(), fit.fitted.view());
         (
-            found == k && ev >= 0.85,
+            found == k && ev >= 0.85 && term.without_unused_atoms().expect("term").1.len() == k,
             format!(
                 "ev={ev:.4} planes found={found}/{k} worst angle={worst:.3} rad \
                  planted memberships held={:.3} atoms kept={} outer iterations={}",

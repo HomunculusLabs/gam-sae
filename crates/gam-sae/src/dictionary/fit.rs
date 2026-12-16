@@ -93,7 +93,8 @@ pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit,
     let (mean, total) = moments(rows)?;
     let b = config.block_size;
     let active = config.active * b;
-    let mut state = State::new(rows, mean, config.blocks * b, b, config.seed);
+    let atoms = Array2::zeros((config.blocks * b, rows.width()));
+    let mut state = State::new(rows, mean, atoms, 1, b, config.seed);
     state.improve(rows, config.tolerance)?;
     while state.dictionary.active < active {
         state.widen(active.min(2 * state.dictionary.active));
@@ -121,13 +122,23 @@ pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit,
             }
         }
     }
-    Ok(DictionaryFit {
-        error: state.error,
-        dictionary: state.dictionary,
-        codes: state.codes,
-        total,
-        passes: state.passes,
-    })
+    Ok(state.finish(total))
+}
+
+/// Settle from the blocks `atoms` and exchange none. Also says what each block explains beyond
+/// the runner-up, summed over the rows that picked it.
+pub(crate) fn settle(
+    rows: &impl Rows,
+    config: &DictionaryConfig,
+    atoms: Array2<f32>,
+) -> Result<(DictionaryFit, Vec<f64>), String> {
+    config.check(rows.len(), rows.width())?;
+    let (mean, total) = moments(rows)?;
+    let (b, active) = (config.block_size, config.active);
+    let mut state = State::new(rows, mean, atoms, b, active, config.seed);
+    state.settle(rows, config.tolerance)?;
+    let margins = std::mem::take(&mut state.margins);
+    Ok((state.finish(total), margins))
 }
 
 /// A dictionary with the codes that go with it.
@@ -148,34 +159,46 @@ pub(super) struct State {
 }
 
 impl State {
-    /// Single atoms from rows. Nothing is explained yet, so every atom is free and a
-    /// row's error is its squared length.
+    /// The blocks `atoms`, with rows in place of atoms that are zero. Nothing is explained
+    /// yet, so a row's error is its squared length.
     pub(super) fn new(
         rows: &impl Rows,
         mean: Array1<f32>,
-        atoms: usize,
+        atoms: Array2<f32>,
+        block_size: usize,
         active: usize,
         seed: u64,
     ) -> Self {
+        let shape = atoms.dim();
         let dictionary = Dictionary {
             mean,
-            atoms: Array2::zeros((atoms, rows.width())),
-            block_size: 1,
+            atoms,
+            block_size,
             active,
         };
         let losses = lengths(rows, &dictionary);
         let mut state = Self {
             dictionary,
-            codes: Codes::empty(rows.len(), active, 1),
+            codes: Codes::empty(rows.len(), active, block_size),
             error: losses.iter().sum(),
             losses,
-            margins: vec![0.0; atoms],
-            cross: Array2::zeros((atoms, rows.width())),
+            margins: vec![0.0; shape.0 / block_size],
+            cross: Array2::zeros(shape),
             passes: 0,
             seed,
         };
         state.fill(rows);
         state
+    }
+
+    fn finish(self, total: f64) -> DictionaryFit {
+        DictionaryFit {
+            error: self.error,
+            dictionary: self.dictionary,
+            codes: self.codes,
+            total,
+            passes: self.passes,
+        }
     }
 
     /// Code the rows with the atoms as they are.
@@ -496,7 +519,7 @@ fn orthonormalize(atoms: &mut ArrayViewMut2<'_, f32>, r: usize, others: Range<us
 }
 
 /// `count` different rows, drawn with chances in proportion to their losses.
-fn draw(losses: &[f64], count: usize, seed: u64) -> Vec<usize> {
+pub(crate) fn draw(losses: &[f64], count: usize, seed: u64) -> Vec<usize> {
     let mut keys: Vec<(f64, usize)> = losses
         .par_iter()
         .enumerate()

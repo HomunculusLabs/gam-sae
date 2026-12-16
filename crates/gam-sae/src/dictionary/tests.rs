@@ -146,7 +146,7 @@ fn the_error_never_rises_and_is_the_error_of_the_returned_model() {
     let (_, rows) = planted(3000, 24, 40, 2, 3, 0.3);
     let config = config(60, 2, 3);
     let (mean, _) = moments(&rows.view()).unwrap();
-    let mut state = State::new(&rows.view(), mean, 120, 6, 0);
+    let mut state = State::new(&rows.view(), mean, Array2::zeros((120, 24)), 1, 6, 0);
     state.code(&rows.view()).unwrap();
     for _ in 0..30 {
         let gain = state.turn(&rows.view(), config.tolerance).unwrap();

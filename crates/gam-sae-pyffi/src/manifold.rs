@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::{ConvergenceError, Matrix, detached, python_log, value_error};
 use gam_sae::atom_schema::{basis_kind_for_topology, topologies_for_bases};
+use gam_sae::dictionary::EMPTY;
 use gam_sae::manifold::{
     SaeSupportOuterReport, SaeSupportRehydrateRequest, SaeSupportSparseFitRequest,
     SaeSupportSparseTerm, fit_sae_support_sparse, rehydrate_sae_support_term,
@@ -15,13 +16,12 @@ use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Where the smoothing search starts and how far one coordinate step may go. The
-/// fitted model does not depend on them: the search selects its own strengths and
-/// a fit is returned only from a certified optimum.
+/// Where the smoothing search starts. It selects its own strengths, and a fit is
+/// returned only from a certified optimum.
 const INITIAL_SMOOTHNESS: f64 = 1.0;
-const TRUST_RADIUS: f64 = 1.0;
 
-/// Atom indices `(n, active)` and their coordinates `(n, active, width)`.
+/// Atom indices `(n, active)`, [`EMPTY`] in an unused slot, and their coordinates
+/// `(n, active, width)`.
 type Codes<'py> = (Bound<'py, PyArray2<u32>>, Bound<'py, PyArray3<f64>>);
 
 /// Everything about a fit that its term does not hold.
@@ -33,6 +33,7 @@ struct Summary {
     seed: u64,
     mean: Vec<f64>,
     ard_precisions: Vec<Vec<f64>>,
+    noise_precision: f64,
     smoothing: Vec<f64>,
     explained_variance: f64,
     criterion: f64,
@@ -48,7 +49,7 @@ struct Saved {
     coords: Vec<Vec<f64>>,
 }
 
-const FORMAT: &str = "gam_sae.ManifoldSAE/1";
+const FORMAT: &str = "gam_sae.ManifoldSAE/2";
 
 #[derive(FromPyObject)]
 pub(crate) enum Shapes {
@@ -63,19 +64,16 @@ pub(crate) struct ManifoldSae {
 }
 
 fn certificate(outer: &SaeSupportOuterReport) -> Result<Value, serde_json::Error> {
-    let (inner, noise) = (&outer.fixed_point, &outer.logdet_uncertainty);
+    let inner = &outer.fixed_point;
     Ok(json!({
         "inner": {
             "iterations": inner.iterations,
             "objective": inner.objective,
             "tolerance": outer.inner_tolerance,
-            "max_change": inner.max_recurrence_change,
-            "newton_decoder_max_abs": inner.newton_displacement.decoder_max_abs,
-            "newton_coordinate_max_abs": inner.newton_displacement.coordinate_max_abs,
+            "left_to_move": inner.newton_displacement.max_abs(),
         },
         "outer": serde_json::to_value(&outer.outer_certificate)?,
         "outer_iterations": outer.outer_iterations,
-        "criterion_std_err": noise.criterion_std_err,
     }))
 }
 
@@ -129,7 +127,6 @@ pub(crate) fn fit_manifold(
             atom_dim,
             support_k: active,
             initial_smoothness: INITIAL_SMOOTHNESS,
-            trust_radius: TRUST_RADIUS,
             random_state: seed,
         })
     })
@@ -138,11 +135,12 @@ pub(crate) fn fit_manifold(
         summary: Summary {
             basis: fit.atom_basis,
             dim: fit.atom_dim,
-            active,
+            active: fit.outer.term.assignment.support_k(),
             seed,
             mean: fit.training_mean,
             certificate: certificate(&fit.outer).map_err(value_error)?,
             ard_precisions: fit.outer.ard_precisions,
+            noise_precision: fit.outer.noise_precision,
             smoothing: fit.outer.lambda_smooth,
             explained_variance: fit.reconstruction_r2,
             criterion: fit.outer.criterion.value(),
@@ -153,12 +151,12 @@ pub(crate) fn fit_manifold(
 
 fn codes<'py>(py: Python<'py>, term: &SaeSupportSparseTerm) -> Codes<'py> {
     let assignment = &term.assignment;
-    let (rows, active) = (term.n_obs(), assignment.support_indices(0).len());
+    let (rows, active) = (term.n_obs(), assignment.support_k());
     let width = (0..term.k_atoms())
         .map(|atom| assignment.atom_coord_dim(atom))
         .max()
         .unwrap_or(0);
-    let mut atoms = Array2::zeros((rows, active));
+    let mut atoms = Array2::from_elem((rows, active), EMPTY);
     let mut coords = Array3::from_elem((rows, active, width), f64::NAN);
     for row in 0..rows {
         let mut values = assignment.coords_row(row).iter();
@@ -177,7 +175,6 @@ fn codes<'py>(py: Python<'py>, term: &SaeSupportSparseTerm) -> Codes<'py> {
 }
 
 impl ManifoldSae {
-    /// Route rows through the frozen decoders and solve their coordinates.
     fn solve(&self, x: ArrayView2<'_, f64>) -> Result<SaeSupportSparseTerm, String> {
         let summary = &self.summary;
         if x.ncols() != summary.mean.len() || x.nrows() == 0 {
@@ -192,17 +189,11 @@ impl ManifoldSae {
             return Err("X contains a value that is not finite".to_string());
         }
         let target = &x - &ArrayView1::from(&summary.mean);
-        let mut term =
-            self.term
-                .reroute_fixed_decoder(target.view(), summary.active, summary.seed)?;
-        let tolerance = term.fixed_point_tolerance();
-        term.solve_coordinates_fixed_decoder(
+        self.term.place_rows(
             target.view(),
             &summary.ard_precisions,
-            tolerance,
-            TRUST_RADIUS,
-        )?;
-        Ok(term)
+            summary.noise_precision,
+        )
     }
 
     fn saved(&self) -> Saved {
@@ -236,7 +227,6 @@ impl ManifoldSae {
             output_dim: summary.mean.len(),
             support_k: summary.active,
             random_state: summary.seed,
-            support_values: saved.atoms.iter().map(|row| vec![1.0; row.len()]).collect(),
             support_indices: saved.atoms,
             coords: saved.coords,
             decoder_blocks: saved.decoders,
