@@ -599,23 +599,6 @@ impl SaeAssignmentState {
         Ok(())
     }
 
-    /// #2502 occupancy-earned topology: retype one atom's coordinate block to
-    /// dimension-generic Euclidean. The caller owns the coordinate remap; this
-    /// method changes ONLY the topology metadata every sparse consumer reads
-    /// through [`Self::atom_axis_periods`] and the retraction registry.
-    pub fn convert_atom_to_euclidean(&mut self, atom: usize) -> Result<(), String> {
-        if atom >= self.k_atoms {
-            return Err(format!(
-                "SaeAssignmentState::convert_atom_to_euclidean: atom {atom} out of range K={}",
-                self.k_atoms
-            ));
-        }
-        let meta = &mut self.atom_coord_meta[atom];
-        meta.manifold = LatentManifold::Euclidean;
-        meta.retraction = LatentRetractionRegistry::all_euclidean();
-        Ok(())
-    }
-
     /// Overwrite ONE support slot's coordinate block, projecting through the
     /// atom's manifold exactly as [`Self::set_row_coords`] does for a row.
     pub fn set_slot_coords(
