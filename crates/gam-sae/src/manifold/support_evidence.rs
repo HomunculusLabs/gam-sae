@@ -9,7 +9,8 @@
 //! `∂log|H| = tr(H⁻¹ ∂H)` needs `H⁻¹` only where a row or a prior has entries, and `S⁻¹` gives it
 //! there. All of it is exact, and one factorization of `S` serves every derivative.
 
-use super::exact_arrow::{ExactHessian, decoder_block, decoder_uses, eliminate_rows, least_shift};
+use super::exact_arrow::{ExactHessian, least_shift};
+use super::linearized::{LinearRow, Linearized};
 use super::*;
 use ndarray::{Axis, s};
 
@@ -88,54 +89,43 @@ fn invert(mut matrix: Array2<f64>) -> Result<(Array2<f64>, f64), String> {
 }
 
 impl SaeSupportSparseTerm {
-    /// The evidence at this state, where `system` was assembled.
+    /// The evidence at this state, where the fit was linearized.
     pub(crate) fn evidence(
         &self,
-        system: &ArrowSchurSystem,
-        target: ArrayView2<'_, f64>,
+        at: &Linearized,
         lambda_smooth: &[f64],
-        ard_precisions: &[Vec<f64>],
     ) -> Result<SupportEvidence, String> {
-        let (offsets, width) = self.beta_layout()?;
-        let rows = self.support_outer_differential_rows(target, ard_precisions, &offsets)?;
-        let atoms = decoder_uses(self);
-        let mut border = decoder_block(system)?;
-        let (inverses, row_log_dets): (Vec<_>, Vec<_>) = system
+        let outputs = self.output_dim;
+        let (inverses, row_log_dets): (Vec<_>, Vec<_>) = at
             .rows
             .par_iter()
-            .map(|row| invert(row.htt.clone()))
+            .map(|row| invert(row.majorizer.clone()))
             .collect::<Result<Vec<_>, String>>()?
             .into_iter()
             .unzip();
-        eliminate_rows(
-            &mut border,
-            &rows,
-            &atoms,
-            &inverses,
-            SupportOuterDifferentialRow::flat_coupling,
-        );
-        for (place, uses) in &atoms {
+        let mut border = at.reduced(&inverses, LinearRow::flat_coupling);
+        for (basis, uses) in &at.atoms {
             if uses.is_empty() {
+                let own = outputs * basis.start..outputs * basis.end;
                 border
-                    .slice_mut(s![place.clone(), place.clone()])
-                    .assign(&Array2::eye(place.len()));
+                    .slice_mut(s![own.clone(), own.clone()])
+                    .assign(&Array2::eye(own.len()));
             }
         }
         let (covariance, reduced_log_det) = invert(border)?;
-        let outputs = self.output_dim;
         let smoothing = self
             .atoms
             .iter()
-            .zip(&atoms)
+            .zip(&at.atoms)
             .zip(lambda_smooth)
-            .map(|((atom, (place, uses)), lambda)| {
+            .map(|((atom, (basis, uses)), lambda)| {
                 if uses.is_empty() {
                     return 0.0;
                 }
-                let own = covariance.slice(s![place.clone(), place.clone()]);
                 let trace = |a: usize, b: usize| {
+                    let (a, b) = (outputs * (basis.start + a), outputs * (basis.start + b));
                     (0..outputs)
-                        .map(|output| own[[a * outputs + output, b * outputs + output]])
+                        .map(|output| covariance[[a + output, b + output]])
                         .sum::<f64>()
                 };
                 let moved = atom
@@ -146,7 +136,8 @@ impl SaeSupportSparseTerm {
                 lambda * moved
             })
             .collect();
-        let slopes = rows
+        let slopes = at
+            .rows
             .par_iter()
             .zip(&inverses)
             .map(|(row, inverse)| self.row_slope(row, inverse, &covariance))
@@ -155,8 +146,8 @@ impl SaeSupportSparseTerm {
         drop(covariance);
         let mut variances = Vec::new();
         let mut coordinates = Vec::new();
-        let mut beta = Array1::<f64>::zeros(width);
-        for (row, slope) in rows.iter().zip(slopes) {
+        let mut beta = Array1::<f64>::zeros(outputs * at.gram.nrows());
+        for (row, slope) in at.rows.iter().zip(slopes) {
             variances.extend(slope.variances);
             coordinates.extend(slope.coordinates);
             for (slot, decoder) in row.slots.iter().zip(slope.decoders) {
@@ -170,7 +161,7 @@ impl SaeSupportSparseTerm {
             t: coordinates.into(),
             beta,
         };
-        let hessian = ExactHessian::new(self, system, &rows)?;
+        let hessian = ExactHessian::new(at)?;
         let (_, factor) = hessian.damp(least_shift(), 0.0)?;
         Ok(SupportEvidence {
             row_log_det: row_log_dets.iter().sum(),
@@ -187,7 +178,7 @@ impl SaeSupportSparseTerm {
     /// `covariance` is `S⁻¹`.
     fn row_slope(
         &self,
-        row: &SupportOuterDifferentialRow,
+        row: &LinearRow,
         inverse: &Array2<f64>,
         covariance: &Array2<f64>,
     ) -> RowSlope {
@@ -220,15 +211,14 @@ impl SaeSupportSparseTerm {
         let mut coordinates = &within.diag() * &row.prior_majorizer_derivative;
         let mut decoders = Vec::with_capacity(row.slots.len());
         for (slot, reach) in row.slots.iter().zip(&reaches) {
-            let axes = slot.coordinate_offset..slot.coordinate_offset + slot.jet.ncols();
-            let pull = pull.slice(s![axes.clone(), ..]);
+            let pull = pull.slice(s![slot.axes.clone(), ..]);
             // The same product for the decoders, summed over the outputs of each basis function.
             let shared = reach
                 .axis_chunks_iter(Axis(1), outputs)
                 .map(|part| (&part * &rest).sum())
                 .collect::<Array1<f64>>();
             let bent = self.atoms[slot.atom].decoder_coefficients().dot(&pull.t());
-            for (axis, coordinate) in axes.enumerate() {
+            for (axis, coordinate) in slot.axes.clone().enumerate() {
                 let curve = slot.second_jet.slice(s![.., .., axis]);
                 coordinates[coordinate] +=
                     2.0 * ((&bent * &curve).sum() + shared.dot(&slot.jet.column(axis)));

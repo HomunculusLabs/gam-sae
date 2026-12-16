@@ -26,7 +26,7 @@ pub struct SaeSupportFixedPointReport {
 pub struct SaeSupportNewtonDisplacement {
     /// `gᵀΔ`. The model promises half of it as a decrease.
     pub decrement_sq: f64,
-    /// Row by row, in the order of `assemble_arrow_schur`'s `row_offsets`.
+    /// Row by row, each in the order of its support.
     pub coordinates: Array1<f64>,
     /// In the order of `beta_layout`: `offset(atom) + basis · P + channel`.
     pub decoder: Array1<f64>,
@@ -148,16 +148,13 @@ impl SaeSupportSparseTerm {
     ) -> Result<Option<SaeSupportNewtonDisplacement>, String> {
         let resolution = self.objective_descent_resolution(objective);
         let bound = problem.tolerance * self.parameter_iterate_scale();
-        let system = self.assemble_arrow_schur(
+        let at = self.linearize(
             problem.target,
             problem.lambda_smooth,
             problem.ard_precisions,
         )?;
-        let (offsets, _) = self.beta_layout()?;
-        let rows =
-            self.support_outer_differential_rows(problem.target, problem.ard_precisions, &offsets)?;
-        let hessian = ExactHessian::new(self, &system, &rows)?;
-        let gradient = hessian.gradient();
+        let hessian = ExactHessian::new(&at)?;
+        let gradient = at.gradient();
         let state = self.state();
 
         let mut wanted = damping.lacking.max(least_shift());
@@ -364,14 +361,10 @@ mod test_support {
             ard_precisions: &[Vec<f64>],
             read: impl FnOnce(&ExactHessian<'_>) -> R,
         ) -> R {
-            let system = self
-                .assemble_arrow_schur(target, lambda_smooth, ard_precisions)
-                .expect("arrow system");
-            let (offsets, _) = self.beta_layout().expect("beta layout");
-            let rows = self
-                .support_outer_differential_rows(target, ard_precisions, &offsets)
-                .expect("differential rows");
-            read(&ExactHessian::new(self, &system, &rows).expect("exact Hessian"))
+            let at = self
+                .linearize(target, lambda_smooth, ard_precisions)
+                .expect("linearized fit");
+            read(&ExactHessian::new(&at).expect("exact Hessian"))
         }
 
         /// The exact Newton step at the installed state, which must curve up.
@@ -382,7 +375,7 @@ mod test_support {
             ard_precisions: &[Vec<f64>],
         ) -> SaeSupportNewtonDisplacement {
             self.with_exact_hessian(target, lambda_smooth, ard_precisions, |hessian| {
-                let gradient = hessian.gradient();
+                let gradient = hessian.at.gradient();
                 let step = hessian
                     .factor(least_shift())
                     .expect("factor")

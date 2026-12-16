@@ -661,18 +661,18 @@ impl SaeSupportOuterObjective {
                 self.trust_radius,
             )
             .map_err(outer_error)?;
-        let system = self
-            .term
-            .assemble_arrow_schur(target.view(), &lambda_smooth, &ard)
-            .map_err(outer_error)?;
         let timer = std::time::Instant::now();
+        let at = self
+            .term
+            .linearize(target.view(), &lambda_smooth, &ard)
+            .map_err(outer_error)?;
         let evidence = self
             .term
-            .evidence(&system, target.view(), &lambda_smooth, &ard)
+            .evidence(&at, &lambda_smooth)
             .map_err(outer_error)?;
         log::debug!(
             "support LAML evidence: border {}, row log|H_tt| = {:.6e}, log|S| = {:.6e}, {:.1}s",
-            system.k,
+            evidence.state.beta.len(),
             evidence.row_log_det,
             evidence.reduced_log_det,
             timer.elapsed().as_secs_f64(),
@@ -824,10 +824,7 @@ impl SaeSupportOuterObjective {
         // residual, so
         //   ∂ℓ_pen/∂u = ½⟨ỹ − f, ỹ⟩ (envelope theorem), ∂(∇_θ ℓ_pen)/∂u = −½·Jᵀỹ,
         // and the Gauss–Newton `log|H|` moves only through the inner mode.
-        let pullback = self
-            .term
-            .target_pullback(target.view())
-            .map_err(outer_error)?;
+        let pullback = at.pull(|row| target.row(row));
         {
             let index = n_params - 1;
             let residual = self
@@ -1936,14 +1933,11 @@ mod tests {
         // Support value at the FROZEN state, rebuilt from production pieces.
         let support_frozen = |objective: &mut SaeSupportOuterObjective, rho: &Array1<f64>| {
             let (lambda, ard) = objective.split(rho).expect("split");
-            let system = objective
+            let at = objective
                 .term
-                .assemble_arrow_schur(objective.target.view(), &lambda, &ard)
-                .expect("assemble");
-            let evidence = objective
-                .term
-                .evidence(&system, objective.target.view(), &lambda, &ard)
-                .expect("evidence");
+                .linearize(objective.target.view(), &lambda, &ard)
+                .expect("linearized fit");
+            let evidence = objective.term.evidence(&at, &lambda).expect("evidence");
             let penalized_objective = objective
                 .term
                 .penalized_objective(objective.target.view(), &lambda, &ard)

@@ -7,207 +7,6 @@ use super::*;
 use crate::assignment_state::SaeAssignmentAtomSpec;
 use ndarray::array;
 
-/// Three atoms of two bases over two channels, with every atom shared by two
-/// rows so the scatter has a real accumulation order to preserve.
-fn beta_operator_fixture() -> SupportBetaOperator {
-    let width = 2usize;
-    let basis_sizes = vec![2usize, 2, 2];
-    let beta_offsets = vec![0usize, 4, 8];
-    // Deliberately not round: partial sums of these are not exactly
-    // representable, so a reassociated sum would differ in the low bits.
-    let phi = |a: f64, b: f64| ndarray::Array1::from(vec![a, b]);
-    let mk = |offset: usize, a: f64, b: f64| SupportBasisBlock {
-        beta_offset: offset,
-        phi: phi(a, b),
-    };
-    let third = 1.0_f64 / 3.0;
-    let root = 2.0_f64.sqrt() / 7.0;
-    let rows = vec![
-        SupportLinearizedRow {
-            blocks: vec![mk(0, third, root), mk(4, -root, third * 0.5)],
-            jacobian: ndarray::Array2::zeros((1, 1)),
-        },
-        SupportLinearizedRow {
-            blocks: vec![mk(4, third * 1.7, -root), mk(8, root * 3.1, third)],
-            jacobian: ndarray::Array2::zeros((1, 1)),
-        },
-        SupportLinearizedRow {
-            blocks: vec![mk(0, -third * 0.9, root * 2.3), mk(8, third, -root)],
-            jacobian: ndarray::Array2::zeros((1, 1)),
-        },
-    ];
-    let mut atom_blocks: Vec<Vec<(u32, u32)>> = vec![Vec::new(); 3];
-    for (row_index, row) in rows.iter().enumerate() {
-        for (block_index, block) in row.blocks.iter().enumerate() {
-            let atom = beta_offsets
-                .iter()
-                .position(|&o| o == block.beta_offset)
-                .expect("offset belongs to an atom");
-            atom_blocks[atom].push((row_index as u32, block_index as u32));
-        }
-    }
-    let penalties = vec![
-        array![[2.0, -0.5], [-0.5, 1.25]],
-        array![[1.0, third], [third, 3.0]],
-        array![[0.75, 0.0], [0.0, 0.5]],
-    ];
-    SupportBetaOperator {
-        rows,
-        atom_blocks,
-        beta_offsets,
-        basis_sizes,
-        penalties,
-        lambda_smooth: vec![0.7, 1.9, third],
-        output_dim: width,
-        beta_dim: 12,
-    }
-}
-
-/// The serial sweep `apply` replaced, kept here as the reference the fan-out
-/// has to reproduce exactly.
-fn beta_operator_apply_serially(
-    op: &SupportBetaOperator,
-    vector: ndarray::ArrayView1<'_, f64>,
-    out: &mut Array1<f64>,
-) {
-    out.fill(0.0);
-    let mut output = vec![0.0; op.output_dim];
-    for row in &op.rows {
-        output.fill(0.0);
-        for block in &row.blocks {
-            for basis in 0..block.phi.len() {
-                let base = block.beta_offset + basis * op.output_dim;
-                for channel in 0..op.output_dim {
-                    output[channel] += block.phi[basis] * vector[base + channel];
-                }
-            }
-        }
-        for block in &row.blocks {
-            for basis in 0..block.phi.len() {
-                let base = block.beta_offset + basis * op.output_dim;
-                for channel in 0..op.output_dim {
-                    out[base + channel] += block.phi[basis] * output[channel];
-                }
-            }
-        }
-    }
-    for atom in 0..op.penalties.len() {
-        let lambda = op.lambda_smooth[atom];
-        let m = op.basis_sizes[atom];
-        let offset = op.beta_offsets[atom];
-        for left in 0..m {
-            for right in 0..m {
-                let weight = lambda * op.penalties[atom][[left, right]];
-                for channel in 0..op.output_dim {
-                    out[offset + left * op.output_dim + channel] +=
-                        weight * vector[offset + right * op.output_dim + channel];
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn beta_operator_fan_out_is_bit_identical_to_the_serial_sweep() {
-    let op = beta_operator_fixture();
-    let vector = Array1::from(
-        (0..12)
-            .map(|i| ((i as f64) * 0.37).sin() + (i as f64) / 7.0)
-            .collect::<Vec<f64>>(),
-    );
-
-    let mut expected = Array1::<f64>::zeros(12);
-    beta_operator_apply_serially(&op, vector.view(), &mut expected);
-    let mut actual = Array1::<f64>::zeros(12);
-    op.apply(vector.view(), &mut actual);
-
-    for index in 0..12 {
-        // EXACT: reassociating the sum would move the low bits, and moving
-        // them is precisely what this test exists to forbid.
-        assert_eq!(
-            actual[index].to_bits(),
-            expected[index].to_bits(),
-            "entry {index}: fan-out {} is not bit-identical to serial {}",
-            actual[index],
-            expected[index]
-        );
-    }
-    // Guard against a fixture that made the assertion trivial.
-    assert!(
-        expected.iter().any(|v| v.abs() > 1e-6),
-        "fixture produced an all-zero reference, so the comparison proves nothing"
-    );
-}
-
-#[test]
-fn beta_operator_fan_out_is_stable_across_repeated_application() {
-    // rayon may split the work differently between calls; the result must
-    // not depend on how it happened to schedule.
-    let op = beta_operator_fixture();
-    let vector = Array1::from((0..12).map(|i| 1.0 / (i as f64 + 1.3)).collect::<Vec<f64>>());
-    let mut first = Array1::<f64>::zeros(12);
-    op.apply(vector.view(), &mut first);
-    for _ in 0..8 {
-        let mut again = Array1::<f64>::zeros(12);
-        op.apply(vector.view(), &mut again);
-        for index in 0..12 {
-            assert_eq!(again[index].to_bits(), first[index].to_bits());
-        }
-    }
-}
-
-#[test]
-fn beta_operator_blocks_diagonal_and_dense_match_column_probes() {
-    // #2576: the block-Jacobi build reads these instead of probing `apply`, so
-    // they must equal the probed columns. They add the same terms in the same
-    // order, so the comparison is exact.
-    use gam_solve::arrow_schur::{BetaBlockId, BetaPenaltyOp};
-    let op = beta_operator_fixture();
-    let k = op.beta_dim;
-    let mut probed = Array2::<f64>::zeros((k, k));
-    for column in 0..k {
-        let mut unit = Array1::<f64>::zeros(k);
-        unit[column] = 1.0;
-        let mut applied = Array1::<f64>::zeros(k);
-        op.apply(unit.view(), &mut applied);
-        probed.column_mut(column).assign(&applied);
-    }
-    let mut diagonal = vec![0.0_f64; k];
-    op.diagonal(&mut diagonal);
-    for index in 0..k {
-        assert_eq!(diagonal[index], probed[[index, index]], "diagonal entry {index}");
-    }
-    // Each atom's own range, then one range that spans atoms 0, 1 and 2.
-    let ranges = vec![0..4, 4..8, 8..12, 2..10];
-    for id in 0..ranges.len() {
-        let range = ranges[id].clone();
-        let width = range.end - range.start;
-        let mut block = Array2::<f64>::zeros((width, width));
-        op.block(BetaBlockId(id), &ranges, &mut block);
-        for bi in 0..width {
-            for bj in 0..width {
-                assert_eq!(
-                    block[[bi, bj]],
-                    probed[[range.start + bi, range.start + bj]],
-                    "range {range:?} entry ({bi}, {bj})"
-                );
-            }
-        }
-    }
-    let dense = op.to_dense();
-    for i in 0..k {
-        for j in 0..k {
-            assert_eq!(dense[[i, j]], probed[[i, j]], "dense entry ({i}, {j})");
-        }
-    }
-    // The spanning range has to hold a cross-atom coupling, or it checks
-    // nothing the per-atom ranges do not.
-    assert!(
-        (2..4).any(|i| (4..10).any(|j| probed[[i, j]] != 0.0)),
-        "fixture has no cross-atom coupling inside the spanning range"
-    );
-}
-
 /// `S` is rank 2 with null direction `e3`; `G` is full rank.
 fn penalized_solve_fixture() -> (Array2<f64>, Array2<f64>, Array2<f64>) {
     let penalty = array![[2.0, -1.0, 0.0], [-1.0, 2.0, 0.0], [0.0, 0.0, 0.0]];
@@ -1098,9 +897,7 @@ fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
     let offset = array![[0.4, -0.3], [-0.7, 0.8], [-0.1, 0.5], [0.6, -0.9]];
     let lambda = vec![0.35, 2.8];
     let ard = vec![vec![1.0], vec![1.0, 0.5]];
-    let (_, beta_len) = term.beta_layout().expect("beta layout");
-    let t_len = term.coordinate_state_len();
-    assert_eq!((t_len, beta_len), (12, 12));
+    let (t_len, beta_len) = (12, 12);
     for (reach, curves_up) in [(1.0e-2, true), (30.0, false)] {
         let target = term.reconstruct().expect("fitted") + &offset * reach;
         let dim = t_len + beta_len;
@@ -1178,10 +975,10 @@ fn exact_newton_displacement_solves_at_a_row_the_majorizer_does_not_curve_2933_f
     // Strong enough that the decoder cannot follow the row, which would make this a saddle.
     let lambda = vec![10.0_f64];
     let ard = vec![vec![1.0_f64]];
-    let system = term
-        .assemble_arrow_schur(target.view(), &lambda, &ard)
-        .expect("arrow system");
-    let majorizer = system.rows[0].htt[[0, 0]];
+    let at = term
+        .linearize(target.view(), &lambda, &ard)
+        .expect("linearized fit");
+    let majorizer = at.rows[0].majorizer[[0, 0]];
     assert!(
         majorizer <= f64::EPSILON.sqrt(),
         "the fixture's row must be one the majorizer does not curve: {majorizer:.3e}",
@@ -1337,7 +1134,7 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
         let (slope, curvature) =
             term.with_exact_hessian(target.view(), &lambda, &ard, |hessian| {
                 (
-                    sae_inner(&hessian.gradient(), &direction),
+                    sae_inner(&hessian.at.gradient(), &direction),
                     sae_inner(&hessian.apply(&direction), &direction),
                 )
             });
@@ -1499,7 +1296,7 @@ fn split(flat: &Array1<f64>, coordinates: usize) -> SaeArrowVector {
 
 /// The exact Hessian, column by column.
 fn dense_hessian(hessian: &ExactHessian<'_>) -> Array2<f64> {
-    let gradient = hessian.gradient();
+    let gradient = hessian.at.gradient();
     let dim = gradient.t.len() + gradient.beta.len();
     let mut dense = Array2::<f64>::zeros((dim, dim));
     for column in 0..dim {
@@ -1589,11 +1386,10 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
             .map(|(atom, (_, d, _, _))| vec![0.5 + 0.3 * atom as f64; *d])
             .collect::<Vec<_>>();
         let evidence = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
-            let system = term
-                .assemble_arrow_schur(target.view(), lambda, ard)
-                .expect("arrow system");
-            term.evidence(&system, target.view(), lambda, ard)
-                .expect("evidence")
+            let at = term
+                .linearize(target.view(), lambda, ard)
+                .expect("linearized fit");
+            term.evidence(&at, lambda).expect("evidence")
         };
         let value = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
             let evidence = evidence(term, lambda, ard);
