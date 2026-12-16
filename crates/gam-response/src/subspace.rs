@@ -1209,11 +1209,21 @@ pub fn pair_moments(activation: GaussianActivation, pair: PreactivationPair) -> 
 /// A constant pre-activation (`v = 0` or `w = 0`) or an uncorrelated projected law (`r = 0`) makes `σ(X)` and
 /// `σ(Y)` independent, so the covariance is exactly zero.
 ///
-/// The band is at the law [`project_covariance`] returns. Moving the covariance onto the Cauchy–Schwarz boundary
-/// moves the value by at most `sup|σ'|² β`, and that move is the caller's to carry.
-pub fn pair_covariance(activation: GaussianActivation, pair: PreactivationPair) -> Result<BandedEnergy, ResponseError> {
-    let kernel = pair_moments(activation, pair)?;
-    let law = project_covariance(
+/// # The boundary
+///
+/// A unit paired with itself, or any pair when one dimension is discarded, has `|ρ| = 1`, and rounding leaves
+/// `1 − ρ²` near `u`. There the ReLU kernel's bound carries `φ₂ ∝ 1/√(1 − ρ²)` and grows to `√u`, and the series,
+/// whose tail falls only like `1/N`, would need `10⁷` terms to beat it. So a covariance whose distance to the boundary
+/// is within its own rounding, and whose sign is resolved, is evaluated on the boundary, where that term vanishes.
+/// The band carries the move, at most `sup|σ'|² (√(vw) − |r|)`.
+///
+/// Otherwise the band is at the law [`project_covariance`] returns. Its move onto the boundary is at most
+/// `sup|σ'|² β`, and it is the caller's to carry.
+pub fn pair_covariance(
+    activation: GaussianActivation,
+    mut pair: PreactivationPair,
+) -> Result<BandedEnergy, ResponseError> {
+    let mut law = project_covariance(
         pair.variance_x,
         pair.variance_y,
         pair.covariance,
@@ -1234,6 +1244,19 @@ pub fn pair_covariance(activation: GaussianActivation, pair: PreactivationPair) 
         })?;
     let scale_x = pair.variance_x.sqrt();
     let scale_y = pair.variance_y.sqrt();
+    let boundary = scale_x * scale_y;
+    let rounding = pair.covariance_rounding;
+    let mut boundary_move = 0.0;
+    if law.covariance.abs() > rounding
+        && law.residual <= rounding * (2.0 * boundary + rounding) + accumulation_growth(4) * boundary * boundary
+    {
+        boundary_move = inflated(slope_bound * (boundary - law.covariance.abs()).abs(), 4);
+        // Just past the boundary, within the rounding stated with it, so the kernel projects onto it exactly.
+        pair.covariance = inflated(boundary, 8).copysign(law.covariance);
+        pair.covariance_rounding = accumulation_growth(16) * boundary;
+        law.covariance = boundary.copysign(law.covariance);
+    }
+    let kernel = pair_moments(activation, pair)?;
     let (lead_x, lead_errors_x) = chaos_column(activation, pair.mean_x, scale_x, 1)?;
     let (lead_y, lead_errors_y) = chaos_column(activation, pair.mean_y, scale_y, 1)?;
     let mean_move = accumulation_growth(1) * slope_bound.sqrt();
@@ -1246,13 +1269,14 @@ pub fn pair_covariance(activation: GaussianActivation, pair: PreactivationPair) 
             kernel.value_rounding
                 + accumulation_growth(2) * (kernel.value.abs() + mean_product.abs())
                 + lead_x[0].abs() * mean_band_y
-                + mean_band_x * (lead_y[0].abs() + mean_band_y),
-            4,
+                + mean_band_x * (lead_y[0].abs() + mean_band_y)
+                + boundary_move,
+            5,
         ),
     };
     let correlation = (law.covariance / scale_x / scale_y).clamp(-1.0, 1.0);
     let magnitude = correlation.abs();
-    let law_band = inflated(accumulation_growth(6) * magnitude * slope_bound * scale_x * scale_y, 4);
+    let law_band = inflated(accumulation_growth(6) * magnitude * slope_bound * scale_x * scale_y + boundary_move, 5);
     let anchor = magnitude * (lead_x[1] * lead_y[1]).abs();
     if !(anchor > 0.0 && law_band < closed.band) {
         return Ok(closed);
