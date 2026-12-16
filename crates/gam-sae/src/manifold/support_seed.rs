@@ -427,11 +427,13 @@ fn start_coordinates(
         let mut reached = 0.0_f64;
         loop {
             let (_, center, image, explained) = image_of(&coords, &seen)?;
+            if !explained.is_finite() {
+                break;
+            }
             if best.as_ref().is_none_or(|(most, _)| explained > *most) {
                 best = Some((explained, coords));
             }
-            // Not a number is no more either.
-            if !(explained > reached * (1.0 + f64::EPSILON.sqrt())) {
+            if explained <= reached * (1.0 + f64::EPSILON.sqrt()) {
                 break;
             }
             reached = explained;
@@ -439,7 +441,7 @@ fn start_coordinates(
             coords = read(&(&codes.t() + &center));
         }
     }
-    let (_, coords) = best.ok_or("support seed: a start is not finite")?;
+    let (_, coords) = best.ok_or("support seed: no start is finite")?;
     let (embedded, _, image, _) = image_of(&coords, &own)?;
     let fitted = embedded.dot(&image);
     for (index, &row) in rows.iter().enumerate() {
