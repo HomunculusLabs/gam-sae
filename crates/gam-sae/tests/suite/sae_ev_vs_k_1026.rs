@@ -126,7 +126,7 @@ fn linear_lane_ev_climbs_with_k_and_uses_full_budget_1026() {
             "#1026 linear K={k}: EV={:.4}  alive={}/{k}  passes={}",
             fit.explained_variance(),
             alive_atom_count(&fit, k),
-            fit.errors.len()
+            fit.passes
         );
         curve.push(fit);
     }

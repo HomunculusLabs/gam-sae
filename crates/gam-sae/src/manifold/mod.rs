@@ -191,7 +191,6 @@ mod crosscoder_drift;
 mod crosscoder_fit;
 mod curl;
 mod curl_census;
-pub mod curve_promotion;
 mod derivative_oracle;
 mod embeddedness;
 mod evaluator_rebuild;
@@ -435,9 +434,6 @@ mod tests_streaming_outer_gradient_2026;
 
 #[cfg(test)]
 mod tests_row_jet_and_outer_objective_780;
-
-#[cfg(test)]
-mod tests_support_code_scale_2933;
 
 #[cfg(test)]
 mod tests_deflation_traces_780;

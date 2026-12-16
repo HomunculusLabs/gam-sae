@@ -450,34 +450,6 @@ impl TriangularRootAccumulator {
         self.factor
     }
 
-    /// Fold another accumulator of the same width into this one, so that
-    /// afterwards `TᵀT` is the sum of the two factors' Grams.
-    ///
-    /// This is what makes the fold associative and therefore splittable: a
-    /// stream can be cut into disjoint pieces, each folded independently, and
-    /// merged — with the same arithmetic, since a merge is just folding the
-    /// other factor's rows in one at a time. It is the reason a parallel pass
-    /// over observations produces the same operator as a serial one (not the
-    /// same bits — Givens rotations do not commute — but the same `TᵀT` to
-    /// rounding, which is the object every consumer reads).
-    pub fn merge(&mut self, other: Self) -> Result<(), String> {
-        if other.factor.ncols() != self.factor.ncols() {
-            return Err(format!(
-                "residual gauge curvature: cannot merge a factor over {} parameters into one \
-                 over {}",
-                other.factor.ncols(),
-                self.factor.ncols()
-            ));
-        }
-        let mut row = vec![0.0_f64; self.factor.ncols()];
-        for r in 0..other.factor.nrows() {
-            for (c, slot) in row.iter_mut().enumerate() {
-                *slot = other.factor[[r, c]];
-            }
-            self.push_root_row(&mut row)?;
-        }
-        Ok(())
-    }
 }
 
 /// The exact spectrum machinery for `H = ⊕_i B_i + VVᵀ` — a block-diagonal

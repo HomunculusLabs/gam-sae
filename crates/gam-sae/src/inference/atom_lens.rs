@@ -86,10 +86,6 @@ pub struct AtomLensEntry {
     pub discrepancy: Option<f64>,
 }
 
-impl AtomLensEntry {
-
-}
-
 /// The full two-score lens over every atom of a fitted SAE-manifold term.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AtomTwoLensReport {
