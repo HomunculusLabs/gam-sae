@@ -70,8 +70,21 @@ pub(crate) fn block_shapes<'py>(
     let (rows, mean, decoder) = (x.as_array(), mean.as_array(), decoder.as_array());
     let (blocks, codes) = (blocks.as_array(), codes.as_array());
     detached(py, || {
-        gam_sae::shape::block_shapes(rows, mean, decoder, blocks, codes, false_positive_rate, seed)
+        gam_sae::shape::block_shapes(
+            rows,
+            mean,
+            decoder,
+            blocks,
+            codes,
+            false_positive_rate,
+            seed,
+        )
     })
-    .map(|shapes| shapes.into_iter().map(|shape| shape.map(Shape::from)).collect())
+    .map(|shapes| {
+        shapes
+            .into_iter()
+            .map(|shape| shape.map(Shape::from))
+            .collect()
+    })
     .map_err(value_error)
 }
