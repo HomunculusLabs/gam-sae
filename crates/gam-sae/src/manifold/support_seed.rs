@@ -109,9 +109,9 @@ fn effective_atom(
             }
             2
         }
-        // No penalty reaches the constant and linear rows of its decoder, so its coordinate can
-        // shrink for ever while they grow: the fit stays, the prior falls, and no state is a
-        // minimum.
+        // No penalty reaches the constant and linear rows of its decoder. On data that are
+        // straight along the atom its coordinate can shrink for ever while they grow: the fit
+        // stays, the prior falls, and no state is a minimum.
         SaeAtomBasisKind::Duchon => {
             return Err(format!(
                 "build_sae_support_seed: atom {atom}: a Duchon atom has no scale of its own; use \
@@ -696,11 +696,11 @@ pub fn build_sae_support_term_seed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::front_door::admit_topk_manifold_with_budget;
+    use crate::front_door::admit_support_manifold;
     use ndarray::array;
 
     fn admitted(n: usize, p: usize, k: usize, d: usize, s: usize) -> SaeFitAdmission {
-        admit_topk_manifold_with_budget(n, p, k, d, s, usize::MAX).expect("admitted")
+        admit_support_manifold(n, p, k, d, s).expect("admitted")
     }
 
     /// Two circles of independent phase in every row, drawn out in eight columns to half axes of
@@ -758,20 +758,24 @@ mod tests {
         assert!(rest < 0.01, "{rest:.3e} of the rows' variance is left");
     }
 
-    /// The #2502 mixed portfolio, end to end through BOTH seed stages, in
-    /// milliseconds. This is the micro-repro for the #2602 sphere seam: the
+    /// The #2502 mixed portfolio, end to end through BOTH seed stages.
+    /// This is the micro-repro for the #2602 sphere seam: the
     /// sparse seed builds a 3-wide ambient state for a public-dim-2 sphere,
     /// and the term-seed planner must ask for the geometry by that width --
     /// requesting the public width selected the chart form and refused its
     /// own seed. A 250k-row fit was the only thing that exercised this path.
+    ///
+    /// Each atom has rows of its own, in as many columns as the widest atom, a torus, has
+    /// embedded coordinates. So the seed has a use for every atom, the spheres included.
     #[test]
     fn mixed_portfolio_with_spheres_seeds_end_to_end() {
-        let n = 24usize;
-        let p = 6usize;
+        let (k, wide) = (10usize, 4usize);
+        let (n, p) = (24 * k, wide * k);
         let target = Array2::from_shape_fn((n, p), |(row, col)| {
-            ((row * 7 + col * 3) as f64 * 0.37).sin()
+            let random = splitmix64_hash((row * p + col) as u64) >> 11;
+            let own = row % k == col / wide;
+            if own { random as f64 / (1_u64 << 52) as f64 - 1.0 } else { 0.0 }
         });
-        let k = 10usize;
         let basis: Vec<String> = (0..k)
             .map(|atom| {
                 match atom % 6 {
@@ -820,10 +824,7 @@ mod tests {
             random_state: 11,
         })
         .expect("term seed accepts the sparse state the seed built");
-        assert!(
-            retained_basis.iter().any(|b| b == "sphere"),
-            "the retention must keep at least one sphere for this test to bite"
-        );
+        assert_eq!(retained_basis, basis, "every atom has rows of its own");
         for (atom, plan) in report.atom_plans.iter().enumerate() {
             if retained_basis[atom] == "sphere" {
                 assert_eq!(

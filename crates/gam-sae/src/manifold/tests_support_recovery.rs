@@ -520,6 +520,98 @@ fn support_term_recovers_more_circles_than_columns() {
     cases.finish();
 }
 
+/// Two parabolas in every row. The fit does not change when an atom's coordinates shrink by `b`,
+/// its slope grows by `b` and its bend by `b²`, and the coordinates' prior falls. A penalty on the
+/// slope sets a best scale, which every start must reach. So does the penalty on the bend alone,
+/// if the data bend. If they are straight, nothing does. What the solve then returns is printed.
+/// There is no noise, as it would bend straight data by chance.
+#[test]
+fn support_solve_with_and_without_a_penalty_on_the_slope() {
+    let rows = 64usize;
+    let turns = [0usize, 1].map(|atom| {
+        Array1::from_shape_fn(rows, |row| 2.0 * uniform(row, 11 + atom) - 1.0)
+    });
+    let solve = |slope_penalty: f64, bend: f64, scale: f64| -> Result<[f64; 5], String> {
+        let target = Array2::from_shape_fn((rows, 4), |(row, column)| {
+            let turn = turns[column % 2][row];
+            if column < 2 { 2.0 * turn } else { bend * turn * turn }
+        });
+        let evaluator: Arc<dyn SaeBasisSecondJet> = Arc::new(EuclideanPatchEvaluator::new(1, 2)?);
+        let (phi, jet) = evaluator.evaluate(Array2::zeros((1, 1)).view())?;
+        let atoms = [0usize, 1].map(|atom| {
+            let mut decoder = Array2::<f64>::zeros((3, 4));
+            decoder[[1, atom]] = 2.0 / scale;
+            decoder[[2, 2 + atom]] = bend / (scale * scale);
+            let penalty = Array2::from_diag(&Array1::from(vec![0.0, slope_penalty, 8.0]));
+            SaeManifoldAtom::new_with_provided_function_gram(
+                "parabola",
+                SaeAtomBasisKind::EuclideanPatch,
+                1,
+                phi.clone(),
+                jet.clone(),
+                decoder,
+                penalty,
+            )
+            .map(|atom| atom.with_basis_second_jet(evaluator.clone()))
+        });
+        let state = SaeAssignmentState::from_topk_support_heterogeneous(
+            rows,
+            2,
+            2,
+            vec![SaeAssignmentAtomSpec::euclidean(1); 2],
+            vec![vec![0, 1]; rows],
+            (0..rows).map(|row| turns.iter().map(|own| scale * own[row]).collect()).collect(),
+        )?;
+        let atoms = atoms.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let mut term = SaeSupportSparseTerm::new(atoms, state)?;
+        let tolerance = term.fixed_point_tolerance();
+        let precisions = vec![vec![1.0]; 2];
+        let report =
+            term.solve_fixed_point(target.view(), &[0.5; 2], &precisions, tolerance)?;
+        let squares = (0..rows).flat_map(|row| term.assignment.coords_row(row).to_vec());
+        let squares = squares.map(|value| value * value).sum::<f64>();
+        let slopes = term.atoms.iter().map(|atom| {
+            let slope = atom.decoder_coefficients().row(1).to_owned();
+            slope.dot(&slope).sqrt()
+        });
+        let left = term.raw_residual(target.view())?;
+        Ok([
+            (squares / (2 * rows) as f64).sqrt(),
+            slopes.fold(0.0_f64, f64::max),
+            (left.iter().map(|value| value * value).sum::<f64>() / left.len() as f64).sqrt(),
+            report.objective,
+            report.iterations as f64,
+        ])
+    };
+    let show = |[spread, slope, left, objective, rounds]: [f64; 5]| {
+        format!(
+            "coordinate rms={spread:.3e} largest slope={slope:.3e} residual rms={left:.4e} \
+             objective={objective:.6} rounds={rounds}"
+        )
+    };
+    let mut cases = Cases::default();
+    for scale in [1.0, 0.1, 10.0] {
+        eprintln!(
+            "RECOVERY slope without a penalty, straight data, start scale {scale}: {}",
+            solve(0.0, 0.0, scale).map_or_else(|error| format!("refused: {error}"), show),
+        );
+        for (name, slope_penalty, bend) in [
+            ("slope with a penalty, straight data", 3.0, 0.0),
+            ("slope with a penalty, curved data", 3.0, 0.5),
+            ("slope without a penalty, curved data", 0.0, 0.5),
+        ] {
+            cases.check(
+                &format!("{name}, start scale {scale}"),
+                solve(slope_penalty, bend, 1.0).and_then(|best| {
+                    let reached = solve(slope_penalty, bend, scale)?;
+                    Ok(((reached[0] / best[0] - 1.0).abs() < 1.0e-3, show(reached)))
+                }),
+            );
+        }
+    }
+    cases.finish();
+}
+
 /// A curved arc drawn by one atom on a line. The fit does not change when the coordinate
 /// shrinks and the decoder's linear row grows to match, so only the penalty on that row stops
 /// the coordinate prior from shrinking the coordinate towards zero.

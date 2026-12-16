@@ -62,6 +62,8 @@ def test_save_and_load(X: np.ndarray, model: gam_sae.ManifoldSAE, tmp_path: Path
     loaded = gam_sae.ManifoldSAE.load(tmp_path / "model.json")
     np.testing.assert_array_equal(loaded.reconstruct(X), model.reconstruct(X))
     np.testing.assert_array_equal(loaded.codes[1], model.codes[1])
+    np.testing.assert_array_equal(loaded.coordinate_errors, model.coordinate_errors)
+    assert (model.coordinate_errors[np.isfinite(model.codes[1])] > 0).all()
 
 
 @pytest.mark.parametrize(

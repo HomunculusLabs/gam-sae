@@ -209,7 +209,7 @@ struct RowSlope {
 
 /// The inverse and the log determinant of a symmetric matrix that curves down nowhere, given by
 /// its lower triangle. Directions in which it is zero to rounding are left out of both.
-fn invert(mut matrix: Array2<f64>) -> Result<(Array2<f64>, f64), String> {
+pub(super) fn invert(mut matrix: Array2<f64>) -> Result<(Array2<f64>, f64), String> {
     let size = matrix.nrows();
     let scale = matrix.diag().mapv(|value| {
         if value > 0.0 {
@@ -255,6 +255,27 @@ fn invert(mut matrix: Array2<f64>) -> Result<(Array2<f64>, f64), String> {
     Ok((inverse, log_det - 2.0 * scale.mapv(f64::ln).sum()))
 }
 
+/// `S⁻¹` and `log|S|`. `S` is zero along the directions `idle`. With a curvature of one there it
+/// can be inverted. That adds nothing to the logarithm, nor to a derivative or a variance, as no
+/// part of `H` moves there.
+pub(super) fn held_inverse(
+    at: &Linearized,
+    inverses: &[Array2<f64>],
+    idle: &[Array1<f64>],
+) -> Result<(Array2<f64>, f64), String> {
+    let mut border = at.reduced(inverses, LinearRow::flat_coupling);
+    for direction in idle {
+        for output in 0..at.outputs {
+            let every = at.outputs as isize;
+            let mut own = border.slice_mut(s![output..;every, output..;every]);
+            for (mut line, &value) in own.outer_iter_mut().zip(direction) {
+                line.scaled_add(value, direction);
+            }
+        }
+    }
+    invert(border)
+}
+
 impl SaeSupportSparseTerm {
     /// The evidence at this state, where the fit was linearized.
     pub(crate) fn evidence(
@@ -285,22 +306,10 @@ impl SaeSupportSparseTerm {
             .collect::<Result<Vec<_>, String>>()?
             .into_iter()
             .unzip();
-        // `S` is zero along an idle direction. With a curvature of one there it can be inverted.
-        // That adds nothing to the logarithm, nor to a derivative, as no part of `H` moves there.
         let directions = Modes::of(&at.gram, at.rows.len())?.zero_directions();
         let idle = directions.len() * outputs;
         let (covariance, reduced_log_det) = if starts.is_empty() {
-            let mut border = at.reduced(&inverses, LinearRow::flat_coupling);
-            for direction in &directions {
-                for output in 0..outputs {
-                    let every = outputs as isize;
-                    let mut own = border.slice_mut(s![output..;every, output..;every]);
-                    for (mut line, &value) in own.outer_iter_mut().zip(direction) {
-                        line.scaled_add(value, direction);
-                    }
-                }
-            }
-            let (inverse, log_det) = invert(border)?;
+            let (inverse, log_det) = held_inverse(at, &inverses, &directions)?;
             (Covariance::Held(inverse), log_det)
         } else {
             probed(at, &inverses, directions, starts)?

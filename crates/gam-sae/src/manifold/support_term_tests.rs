@@ -708,6 +708,77 @@ fn fixed_point_reaches_the_minimum_where_data_outweigh_the_priors() {
     }
 }
 
+/// The errors stated for a circle's coordinates are how far they scatter. The same circle is
+/// fitted to many draws of noise. What all rows of a draw have turned together is taken off
+/// first, as it is not part of the error. How firmly the prior holds that turn must not matter.
+#[test]
+fn coordinate_errors_are_the_scatter_of_the_fitted_coordinates() {
+    use std::f64::consts::TAU;
+    let (rows, draws, noise) = (24usize, 200usize, 0.1);
+    let uniform = |index: usize| {
+        let hash = gam_linalg::utils::splitmix64_hash(index as u64);
+        ((hash >> 11) as f64 + 0.5) / (1_u64 << 53) as f64
+    };
+    let planted = |row: usize| (row as f64 + 0.6 * uniform(row)) / rows as f64;
+    let evaluator: Arc<dyn SaeBasisSecondJet> =
+        Arc::new(PeriodicHarmonicEvaluator::new(3).expect("periodic"));
+    let mut decoder = Array2::<f64>::zeros((3, 4));
+    (decoder[[1, 1]], decoder[[2, 0]]) = (1.0, 1.0);
+    let circle = atom("circle", SaeAtomBasisKind::Periodic, 1, evaluator, &[0.0], decoder);
+    let state = SaeAssignmentState::from_topk_support_heterogeneous(
+        rows,
+        1,
+        1,
+        vec![SaeAssignmentAtomSpec {
+            latent_dim: 1,
+            manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
+            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+        }],
+        vec![vec![0]; rows],
+        (0..rows).map(|row| vec![planted(row)]).collect(),
+    )
+    .expect("state");
+    let start = SaeSupportSparseTerm::new(vec![circle], state).expect("term");
+    let clean = start.reconstruct().expect("circle");
+    let (lambda, precision) = ([1.0e-6], (noise * noise).recip());
+    let (mut scatter, mut stated) = (0.0_f64, 0.0_f64);
+    for draw in 0..draws {
+        let target = Array2::from_shape_fn((rows, 4), |(row, column)| {
+            let index = 1000 + 2 * (column + 4 * (row + rows * draw));
+            let size = (-2.0 * uniform(index).ln()).sqrt();
+            clean[[row, column]] + noise * size * (TAU * uniform(index + 1)).cos()
+        });
+        let fitted = |alpha: f64| {
+            let mut term = start.clone();
+            let (ard, tolerance) = ([vec![alpha]], term.fixed_point_tolerance());
+            term.solve_fixed_point(target.view(), &lambda, &ard, tolerance).expect("fit");
+            let errors = term
+                .coordinate_errors(target.view(), &lambda, &ard, precision)
+                .expect("errors");
+            let errors = errors.into_iter().map(|own| own[0].expect("held")).collect::<Vec<_>>();
+            (term, errors)
+        };
+        let (term, errors) = fitted(1.0e-4);
+        if draw == 0 {
+            for (first, second) in errors.iter().zip(fitted(1.0e-6).1) {
+                assert!((first / second - 1.0).abs() < 1.0e-2, "{first} or {second}");
+            }
+        }
+        let moves = (0..rows)
+            .map(|row| TAU * (term.assignment.coords_for_slot(row, 0)[0] - planted(row)))
+            .collect::<Vec<_>>();
+        let shared = moves.iter().map(|angle| angle.sin()).sum::<f64>();
+        let shared = shared.atan2(moves.iter().map(|angle| angle.cos()).sum::<f64>());
+        for (angle, error) in moves.iter().zip(errors) {
+            let own = (angle - shared).sin().atan2((angle - shared).cos()) / TAU;
+            scatter += own * own;
+            stated += error * error;
+        }
+    }
+    let ratio = (scatter / stated).sqrt();
+    assert!((ratio - 1.0).abs() < 0.1, "they scatter {ratio:.3} times as far as stated");
+}
+
 /// #2576 — certification never skips the curvature audit. One degree-1 patch atom
 /// `f(t) = β₀ + β₁t` (penalty `S = I`, `λ = 1`, ARD precision `α = 1`) with a zero
 /// decoder sits at `t = 0` on each of `n = 512` rows, against the balanced target
@@ -1408,20 +1479,26 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
             .collect::<Vec<_>>();
         let all = |starts: &[Array2<f64>]| {
             let found = term.evidence_from(&at, &lambda, starts).expect("evidence");
-            let mut numbers = flat(&found.state).to_vec();
-            numbers.extend(flat(&found.adjoint));
-            numbers.extend(found.penalties.iter().map(|slope| slope.log_det));
-            numbers.extend(found.priors.iter().flatten().map(|slope| slope.log_det));
-            // The symmetry of a sphere counts as a constant with probes, and not without.
-            numbers.push(if with_sphere { 0.0 } else { found.reduced_log_det });
-            numbers
+            let slopes = found.penalties.iter().chain(found.priors.iter().flatten());
+            let slopes = slopes.copied().collect::<Vec<_>>();
+            [
+                ("state", flat(&found.state).to_vec()),
+                ("adjoint", flat(&found.adjoint).to_vec()),
+                ("slope", slopes.iter().map(|slope| slope.log_det).collect()),
+                ("response", slopes.iter().map(|slope| slope.response).collect()),
+                // The symmetry of a sphere counts as a constant with probes, and not without.
+                ("value", vec![if with_sphere { 0.0 } else { found.reduced_log_det }]),
+            ]
         };
-        for (index, (held, probed)) in all(&[]).into_iter().zip(all(&units)).enumerate() {
-            assert!(
-                (held - probed).abs() <= 1.0e-5 * (1.0 + held.abs()),
-                "with sphere {with_sphere}, number {index}: {held:.9e}, from probes {probed:.9e}"
-            );
+        let mut apart = Vec::new();
+        for ((name, held), (_, probed)) in all(&[]).into_iter().zip(all(&units)) {
+            for (index, (held, probed)) in held.iter().zip(probed).enumerate() {
+                if !((held - probed).abs() <= 1.0e-5 * (1.0 + held.abs())) {
+                    apart.push(format!("{name} {index}: {held:.9e}, from probes {probed:.9e}"));
+                }
+            }
         }
+        assert!(apart.is_empty(), "with sphere {with_sphere}:\n{}", apart.join("\n"));
         for starts in [Vec::new(), vec![probe(shape, 0), probe(shape, 1)]] {
             let evidence = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
                 let at = term

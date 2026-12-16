@@ -38,6 +38,7 @@ struct Summary {
     explained_variance: f64,
     criterion: f64,
     certificate: Value,
+    coordinate_errors: Vec<Vec<Option<f64>>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,12 +145,22 @@ pub(crate) fn fit_manifold(
             smoothing: fit.outer.lambda_smooth,
             explained_variance: fit.reconstruction_r2,
             criterion: fit.outer.criterion.value(),
+            coordinate_errors: fit.coordinate_errors,
         },
         term: fit.outer.term,
     })
 }
 
 fn codes<'py>(py: Python<'py>, term: &SaeSupportSparseTerm) -> Codes<'py> {
+    by_slot(py, term, |row| term.assignment.coords_row(row).to_vec())
+}
+
+/// The atoms that each row uses, and a row's numbers for all its coordinates in their places.
+fn by_slot<'py>(
+    py: Python<'py>,
+    term: &SaeSupportSparseTerm,
+    numbers: impl Fn(usize) -> Vec<f64>,
+) -> Codes<'py> {
     let assignment = &term.assignment;
     let (rows, active) = (term.n_obs(), assignment.support_k());
     let width = (0..term.k_atoms())
@@ -159,10 +170,10 @@ fn codes<'py>(py: Python<'py>, term: &SaeSupportSparseTerm) -> Codes<'py> {
     let mut atoms = Array2::from_elem((rows, active), EMPTY);
     let mut coords = Array3::from_elem((rows, active, width), f64::NAN);
     for row in 0..rows {
-        let mut values = assignment.coords_row(row).iter();
+        let mut values = numbers(row).into_iter();
         for (slot, &atom) in assignment.support_indices(row).iter().enumerate() {
             atoms[[row, slot]] = atom;
-            for (axis, &value) in values
+            for (axis, value) in values
                 .by_ref()
                 .take(assignment.atom_coord_dim(atom as usize))
                 .enumerate()
@@ -298,6 +309,15 @@ impl ManifoldSae {
     }
 
     #[getter]
+    fn coordinate_errors<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<f64>> {
+        let errors = |row: usize| {
+            let own = self.summary.coordinate_errors[row].iter();
+            own.map(|error| error.unwrap_or(f64::NAN)).collect()
+        };
+        by_slot(py, &self.term, errors).1
+    }
+
+    #[getter]
     fn n_atoms(&self) -> usize {
         self.term.k_atoms()
     }
@@ -325,6 +345,11 @@ impl ManifoldSae {
     #[getter]
     fn criterion(&self) -> f64 {
         self.summary.criterion
+    }
+
+    #[getter]
+    fn noise_level(&self) -> f64 {
+        self.summary.noise_precision.recip().sqrt()
     }
 
     #[getter]

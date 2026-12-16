@@ -925,6 +925,8 @@ pub struct SaeSupportSparseFit {
     /// `1 − RSS/TSS` against the training mean; `1` when the target has no
     /// variance about its mean.
     pub reconstruction_r2: f64,
+    /// Row by row, [`SaeSupportSparseTerm::coordinate_errors`] of the fitted term.
+    pub coordinate_errors: Vec<Vec<Option<f64>>>,
 }
 
 /// The one production path for a hard-TopK manifold SAE fit, at any `K` (#2023). It resolves the `"auto"` portfolio, admits the support-sparse
@@ -995,6 +997,12 @@ pub fn fit_sae_support_sparse(
     })
     .map_err(|error| error.to_string())?;
     let used = outer.drop_unused_atoms()?;
+    let coordinate_errors = outer.term.coordinate_errors(
+        (&request.target - &ndarray::ArrayView1::from(&training_mean)).view(),
+        &outer.lambda_smooth,
+        &outer.ard_precisions,
+        outer.noise_precision,
+    )?;
     let mut fitted = outer.term.reconstruct()?;
     let mut residual_ss = 0.0_f64;
     let mut total_ss = 0.0_f64;
@@ -1018,6 +1026,7 @@ pub fn fit_sae_support_sparse(
         training_mean,
         fitted,
         reconstruction_r2,
+        coordinate_errors,
     })
 }
 

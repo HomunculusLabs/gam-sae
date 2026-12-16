@@ -11,6 +11,8 @@ use std::ops::Range;
 
 use super::*;
 
+#[path = "support_errors.rs"]
+mod errors;
 #[path = "support_evidence.rs"]
 mod evidence;
 #[path = "support_exact_arrow.rs"]
