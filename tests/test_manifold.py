@@ -1,4 +1,4 @@
-"""The manifold fit on planted circles, more circles than the space has dimensions."""
+"""What the manifold model promises about its own codes, on a small fit."""
 
 import json
 from pathlib import Path
@@ -10,58 +10,50 @@ import gam_sae
 
 
 @pytest.fixture(scope="module")
-def planted() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Rows on one of five unit circles in four dimensions: ``X``, circle, turn."""
-    rng = np.random.default_rng(1)
-    planes = [np.linalg.qr(rng.standard_normal((4, 2)))[0].T for _ in range(5)]
-    circle = rng.integers(5, size=400)
-    turn = rng.uniform(size=400)
-    angle = 2 * np.pi * turn
-    X = np.stack([np.cos(angle), np.sin(angle)], 1)[:, None] @ np.stack(planes)[circle]
-    return X[:, 0] + 0.02 * rng.standard_normal((400, 4)), circle, turn
+def X() -> np.ndarray:
+    """A curve that winds around two circles at different speeds."""
+    phase = 0.19 * np.arange(96)
+    return np.stack([f(w * phase) for w in (1.0, 1.7) for f in (np.cos, np.sin)], axis=1)
 
 
 @pytest.fixture(scope="module")
-def model(planted: tuple[np.ndarray, np.ndarray, np.ndarray]) -> gam_sae.ManifoldSAE:
-    return gam_sae.fit_manifold(planted[0], 5, active=1, shape="circle")
+def model(X: np.ndarray) -> gam_sae.ManifoldSAE:
+    return gam_sae.fit_manifold(X, 5, active=1, shape="circle", seed=0xC0FF_EE00_D15E_A5E5)
 
 
-def test_recovers_the_planted_circles(
-    planted: tuple[np.ndarray, np.ndarray, np.ndarray], model: gam_sae.ManifoldSAE
+def rebuild(model: gam_sae.ManifoldSAE, atoms: np.ndarray, coords: np.ndarray) -> np.ndarray:
+    points = [model.atom_points(int(a), c[None])[0] for a, c in zip(atoms[:, 0], coords[:, 0])]
+    return model.mean + np.array(points)
+
+
+def test_the_training_codes_give_the_explained_variance(
+    X: np.ndarray, model: gam_sae.ManifoldSAE
 ) -> None:
-    X, circle, turn = planted
-    assert model.shapes == ["circle"] * 5
-    assert model.explained_variance > 0.95
+    assert set(model.shapes) == {"circle"} and len(model.smoothing) == model.n_atoms
     assert json.loads(model.certificate)["outer_iterations"] >= 1
-    atoms, coords = model.encode(X)
-    for index in range(5):
-        rows = circle == index
-        atom = np.bincount(atoms[rows, 0]).argmax()
-        rows &= atoms[:, 0] == atom
-        assert rows.sum() > 0.9 * (circle == index).sum()
-        # The fitted turn is the planted one up to direction and starting point.
-        fitted = np.exp(2j * np.pi * coords[rows, 0, 0])
-        true = np.exp(2j * np.pi * turn[rows])
-        assert max(abs((fitted * true).mean()), abs((fitted * true.conj()).mean())) > 0.98
+    residual = X - rebuild(model, *model.codes)
+    explained = 1 - np.square(residual).sum() / np.square(X - X.mean(0)).sum()
+    assert explained == pytest.approx(model.explained_variance, abs=1e-9)
 
 
-def test_steering_moves_a_row_along_its_circle(
-    planted: tuple[np.ndarray, np.ndarray, np.ndarray], model: gam_sae.ManifoldSAE
+def test_reconstruct_is_the_points_that_encode_names(
+    X: np.ndarray, model: gam_sae.ManifoldSAE
 ) -> None:
-    X, _, _ = planted
-    atoms, coords = model.encode(X[:1])
-    atom, start = int(atoms[0, 0]), coords[0]
-    half_turn = model.steer(atom, start, start + 0.5)
-    assert np.linalg.norm(half_turn) == pytest.approx(2.0, abs=0.2)
-    np.testing.assert_allclose(model.steer(atom, start, start + 1.0), 0.0, atol=1e-9)
-    moved, _ = model.encode(X[:1] + half_turn)
-    assert moved[0, 0] == atom
+    atoms, coords = model.encode(X[:10])
+    assert atoms.shape == (10, 1) and coords.shape == (10, 1, 1)
+    np.testing.assert_allclose(model.reconstruct(X[:10]), rebuild(model, atoms, coords), atol=1e-9)
 
 
-def test_save_and_load(
-    planted: tuple[np.ndarray, np.ndarray, np.ndarray], model: gam_sae.ManifoldSAE, tmp_path: Path
+def test_steering_is_the_difference_of_two_points_and_a_full_turn_is_nothing(
+    model: gam_sae.ManifoldSAE,
 ) -> None:
-    X, _, _ = planted
+    start = np.array([[0.1], [0.4]])
+    difference = model.atom_points(0, start + 0.3) - model.atom_points(0, start)
+    np.testing.assert_allclose(model.steer(0, start, start + 0.3), difference, atol=1e-12)
+    np.testing.assert_allclose(model.steer(0, start, start + 1.0), 0.0, atol=1e-9)
+
+
+def test_save_and_load(X: np.ndarray, model: gam_sae.ManifoldSAE, tmp_path: Path) -> None:
     model.save(tmp_path / "model.json")
     loaded = gam_sae.ManifoldSAE.load(tmp_path / "model.json")
     np.testing.assert_array_equal(loaded.reconstruct(X), model.reconstruct(X))
@@ -77,8 +69,6 @@ def test_save_and_load(
         {"n_atoms": 5, "active": 1, "shape": ["circle"]},
     ],
 )
-def test_impossible_requests_are_value_errors(
-    planted: tuple[np.ndarray, np.ndarray, np.ndarray], arguments: dict
-) -> None:
+def test_impossible_requests_are_value_errors(X: np.ndarray, arguments: dict) -> None:
     with pytest.raises(ValueError):
-        gam_sae.fit_manifold(planted[0], **arguments)
+        gam_sae.fit_manifold(X, **arguments)

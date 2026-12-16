@@ -68,29 +68,6 @@ def fit_manifold(
     of each atom is chosen by marginal likelihood.
     """
 
-class Shape:
-    """What the codes of a two-dimensional block trace."""
-
-    @property
-    def name(self) -> str:
-        """The best predictor of held-out codes."""
-    @property
-    def weights(self) -> dict[str, float]:
-        """How much each candidate adds to the best mixture of all of them."""
-    @property
-    def is_ring(self) -> bool:
-        """A ring predicts the codes best, and does not for Gaussian data of equal covariance."""
-    @property
-    def ring_weight(self) -> float: ...
-    @property
-    def control_ring_weight(self) -> float: ...
-
-def shape_of(codes: ArrayLike, *, seed: int = 0) -> Shape:
-    """Compare a ring, a Gaussian, clusters, and clusters on a ring on ``(m, 2)`` codes.
-
-    For block ``g`` of a dictionary the codes are ``values[blocks == g]``.
-    """
-
 def fit_dictionary(
     x: ArrayLike, n_atoms: int, *, active: int, block_size: int, tolerance: float, seed: int
 ) -> dict[str, Any]: ...
