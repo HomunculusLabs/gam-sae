@@ -49,13 +49,16 @@ impl<'a> Pursuit<'a> {
     /// slots, and receive the new one. The current support stays unless the pursuit's
     /// explains more by a margin that rounding cannot produce, so coding a row never
     /// raises its loss. `losses` receives that loss, the squared norm of the
-    /// unexplained part. `work` holds one number per row and atom.
+    /// unexplained part. `margins` receives what each picked block took off the loss
+    /// beyond what the runner-up would have, summed over the rows. `work` holds one
+    /// number per row and atom.
     pub(super) fn code(
         &self,
         rows: ArrayView2<'_, f32>,
         mut support: ArrayViewMut2<'_, u32>,
         mut codes: ArrayViewMut2<'_, f32>,
         losses: &mut [f64],
+        margins: &mut [f64],
         work: ArrayViewMut2<'_, f32>,
     ) {
         let energies: Vec<f64> = rows
@@ -66,11 +69,15 @@ impl<'a> Pursuit<'a> {
                 self.arch.dispatch(|| dot(row, row))
             })
             .collect();
-        let mut picked = Array2::from_elem(support.dim(), EMPTY);
+        let mut picked = Array2::from_elem(support.dim(), (EMPTY, 0.0));
         match &self.table {
             Some(table) => self.pick(table, rows, &energies, picked.view_mut(), work),
             None => self.pick_without_table(rows, &energies, picked.view_mut(), work),
         }
+        for &(block, margin) in picked.iter().filter(|(block, _)| *block != EMPTY) {
+            margins[block as usize] += f64::from(margin);
+        }
+        let picked = picked.mapv(|(block, _)| block);
         (
             rows.outer_iter().into_par_iter(),
             &energies,
@@ -110,7 +117,7 @@ impl<'a> Pursuit<'a> {
         table: &Array2<f32>,
         rows: ArrayView2<'_, f32>,
         energies: &[f64],
-        mut picked: ArrayViewMut2<'_, u32>,
+        mut picked: ArrayViewMut2<'_, (u32, f32)>,
         mut residuals: ArrayViewMut2<'_, f32>,
     ) {
         multiply_transposed(residuals.view_mut(), rows, self.atoms);
@@ -138,7 +145,7 @@ impl<'a> Pursuit<'a> {
         &self,
         rows: ArrayView2<'_, f32>,
         energies: &[f64],
-        mut picked: ArrayViewMut2<'_, u32>,
+        mut picked: ArrayViewMut2<'_, (u32, f32)>,
         mut correlations: ArrayViewMut2<'_, f32>,
     ) {
         let b = self.block_size;
@@ -162,13 +169,14 @@ impl<'a> Pursuit<'a> {
                         picked[slot] = self
                             .arch
                             .dispatch(|| strongest(correlations, b, &picked[..slot], floor));
-                        if picked[slot] == EMPTY {
+                        if picked[slot].0 == EMPTY {
                             return;
                         }
-                        squares.solve(self, row.as_slice().expect(CONTIGUOUS), &picked[..=slot]);
+                        let support: Vec<u32> = picked[..=slot].iter().map(|pick| pick.0).collect();
+                        squares.solve(self, row.as_slice().expect(CONTIGUOUS), &support);
                         left.assign(&row);
                         for (index, &code) in squares.solution.iter().enumerate() {
-                            let atom = self.atoms.row(picked[index / b] as usize * b + index % b);
+                            let atom = self.atoms.row(support[index / b] as usize * b + index % b);
                             left.scaled_add(-(code as f32), &atom);
                         }
                     },
@@ -202,16 +210,16 @@ fn pick_row(
     floor: f32,
     residual: &mut [f32],
     directions: &mut [f32],
-    picked: &mut [u32],
+    picked: &mut [(u32, f32)],
 ) {
     let atoms = residual.len();
     let mut rank = 0;
     for slot in 0..picked.len() {
-        let block = strongest(residual, b, &picked[..slot], floor);
+        picked[slot] = strongest(residual, b, &picked[..slot], floor);
+        let block = picked[slot].0;
         if block == EMPTY {
             return;
         }
-        picked[slot] = block;
         for atom in block as usize * b..(block as usize + 1) * b {
             // Correlations of all atoms with the part of `atom` that is orthogonal to
             // the directions picked so far.
@@ -244,12 +252,12 @@ fn pick_row(
 }
 
 /// The block outside `taken` with the most energy in `residual`, or [`EMPTY`] if none
-/// has more than `floor`.
+/// has more than `floor`; and how much more that is than the next block has.
 #[inline(always)]
-fn strongest(residual: &[f32], b: usize, taken: &[u32], floor: f32) -> u32 {
+fn strongest(residual: &[f32], b: usize, taken: &[(u32, f32)], floor: f32) -> (u32, f32) {
     const BLOCKS: usize = 64;
     const LANES: usize = 16;
-    let mut best = (floor, EMPTY);
+    let (mut best, mut next) = ((floor, EMPTY), floor);
     for (chunk, part) in residual.chunks(BLOCKS * b).enumerate() {
         let (whole, rest) = part.as_chunks::<LANES>();
         let mut most = [0.0f32; LANES];
@@ -260,18 +268,23 @@ fn strongest(residual: &[f32], b: usize, taken: &[u32], floor: f32) -> u32 {
         }
         let most = rest.iter().map(|v| v * v).chain(most).fold(0.0, f32::max);
         // A block's energy is at most `b` times its largest square.
-        if b as f32 * most <= best.0 {
+        if b as f32 * most <= next {
             continue;
         }
         for (index, part) in part.chunks_exact(b).enumerate() {
             let gain = part.iter().map(|v| v * v).sum::<f32>();
             let block = (chunk * BLOCKS + index) as u32;
-            if gain > best.0 && !taken.contains(&block) {
-                best = (gain, block);
+            if gain > next && !taken.iter().any(|pick| pick.0 == block) {
+                if gain > best.0 {
+                    next = best.0;
+                    best = (gain, block);
+                } else {
+                    next = gain;
+                }
             }
         }
     }
-    best.1
+    (best.1, best.0 - next)
 }
 
 /// The inner product of two rows. The number of lanes is fixed, so every processor adds
@@ -369,10 +382,13 @@ mod tests {
                     .map(|(part, block)| (part.iter().map(|v| v * v).sum(), block))
                     .collect();
                 order.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let taken: Vec<u32> = order.iter().take(3).map(|&(_, block)| block).collect();
-                let next = order.get(3).map_or(EMPTY, |&(_, block)| block);
-                assert_eq!(strongest(&residual, b, &taken, 0.0), next);
-                assert_eq!(strongest(&residual, b, &[], order[0].0), EMPTY);
+                let taken: Vec<(u32, f32)> =
+                    order.iter().take(3).map(|&(_, block)| (block, 0.0)).collect();
+                let energy = |place: usize| order.get(place).map_or(0.0, |pick| pick.0);
+                let block = order.get(3).map_or(EMPTY, |pick| pick.1);
+                let margin = energy(3) - energy(4);
+                assert_eq!(strongest(&residual, b, &taken, 0.0), (block, margin));
+                assert_eq!(strongest(&residual, b, &[], order[0].0), (EMPTY, 0.0));
             }
         }
     }

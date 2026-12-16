@@ -1,3 +1,4 @@
+use super::fit::State;
 use super::*;
 use gam_linalg::utils::splitmix64;
 use ndarray::Array2;
@@ -116,16 +117,21 @@ fn planted_subspaces_are_found() {
 #[test]
 fn the_error_never_rises_and_is_the_error_of_the_returned_model() {
     let (_, rows) = planted(3000, 24, 40, 2, 3, 0.3);
-    let fitted = fit(&rows.view(), &config(60, 2, 3)).unwrap();
-    for pair in fitted.errors.windows(2) {
+    let config = config(60, 2, 3);
+    let (mean, _) = moments(&rows.view()).unwrap();
+    let mut state = State::new(&rows.view(), &config, mean);
+    let errors = state.settle(&rows.view(), &config).unwrap();
+    for pair in errors.windows(2) {
         assert!(pair[1] <= pair[0] * (1.0 + 1.0e-6), "{pair:?}");
     }
+    let fitted = fit(&rows.view(), &config).unwrap();
+    assert!(fitted.error <= errors[errors.len() - 1]);
     let rebuilt = fitted.dictionary.reconstruct(&fitted.codes);
     let error: f64 = (&rows - &rebuilt)
         .iter()
         .map(|&v| f64::from(v) * f64::from(v))
         .sum();
-    let reported = fitted.errors[fitted.errors.len() - 1];
+    let reported = fitted.error;
     assert!(
         (error - reported).abs() < 1.0e-4 * reported,
         "{error} {reported}"

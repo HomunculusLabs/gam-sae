@@ -16,8 +16,10 @@
 //! 2. put the atoms at the least-squares solution for these codes;
 //! 3. give a block that no row uses to rows that are explained badly.
 //!
-//! No step can raise the error, so the fit ends when one turn no longer lowers it by
-//! more than the stated share.
+//! None of these can raise the error. Once a turn no longer lowers it by more than the
+//! stated share, the fit exchanges blocks that others could almost replace for
+//! directions that hold much of the unexplained part, and settles again. It ends when
+//! an exchange no longer pays, and takes that last one back.
 
 mod decoder;
 mod fit;
@@ -108,7 +110,8 @@ impl Dictionary {
         }
         let mut codes = Codes::empty(rows.len(), self.active, self.block_size);
         let mut losses = vec![0.0; rows.len()];
-        code_rows(rows, self, &mut codes, &mut losses, None);
+        let mut margins = vec![0.0; self.atoms.nrows() / self.block_size];
+        code_rows(rows, self, &mut codes, &mut losses, &mut margins, None);
         Ok((codes, losses))
     }
 
@@ -184,20 +187,27 @@ fn multiply_transposed(
 
 const CONTIGUOUS: &str = "a row-major array without gaps";
 
-/// Code all rows against `dictionary`, starting from the supports in `codes`, and add
-/// `Σ c xᵀ` over the centred rows to `cross`.
+/// Rows handled together when each needs a number for every one of `count` atoms.
+fn batch_rows(count: usize, rows: usize) -> usize {
+    (CORRELATIONS / count).clamp(64, 8192).min(rows.max(1))
+}
+
+/// Code all rows against `dictionary`, starting from the supports in `codes`. Adds what
+/// each block took off the loss beyond the runner-up to `margins`, and `Σ c xᵀ` over
+/// the centred rows to `cross`.
 fn code_rows(
     rows: &impl Rows,
     dictionary: &Dictionary,
     codes: &mut Codes,
     losses: &mut [f64],
+    margins: &mut [f64],
     mut cross: Option<&mut Array2<f64>>,
 ) {
     let (n, width) = (rows.len(), rows.width());
     let count = dictionary.atoms.nrows();
     let atoms = dictionary.atoms.as_standard_layout();
     let pursuit = Pursuit::new(atoms.view(), dictionary.block_size, n * codes.values.ncols());
-    let batch = (CORRELATIONS / count).clamp(64, 8192).min(n.max(1));
+    let batch = batch_rows(count, n);
     let mut centred = Array2::<f32>::zeros((batch, width));
     let mut work = Array2::<f32>::zeros((batch, count));
     for start in (0..n).step_by(batch) {
@@ -213,6 +223,7 @@ fn code_rows(
             support.view_mut(),
             values.view_mut(),
             &mut losses[taken.clone()],
+            margins,
             work.slice_mut(s![..taken.len(), ..]),
         );
         if let Some(cross) = cross.as_deref_mut() {
