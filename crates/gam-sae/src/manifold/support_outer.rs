@@ -35,9 +35,8 @@
 //! [`SaeCriterionScore::difference`] refuses a dense score, and
 //! [`SaeSupportCriterionComponents`] names every term.
 //!
-//! The log determinant and every derivative of it are exact and come from one factorization
-//! ([`SaeSupportSparseTerm::evidence`]). The inner solve holds the decoders' dense curvature anyway, so this
-//! needs no more memory than a fit does.
+//! The log determinant and its derivatives come from one factorization, or for many decoders
+//! from products with a few fixed vectors ([`SaeSupportSparseTerm::evidence`]).
 
 use std::collections::BTreeMap;
 

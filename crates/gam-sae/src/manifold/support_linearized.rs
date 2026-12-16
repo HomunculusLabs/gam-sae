@@ -221,14 +221,61 @@ impl Linearized {
         gradient
     }
 
-    /// `D v`.
-    pub(super) fn decoders_times(&self, vector: &Array1<f64>) -> Array1<f64> {
-        let mut out = Array1::<f64>::zeros(vector.len());
-        for output in 0..self.outputs {
-            let own = vector.slice(s![output..;self.outputs as isize]);
-            out.slice_mut(s![output..;self.outputs as isize])
-                .assign(&self.gram.dot(&own));
-        }
+    /// Decoders as a matrix, basis function by output.
+    pub(super) fn folded<'v>(&self, decoders: &'v Array1<f64>) -> ArrayView2<'v, f64> {
+        decoders
+            .view()
+            .into_shape_with_order((self.gram.nrows(), self.outputs))
+            .expect("decoders have a coefficient for each basis function and output")
+    }
+
+    /// `C v` for each row. The terms of `C` that hold the residual are in it if `exact`, as in
+    /// `A`: for basis function `m` and output `p` of a slot, `C` is `φ_m·J_p − ∂φ_m·r_p`, the last
+    /// term on the slot's own coordinates.
+    pub(super) fn coupled(&self, decoders: ArrayView2<'_, f64>, exact: bool) -> Vec<Array1<f64>> {
+        let of_row = |row: &LinearRow| {
+            let mut fit = Array1::<f64>::zeros(self.outputs);
+            let mut out = Array1::<f64>::zeros(row.jacobian.nrows());
+            for slot in &row.slots {
+                let own = decoders.slice(s![slot.basis.clone(), ..]);
+                for (basis, part) in own.outer_iter().enumerate() {
+                    fit.scaled_add(slot.phi[basis], &part);
+                    if exact {
+                        let pull = part.dot(&row.residual);
+                        out.slice_mut(s![slot.axes.clone()])
+                            .scaled_add(-pull, &slot.jet.row(basis));
+                    }
+                }
+            }
+            out + row.jacobian.dot(&fit)
+        };
+        self.rows.par_iter().map(of_row).collect()
+    }
+
+    /// `Cᵀ v` for one vector on the coordinates of each row.
+    pub(super) fn coupled_transpose(&self, moves: &[Array1<f64>], exact: bool) -> Array2<f64> {
+        let fits = self
+            .rows
+            .par_iter()
+            .zip(moves)
+            .map(|(row, own)| row.jacobian.t().dot(own))
+            .collect::<Vec<_>>();
+        let mut out = Array2::<f64>::zeros((self.gram.nrows(), self.outputs));
+        strips(&mut out, &self.atoms, 1)
+            .into_par_iter()
+            .zip(&self.atoms)
+            .for_each(|(mut strip, (_, uses))| {
+                for &(index, slot) in uses {
+                    let (row, own) = (&self.rows[index], &self.rows[index].slots[slot]);
+                    let moved = moves[index].slice(s![own.axes.clone()]);
+                    for (basis, mut line) in strip.outer_iter_mut().enumerate() {
+                        line.scaled_add(own.phi[basis], &fits[index]);
+                        if exact {
+                            line.scaled_add(-own.jet.row(basis).dot(&moved), &row.residual);
+                        }
+                    }
+                }
+            });
         out
     }
 

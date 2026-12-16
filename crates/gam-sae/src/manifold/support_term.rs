@@ -19,6 +19,8 @@ mod exact_arrow;
 mod fixed_point;
 #[path = "support_linearized.rs"]
 mod linearized;
+#[path = "support_products.rs"]
+mod products;
 #[path = "support_routing.rs"]
 mod routing;
 

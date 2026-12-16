@@ -7,7 +7,7 @@
 //! crawl. The step is damped only by curvature its last model turned out to lack. At a minimum
 //! the rows may exchange atoms, and the solve goes on if one does.
 
-use super::exact_arrow::{ExactHessian, FallingDirection, least_shift};
+use super::exact_arrow::{ExactHessian, FallingDirection, is_held, least_shift};
 use super::linearized::Modes;
 use super::*;
 use ndarray::s;
@@ -240,8 +240,8 @@ impl SaeSupportSparseTerm {
             problem.lambda_smooth,
             problem.ard_precisions,
         )?;
-        let hessian = ExactHessian::new(&at)?;
         let gradient = at.gradient();
+        let hessian = ExactHessian::new(&at, is_held(gradient.beta.len()))?;
         let state = self.state();
 
         let mut wanted = damping.lacking.max(least_shift());
@@ -263,7 +263,7 @@ impl SaeSupportSparseTerm {
             let step = if exact {
                 factor.solve(&gradient)?
             } else {
-                factor.shifted_solve(&gradient)
+                factor.shifted_solve(&gradient)?
             };
             let length = largest(&step);
             let promised =
@@ -456,12 +456,13 @@ mod test_support {
             target: ArrayView2<'_, f64>,
             lambda_smooth: &[f64],
             ard_precisions: &[Vec<f64>],
+            held: bool,
             read: impl FnOnce(&ExactHessian<'_>) -> R,
         ) -> R {
             let at = self
                 .linearize(target, lambda_smooth, ard_precisions)
                 .expect("linearized fit");
-            read(&ExactHessian::new(&at).expect("exact Hessian"))
+            read(&ExactHessian::new(&at, held).expect("exact Hessian"))
         }
 
         /// The exact Newton step at the installed state, which must curve up.
@@ -471,7 +472,7 @@ mod test_support {
             lambda_smooth: &[f64],
             ard_precisions: &[Vec<f64>],
         ) -> SaeSupportNewtonDisplacement {
-            self.with_exact_hessian(target, lambda_smooth, ard_precisions, |hessian| {
+            self.with_exact_hessian(target, lambda_smooth, ard_precisions, true, |hessian| {
                 let gradient = hessian.at.gradient();
                 let step = hessian
                     .factor(least_shift())

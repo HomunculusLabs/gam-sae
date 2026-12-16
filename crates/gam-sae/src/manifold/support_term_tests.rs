@@ -2,7 +2,7 @@
 //! line-count gate). The module is still `support_term::tests`.
 #![cfg(test)]
 
-use super::exact_arrow::{ExactHessian, least_shift};
+use super::exact_arrow::{ExactHessian, least_shift, probe};
 use super::linearized::Modes;
 use super::*;
 use crate::assignment_state::SaeAssignmentAtomSpec;
@@ -213,7 +213,7 @@ fn exact_generalized_mode_escapes_a_periodic_saddle_2634() {
     let lambda = vec![1.0_f64];
     let ard = vec![vec![1.0_f64]];
     let falling = term
-        .with_exact_hessian(target.view(), &lambda, &ard, |hessian| hessian.falling())
+        .with_exact_hessian(target.view(), &lambda, &ard, true, |hessian| hessian.falling())
         .expect("curvature")
         .expect("the planted saddle curves down");
     assert!(falling.curvature < -0.1, "{:.3e}", falling.curvature);
@@ -689,18 +689,20 @@ fn fixed_point_leaves_a_saddle_only_the_coupling_shows_2576() {
         Array2::from_shape_fn((rows, 1), |(row, _)| if row % 2 == 0 { -1.0 } else { 1.0 });
     let lambda = vec![1.0_f64];
     let ard = vec![vec![1.0_f64]];
-    let falling = |term: &SaeSupportSparseTerm| {
-        term.with_exact_hessian(target.view(), &lambda, &ard, |hessian| hessian.falling())
+    let falling = |term: &SaeSupportSparseTerm, held: bool| {
+        term.with_exact_hessian(target.view(), &lambda, &ard, held, |hessian| hessian.falling())
             .expect("curvature")
     };
-    let planted = falling(&term).expect("the planted state curves down");
     // A unit slope with `t = y`, which adds `n` to its square of one in the metric.
     let curvature = (1.0 - rows as f64) / (1.0 + rows as f64);
-    assert!(
-        (planted.curvature - curvature).abs() < 1.0e-6,
-        "{:.9e} must be {curvature:.9e}",
-        planted.curvature
-    );
+    for held in [true, false] {
+        let planted = falling(&term, held).expect("the planted state curves down");
+        assert!(
+            (planted.curvature - curvature).abs() < 1.0e-6,
+            "{:.9e} must be {curvature:.9e}",
+            planted.curvature
+        );
+    }
     let saddle_objective = term
         .penalized_objective(target.view(), &lambda, &ard)
         .expect("saddle objective");
@@ -709,7 +711,9 @@ fn fixed_point_leaves_a_saddle_only_the_coupling_shows_2576() {
         .solve_fixed_point(target.view(), &lambda, &ard, tolerance)
         .expect("the solve leaves the saddle");
     assert!(report.objective < saddle_objective);
-    assert!(falling(&term).is_none(), "the returned state must curve up");
+    for held in [true, false] {
+        assert!(falling(&term, held).is_none(), "the returned state must curve up");
+    }
     let minimum_slope = ((rows as f64).sqrt() - 1.0).sqrt();
     let decoder = term.atoms[0].decoder_coefficients();
     assert!(
@@ -827,31 +831,33 @@ fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
     for (reach, curves_up) in [(1.0e-2, true), (30.0, false)] {
         let target = term.reconstruct().expect("fitted") + &offset * reach;
         let dim = t_len + beta_len;
-        term.with_exact_hessian(target.view(), &lambda, &ard, |hessian| {
-            let dense = dense_hessian(hessian);
-            let (spectrum, _) = dense.eigh(Side::Lower).expect("dense spectrum");
-            assert_eq!(spectrum[0] > 0.0, curves_up, "reach {reach}: {spectrum:?}");
-            let factor = hessian.factor(least_shift()).expect("factor");
-            let falling = hessian.falling().expect("curvature");
-            assert_eq!((factor.is_some(), falling.is_some()), (curves_up, !curves_up));
-            if let Some(factor) = factor {
-                let rhs = Array1::from_shape_fn(dim, |i| (0.37 * i as f64).sin() + 0.1);
-                let solved = flat(&factor.solve(&split(&rhs, t_len)).expect("solve"));
-                let expected = dense
-                    .cholesky(Side::Lower)
-                    .expect("dense factor")
-                    .solvevec(&rhs);
-                let gap = (&solved - &expected).mapv(f64::abs).sum();
-                let size = expected.mapv(f64::abs).sum();
-                assert!(gap <= 1.0e-9 * size, "gap {gap:.3e} against {size:.3e}");
-            }
-            if let Some(falling) = falling {
-                let direction = flat(&falling.direction);
-                let curvature = direction.dot(&dense.dot(&direction));
-                assert!(curvature < 0.0, "the direction must curve down: {curvature:.3e}");
-                assert!((curvature - falling.curvature).abs() <= 1.0e-9 * curvature.abs());
-            }
-        });
+        for held in [true, false] {
+            term.with_exact_hessian(target.view(), &lambda, &ard, held, |hessian| {
+                let dense = dense_hessian(hessian);
+                let (spectrum, _) = dense.eigh(Side::Lower).expect("dense spectrum");
+                assert_eq!(spectrum[0] > 0.0, curves_up, "reach {reach}: {spectrum:?}");
+                let factor = hessian.factor(least_shift()).expect("factor");
+                let falling = hessian.falling().expect("curvature");
+                assert_eq!((factor.is_some(), falling.is_some()), (curves_up, !curves_up));
+                if let Some(factor) = factor {
+                    let rhs = Array1::from_shape_fn(dim, |i| (0.37 * i as f64).sin() + 0.1);
+                    let solved = flat(&factor.solve(&split(&rhs, t_len)).expect("solve"));
+                    let expected = dense
+                        .cholesky(Side::Lower)
+                        .expect("dense factor")
+                        .solvevec(&rhs);
+                    let gap = (&solved - &expected).mapv(f64::abs).sum();
+                    let size = expected.mapv(f64::abs).sum();
+                    assert!(gap <= 1.0e-9 * size, "gap {gap:.3e} against {size:.3e}");
+                }
+                if let Some(falling) = falling {
+                    let direction = flat(&falling.direction);
+                    let curvature = direction.dot(&dense.dot(&direction));
+                    assert!(curvature < 0.0, "the direction must curve down: {curvature:.3e}");
+                    assert!((curvature - falling.curvature).abs() <= 1.0e-9 * curvature.abs());
+                }
+            });
+        }
     }
 }
 
@@ -1058,7 +1064,7 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
             step.scaled_add(-outward, &point);
         }
         let (slope, curvature) =
-            term.with_exact_hessian(target.view(), &lambda, &ard, |hessian| {
+            term.with_exact_hessian(target.view(), &lambda, &ard, true, |hessian| {
                 (
                     sae_inner(&hessian.at.gradient(), &direction),
                     sae_inner(&hessian.apply(&direction), &direction),
@@ -1238,6 +1244,9 @@ fn dense_hessian(hessian: &ExactHessian<'_>) -> Array2<f64> {
 /// its value, for rows that share atoms of different shapes. No penalty reaches the constants, and
 /// every row uses the same atoms, so only the sum of their constants shows. The last circle has
 /// no rows, so its constant does not show at all, and the rest of it only in its penalty.
+///
+/// From probes the value is another one, but the slopes must be its own. Over all unit vectors
+/// the mean is the trace, so there everything must be as without probes.
 #[test]
 fn evidence_is_a_log_determinant_with_its_derivatives() {
     let (n, p) = (6usize, 3usize);
@@ -1325,84 +1334,115 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
             .enumerate()
             .map(|(atom, (_, d, _, _))| vec![0.5 + 0.3 * atom as f64; *d])
             .collect::<Vec<_>>();
-        let evidence = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
-            let at = term
-                .linearize(target.view(), lambda, ard)
-                .expect("linearized fit");
-            term.evidence(&at, lambda).expect("evidence")
+        let at = term
+            .linearize(target.view(), &lambda, &ard)
+            .expect("linearized fit");
+        let shape = (at.gram.nrows(), p);
+        let width = shape.0 * p;
+        let units = (0..width)
+            .map(|index| {
+                let mut unit = Array2::<f64>::zeros(shape);
+                unit[[index / p, index % p]] = (width as f64).sqrt();
+                unit
+            })
+            .collect::<Vec<_>>();
+        let all = |starts: &[Array2<f64>]| {
+            let found = term.evidence_from(&at, &lambda, starts).expect("evidence");
+            let mut numbers = flat(&found.state).to_vec();
+            numbers.extend(flat(&found.adjoint));
+            numbers.extend(found.penalties.iter().map(|slope| slope.log_det));
+            numbers.extend(found.priors.iter().flatten().map(|slope| slope.log_det));
+            // The symmetry of a sphere counts as a constant with probes, and not without.
+            numbers.push(if with_sphere { 0.0 } else { found.reduced_log_det });
+            numbers
         };
-        let value = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
-            let evidence = evidence(term, lambda, ard);
-            evidence.row_log_det + evidence.reduced_log_det
-        };
-        let here = evidence(&term, &lambda, &ard);
-        assert_eq!(here.idle, used * p);
-        if !with_sphere {
-            let dense = term.with_exact_hessian(target.view(), &lambda, &ard, dense_hessian);
-            let (values, _) = dense.eigh(Side::Lower).expect("dense spectrum");
-            let mut values = values.to_vec();
-            values.sort_by(f64::total_cmp);
-            let (zero, seen) = values.split_at(here.idle);
+        for (index, (held, probed)) in all(&[]).into_iter().zip(all(&units)).enumerate() {
             assert!(
-                zero.iter().all(|value| value.abs() < 1.0e-10) && seen[0] > 1.0e-6,
-                "{values:?}"
-            );
-            let expected = seen.iter().map(|value| value.ln()).sum::<f64>();
-            let given = here.row_log_det + here.reduced_log_det;
-            assert!(
-                (given - expected).abs() <= 1.0e-9 * expected.abs(),
-                "log|H| is {given:.12e}, the dense one {expected:.12e}"
+                (held - probed).abs() <= 1.0e-5 * (1.0 + held.abs()),
+                "with sphere {with_sphere}, number {index}: {held:.9e}, from probes {probed:.9e}"
             );
         }
-
-        let h = 1.0e-3;
-        let check = |what: String, given: f64, at: &dyn Fn(f64) -> f64| {
-            let measured = (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) / (12.0 * h);
-            assert!(
-                (given - measured).abs() <= 1.0e-6 * (1.0 + measured.abs()),
-                "with sphere {with_sphere}, {what}: {given:.9e}, measured {measured:.9e}"
-            );
-        };
-        for trial in 0..6 {
-            let mut direction = SaeArrowVector {
-                t: Array1::from_shape_fn(here.state.t.len(), |at| wave(900 + 97 * trial + at)),
-                beta: Array1::from_shape_fn(here.state.beta.len(), |at| {
-                    wave(1700 + 89 * trial + at)
-                }),
+        for starts in [Vec::new(), vec![probe(shape, 0), probe(shape, 1)]] {
+            let evidence = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
+                let at = term
+                    .linearize(target.view(), lambda, ard)
+                    .expect("linearized fit");
+                term.evidence_from(&at, lambda, &starts).expect("evidence")
             };
-            if with_sphere {
-                // Coordinates on the sphere move along it.
-                for row in 0..n {
-                    let point = Array1::from(point(2, row));
-                    let own = 6 * row + 3..6 * row + 6;
-                    let mut step = direction.t.slice_mut(ndarray::s![own]);
-                    let outward = step.dot(&point);
-                    step.scaled_add(-outward, &point);
-                }
+            let value = |term: &SaeSupportSparseTerm, lambda: &[f64], ard: &[Vec<f64>]| {
+                let evidence = evidence(term, lambda, ard);
+                evidence.row_log_det + evidence.reduced_log_det
+            };
+            let here = evidence(&term, &lambda, &ard);
+            assert_eq!(here.idle, used * p);
+            if !with_sphere && starts.is_empty() {
+                let dense = term.with_exact_hessian(target.view(), &lambda, &ard, true, dense_hessian);
+                let (values, _) = dense.eigh(Side::Lower).expect("dense spectrum");
+                let mut values = values.to_vec();
+                values.sort_by(f64::total_cmp);
+                let (zero, seen) = values.split_at(here.idle);
+                assert!(
+                    zero.iter().all(|value| value.abs() < 1.0e-10) && seen[0] > 1.0e-6,
+                    "{values:?}"
+                );
+                let expected = seen.iter().map(|value| value.ln()).sum::<f64>();
+                let given = here.row_log_det + here.reduced_log_det;
+                assert!(
+                    (given - expected).abs() <= 1.0e-9 * expected.abs(),
+                    "log|H| is {given:.12e}, the dense one {expected:.12e}"
+                );
             }
-            check(
-                format!("state direction {trial}"),
-                sae_inner(&here.state, &direction),
-                &|scale: f64| value(&term.moved(&direction, scale), &lambda, &ard),
-            );
-        }
-        for atom in 0..shapes.len() {
-            let given = here.penalties[atom].log_det;
-            check(format!("smoothing of atom {atom}"), given, &|step: f64| {
-                let mut lambda = lambda.clone();
-                lambda[atom] *= step.exp();
-                value(&term, &lambda, &ard)
-            });
-            for (axis, slope) in here.priors[atom].iter().enumerate() {
-                let what = format!("precision of atom {atom}, axis {axis}");
-                check(what, slope.log_det, &|step: f64| {
-                    let mut ard = ard.clone();
-                    ard[atom][axis] *= step.exp();
+
+            let h = 1.0e-3;
+            let check = |what: String, given: f64, at: &dyn Fn(f64) -> f64| {
+                let measured = (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) / (12.0 * h);
+                assert!(
+                    (given - measured).abs() <= 1.0e-6 * (1.0 + measured.abs()),
+                    "with sphere {with_sphere}, {} probes, {what}: {given:.9e}, measured {measured:.9e}",
+                    starts.len()
+                );
+            };
+            for trial in 0..6 {
+                let mut direction = SaeArrowVector {
+                    t: Array1::from_shape_fn(here.state.t.len(), |at| wave(900 + 97 * trial + at)),
+                    beta: Array1::from_shape_fn(here.state.beta.len(), |at| {
+                        wave(1700 + 89 * trial + at)
+                    }),
+                };
+                if with_sphere {
+                    // Coordinates on the sphere move along it.
+                    for row in 0..n {
+                        let point = Array1::from(point(2, row));
+                        let own = 6 * row + 3..6 * row + 6;
+                        let mut step = direction.t.slice_mut(ndarray::s![own]);
+                        let outward = step.dot(&point);
+                        step.scaled_add(-outward, &point);
+                    }
+                }
+                check(
+                    format!("state direction {trial}"),
+                    sae_inner(&here.state, &direction),
+                    &|scale: f64| value(&term.moved(&direction, scale), &lambda, &ard),
+                );
+            }
+            for atom in 0..shapes.len() {
+                let given = here.penalties[atom].log_det;
+                check(format!("smoothing of atom {atom}"), given, &|step: f64| {
+                    let mut lambda = lambda.clone();
+                    lambda[atom] *= step.exp();
                     value(&term, &lambda, &ard)
                 });
+                for (axis, slope) in here.priors[atom].iter().enumerate() {
+                    let what = format!("precision of atom {atom}, axis {axis}");
+                    check(what, slope.log_det, &|step: f64| {
+                        let mut ard = ard.clone();
+                        ard[atom][axis] *= step.exp();
+                        value(&term, &lambda, &ard)
+                    });
+                }
             }
+            // Two penalized directions per output, by which the penalty's normalizer moves too.
+            assert!((here.penalties[used].log_det - (2 * p) as f64).abs() < 1.0e-9);
         }
-        // Two penalized directions per output, by which the penalty's normalizer moves too.
-        assert!((here.penalties[used].log_det - (2 * p) as f64).abs() < 1.0e-9);
     }
 }

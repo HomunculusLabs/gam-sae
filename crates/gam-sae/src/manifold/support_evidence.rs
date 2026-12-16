@@ -8,11 +8,22 @@
 //! derivative of the row's fit by its coordinates and by the decoders it uses. So
 //! `∂log|H| = tr(H⁻¹ ∂H)` needs `H⁻¹` only where a row or a prior has entries, and `S⁻¹` gives it
 //! there. All of it is exact, and one factorization of `S` serves every derivative.
+//!
+//! For many decoders `S` is not held, and `log|S|` is the mean of `vᵀ log(M) v` over a few
+//! vectors `v` of random signs, with `M` from [`super::products`]. The vectors are the same at
+//! every state, so this is a function of the state too, and the slopes are its own.
 
-use super::exact_arrow::{ExactHessian, least_shift};
-use super::linearized::{LinearRow, Linearized, Modes};
+use super::exact_arrow::{ExactHessian, curvature_resolution, is_held, least_shift, probe};
+use super::linearized::{LinearRow, LinearSlot, Linearized, Modes};
+use super::products::{Krylov, Whitener};
 use super::*;
 use ndarray::{Axis, s};
+
+/// The vectors that `log|S|` is measured with. The error they leave in its slope and the
+/// curvature of the criterion both grow with the number of decoders. In a separate trial on
+/// planted circles, with 288 to 1920 coefficients, eight of them moved the best log smoothing
+/// strength by about a twentieth of its statistical width.
+const PROBES: u64 = 8;
 
 /// How the log strength of a penalty or a prior moves the criterion.
 #[derive(Clone, Copy, Debug, Default)]
@@ -55,6 +66,136 @@ pub(crate) struct SupportEvidence {
     pub(crate) adjoint: SaeArrowVector,
     /// The exact Newton step that is left at this state.
     pub(crate) left: SaeSupportNewtonDisplacement,
+}
+
+/// What takes the place of `S⁻¹` in the derivatives of `log|S|`.
+enum Covariance {
+    /// `S⁻¹`.
+    Held(Array2<f64>),
+    /// `XXᵀ`, and a matrix by which `log|S|` moves with `G` alone, basis function by basis
+    /// function: the scaling of `M` moves with it.
+    Probed { columns: Array2<f64>, gram: Array2<f64> },
+}
+
+impl Covariance {
+    /// How `log|S|` moves with `G` where `S` moves as `G ⊗ I`.
+    fn by_gram(&self, a: usize, b: usize, outputs: usize) -> f64 {
+        let (first, second) = (outputs * a, outputs * b);
+        match self {
+            Self::Held(inverse) => (0..outputs)
+                .map(|output| inverse[[first + output, second + output]])
+                .sum(),
+            Self::Probed { columns, gram } => {
+                let lines = |start: usize| columns.slice(s![start..start + outputs, ..]);
+                gram[[a, b]] + (&lines(first) * &lines(second)).sum()
+            }
+        }
+    }
+
+    /// `ΦᵀS⁻¹` on each slot's decoder.
+    fn reaches(&self, row: &LinearRow, outputs: usize) -> Vec<Array2<f64>> {
+        let sum = |target: &mut Array2<f64>, part: ArrayView2<'_, f64>, phi: &Array1<f64>| {
+            for (part, &phi) in part.axis_chunks_iter(Axis(0), outputs).zip(phi) {
+                target.scaled_add(phi, &part);
+            }
+        };
+        match self {
+            Self::Held(inverse) => {
+                let of_slot = |slot: &LinearSlot| {
+                    let own = slot.decoder(outputs);
+                    let mut reach = Array2::<f64>::zeros((outputs, own.len()));
+                    for other in &row.slots {
+                        let block = inverse.slice(s![other.decoder(outputs), own.clone()]);
+                        sum(&mut reach, block, &other.phi);
+                    }
+                    reach
+                };
+                row.slots.iter().map(of_slot).collect()
+            }
+            Self::Probed { columns, .. } => {
+                let own = |slot: &LinearSlot| columns.slice(s![slot.decoder(outputs), ..]);
+                let mut fit = Array2::<f64>::zeros((outputs, columns.ncols()));
+                for slot in &row.slots {
+                    sum(&mut fit, own(slot), &slot.phi);
+                }
+                row.slots.iter().map(|slot| fit.dot(&own(slot).t())).collect()
+            }
+        }
+    }
+
+    /// What the row's basis functions add to the slope by each of the slot's.
+    fn bends(&self, row: &LinearRow, slot: &LinearSlot) -> Option<Array1<f64>> {
+        let Self::Probed { gram, .. } = self else {
+            return None;
+        };
+        let mut out = Array1::<f64>::zeros(slot.phi.len());
+        for other in &row.slots {
+            let block = gram.slice(s![slot.basis.clone(), other.basis.clone()]);
+            out += &block.dot(&other.phi);
+        }
+        Some(out)
+    }
+}
+
+/// `log|S|` for `S` with a curvature of one along the directions `idle`, from the vectors
+/// `starts`, each as long as if all its entries were one.
+fn probed(
+    at: &Linearized,
+    inverses: &[Array2<f64>],
+    idle: Vec<Array1<f64>>,
+    starts: &[Array2<f64>],
+) -> Result<(Covariance, f64), String> {
+    let (functions, outputs) = (at.gram.nrows(), at.outputs);
+    let width = (functions * outputs) as f64;
+    // An exact symmetry leaves `M` a zero, and with this much curvature there a constant.
+    let floor = curvature_resolution();
+    // The slope's error is about the root of the value's.
+    let tolerance = width * f64::EPSILON.powf(0.75);
+    let whitener = Whitener::new(at, idle, Array1::zeros(functions))?;
+    let times = |vector: &Array2<f64>| whitener.times(at, inverses, false, vector);
+    let found = starts
+        .par_iter()
+        .map(|start| {
+            let mut value = f64::INFINITY;
+            let space = Krylov::grow(start, times, |space| {
+                let last = std::mem::replace(&mut value, space.logarithm(floor));
+                (value - last).abs() <= tolerance
+            })?;
+            Ok((space.logarithm(floor), space.values.len(), space.logarithm_slope(floor)?))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let values = found.iter().map(|(value, ..)| *value).collect::<Vec<_>>();
+    let count = values.len() as f64;
+    log::debug!(
+        "support LAML evidence: log|S| of {width} decoders from {count} probes, up to {} products \
+         each, standard error {:.3e}",
+        found.iter().map(|(_, products, _)| *products).max().unwrap_or(0),
+        hutchinson_standard_error(&values).unwrap_or(f64::NAN),
+    );
+    // All columns side by side, with those of the outputs of one basis function in one line.
+    let lines = |part: fn(&(Array2<f64>, Array2<f64>)) -> &Array2<f64>| {
+        let parts = found.iter().map(|(.., slope)| part(slope).view()).collect::<Vec<_>>();
+        let all = ndarray::concatenate(Axis(1), &parts).map_err(|error| error.to_string())?;
+        let shape = (functions, all.len() / functions);
+        let all = all.to_shape(shape).map_err(|error| error.to_string())?;
+        Ok::<_, String>(all.into_owned() / count.sqrt())
+    };
+    let (columns, moved) = (lines(|slope| &slope.0)?, lines(|slope| &slope.1)?);
+    // `L⁻¹` moves by `−Λ L⁻¹`, with `Λ` the lower triangle of `L⁻¹ dG L⁻ᵀ` and half its diagonal.
+    let turned = moved.dot(&columns.t());
+    let upper = Array2::from_shape_fn((functions, functions), |(a, b)| match a.cmp(&b) {
+        std::cmp::Ordering::Less => turned[[a, b]],
+        std::cmp::Ordering::Equal => 0.5 * turned[[a, b]],
+        std::cmp::Ordering::Greater => 0.0,
+    });
+    let inverse = &whitener.inverse;
+    let bent = fast_atb(inverse, &fast_ab(&upper, inverse));
+    let gram = fast_atb(inverse, inverse) * outputs as f64 - &bent - &bent.t();
+    let columns = fast_atb(inverse, &columns);
+    let shape = (functions * outputs, columns.len() / (functions * outputs));
+    let columns = columns.to_shape(shape).map_err(|error| error.to_string())?.into_owned();
+    let scale = 2.0 * outputs as f64 * inverse.diag().mapv(f64::ln).sum();
+    Ok((Covariance::Probed { columns, gram }, values.iter().sum::<f64>() / count - scale))
 }
 
 /// How one row moves `log|H|`.
@@ -121,6 +262,21 @@ impl SaeSupportSparseTerm {
         at: &Linearized,
         lambda_smooth: &[f64],
     ) -> Result<SupportEvidence, String> {
+        let shape = (at.gram.nrows(), at.outputs);
+        let held = is_held(shape.0 * shape.1);
+        let starts = (0..if held { 0 } else { PROBES })
+            .map(|index| probe(shape, index))
+            .collect::<Vec<_>>();
+        self.evidence_from(at, lambda_smooth, &starts)
+    }
+
+    /// The evidence with `log|S|` from the vectors `starts`, or from `S` itself if there are none.
+    pub(super) fn evidence_from(
+        &self,
+        at: &Linearized,
+        lambda_smooth: &[f64],
+        starts: &[Array2<f64>],
+    ) -> Result<SupportEvidence, String> {
         let outputs = self.output_dim;
         let (inverses, row_log_dets): (Vec<_>, Vec<_>) = at
             .rows
@@ -129,20 +285,26 @@ impl SaeSupportSparseTerm {
             .collect::<Result<Vec<_>, String>>()?
             .into_iter()
             .unzip();
-        let mut border = at.reduced(&inverses, LinearRow::flat_coupling);
         // `S` is zero along an idle direction. With a curvature of one there it can be inverted.
         // That adds nothing to the logarithm, nor to a derivative, as no part of `H` moves there.
-        let idle = Modes::of(&at.gram, at.rows.len())?.zero_directions();
-        for direction in &idle {
-            for output in 0..outputs {
-                let every = outputs as isize;
-                let mut own = border.slice_mut(s![output..;every, output..;every]);
-                for (mut line, &value) in own.outer_iter_mut().zip(direction) {
-                    line.scaled_add(value, direction);
+        let directions = Modes::of(&at.gram, at.rows.len())?.zero_directions();
+        let idle = directions.len() * outputs;
+        let (covariance, reduced_log_det) = if starts.is_empty() {
+            let mut border = at.reduced(&inverses, LinearRow::flat_coupling);
+            for direction in &directions {
+                for output in 0..outputs {
+                    let every = outputs as isize;
+                    let mut own = border.slice_mut(s![output..;every, output..;every]);
+                    for (mut line, &value) in own.outer_iter_mut().zip(direction) {
+                        line.scaled_add(value, direction);
+                    }
                 }
             }
-        }
-        let (covariance, reduced_log_det) = invert(border)?;
+            let (inverse, log_det) = invert(border)?;
+            (Covariance::Held(inverse), log_det)
+        } else {
+            probed(at, &inverses, directions, starts)?
+        };
         let mut penalties = self
             .atoms
             .iter()
@@ -150,10 +312,7 @@ impl SaeSupportSparseTerm {
             .zip(lambda_smooth)
             .map(|((atom, (basis, _)), lambda)| {
                 let trace = |a: usize, b: usize| {
-                    let (a, b) = (outputs * (basis.start + a), outputs * (basis.start + b));
-                    (0..outputs)
-                        .map(|output| covariance[[a + output, b + output]])
-                        .sum::<f64>()
+                    covariance.by_gram(basis.start + a, basis.start + b, outputs)
                 };
                 let moved = atom
                     .smooth_penalty()
@@ -206,7 +365,7 @@ impl SaeSupportSparseTerm {
             t: coordinates.into(),
             beta,
         };
-        let hessian = ExactHessian::new(at)?;
+        let hessian = ExactHessian::new(at, starts.is_empty())?;
         let (_, factor) = hessian.damp(least_shift(), 0.0)?;
         let adjoint = factor.solve(&state)?;
         let gradient = at.gradient();
@@ -227,7 +386,7 @@ impl SaeSupportSparseTerm {
         Ok(SupportEvidence {
             row_log_det: row_log_dets.iter().sum(),
             reduced_log_det,
-            idle: idle.len() * outputs,
+            idle,
             penalties,
             priors,
             adjoint,
@@ -241,35 +400,23 @@ impl SaeSupportSparseTerm {
     }
 
     /// With `J` the derivative of the row's fit by its coordinates and `Φ` that by the decoders,
-    /// the row's part of `H` is `[J; Φ][J; Φ]ᵀ`, and `C = JΦᵀ`. `inverse` is `T⁻¹` and
-    /// `covariance` is `S⁻¹`.
+    /// the row's part of `H` is `[J; Φ][J; Φ]ᵀ`, and `C = JΦᵀ`. `inverse` is `T⁻¹`.
     fn row_slope(
         &self,
         row: &LinearRow,
         inverse: &Array2<f64>,
-        covariance: &Array2<f64>,
+        covariance: &Covariance,
     ) -> RowSlope {
         let outputs = self.output_dim;
         let solved = inverse.dot(&row.jacobian);
         // `ΦᵀS⁻¹` on each slot's decoder, and `ΦᵀS⁻¹Φ`.
         let mut spread = Array2::<f64>::zeros((outputs, outputs));
-        let reaches = row
-            .slots
-            .iter()
-            .map(|slot| {
-                let mut reach = Array2::<f64>::zeros((outputs, slot.phi.len() * outputs));
-                for other in &row.slots {
-                    let block = covariance.slice(s![other.decoder(outputs), slot.decoder(outputs)]);
-                    for (part, &phi) in block.axis_chunks_iter(Axis(0), outputs).zip(&other.phi) {
-                        reach.scaled_add(phi, &part);
-                    }
-                }
-                for (part, &phi) in reach.axis_chunks_iter(Axis(1), outputs).zip(&slot.phi) {
-                    spread.scaled_add(phi, &part);
-                }
-                reach
-            })
-            .collect::<Vec<_>>();
+        let reaches = covariance.reaches(row, outputs);
+        for (slot, reach) in row.slots.iter().zip(&reaches) {
+            for (part, &phi) in reach.axis_chunks_iter(Axis(1), outputs).zip(&slot.phi) {
+                spread.scaled_add(phi, &part);
+            }
+        }
         // `H⁻¹` on the coordinates, and `H⁻¹` times the fit's derivative there.
         let followed = solved.dot(&spread);
         let within = inverse + &followed.dot(&solved.t());
@@ -280,10 +427,13 @@ impl SaeSupportSparseTerm {
         for (slot, reach) in row.slots.iter().zip(&reaches) {
             let pull = pull.slice(s![slot.axes.clone(), ..]);
             // The same product for the decoders, summed over the outputs of each basis function.
-            let shared = reach
+            let mut shared = reach
                 .axis_chunks_iter(Axis(1), outputs)
                 .map(|part| (&part * &rest).sum())
                 .collect::<Array1<f64>>();
+            if let Some(bends) = covariance.bends(row, slot) {
+                shared += &bends;
+            }
             let bent = self.atoms[slot.atom].decoder_coefficients().dot(&pull.t());
             for (axis, coordinate) in slot.axes.clone().enumerate() {
                 let curve = slot.second_jet.slice(s![.., .., axis]);
