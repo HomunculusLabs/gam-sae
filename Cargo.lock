@@ -3606,7 +3606,9 @@ dependencies = [
 name = "gam-response"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "faer",
+ "gam",
  "gam-linalg",
  "gam-math",
  "gam-problem",
@@ -3614,8 +3616,12 @@ dependencies = [
  "gam-solve",
  "gam-terms",
  "ndarray 0.17.2",
+ "npyz 0.9.1",
  "rand 0.10.2",
+ "rand_distr 0.6.0",
  "rayon",
+ "serde_json",
+ "statrs 0.19.0",
 ]
 
 [[package]]
@@ -3661,7 +3667,6 @@ dependencies = [
  "gam-linalg-test-support",
  "gam-math",
  "gam-problem",
- "gam-response",
  "gam-runtime",
  "gam-solve",
  "gam-terms",
@@ -3675,7 +3680,6 @@ dependencies = [
  "serde",
  "serde_json",
  "statrs 0.19.0",
- "tempfile",
 ]
 
 [[package]]
@@ -3683,16 +3687,10 @@ name = "gam-sae-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "gam",
- "gam-math",
  "gam-sae",
  "ndarray 0.17.2",
  "npyz 0.9.1",
- "rand 0.10.2",
- "rand_distr 0.6.0",
- "rayon",
  "serde_json",
- "statrs 0.19.0",
  "tempfile",
 ]
 
@@ -3701,15 +3699,12 @@ name = "gam-sae-pyffi"
 version = "0.1.0"
 dependencies = [
  "gam",
- "gam-math",
- "gam-predict",
- "gam-runtime",
+ "gam-response",
  "gam-sae",
  "log",
  "ndarray 0.17.2",
  "numpy",
  "pyo3",
- "rayon",
  "serde",
  "serde_json",
 ]
