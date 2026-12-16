@@ -10,15 +10,15 @@
 //! the most rows have next to nothing. Which rows use a block at all is read from the lengths of
 //! their codes in it ([`users`]).
 
-use crate::dictionary::{self, Codes, Dictionary, DictionaryConfig, DictionaryFit, EMPTY};
+use crate::dictionary::{self, DictionaryConfig, DictionaryFit, EMPTY};
 use faer::Side;
 use gam_linalg::faer_ndarray::{FaerEigh, fast_ata};
 use gam_linalg::utils::splitmix64_hash;
-use ndarray::{Array1, Array2, ArrayView2, Axis, s};
+use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate, s};
 use rayon::prelude::*;
 
-/// Searches from different rows for each block of the start, of which the best end counts. More
-/// of them only take longer.
+/// Searches from different rows, of which the best end counts, and rounds of [`learn`] without
+/// success after which it ends. More of them only take longer.
 const SEARCHES: u64 = 8;
 
 /// Widths of the unused rows' codes that [`users`] starts from, each half the one before.
@@ -103,90 +103,74 @@ pub(super) fn route(
     Ok(routes)
 }
 
-/// Fit the dictionary of blocks to centred rows. Once it has settled, the block that the others
-/// could replace best is given up for the emptiest directions of what is left unexplained, as
-/// long as that explains more. Each block is tried before the fit ends.
+/// Fit the dictionary of blocks to centred rows.
+///
+/// Turns of coding and refitting end where some blocks share a shape and others hold parts of
+/// two. So once they have settled, as many blocks again start from what is left of badly
+/// explained rows, and all settle together. Then the blocks that the others could replace best
+/// go, half of the surplus at a time: two blocks on one shape can each be spared, but not both.
+/// This counts if it takes at least one block's even share of the error away. A shape that had
+/// no block of its own is worth that much, and less can be had by bending blocks towards shapes
+/// that rows hold beyond the `active` they may use.
 fn learn(rows: &Array2<f64>, config: &DictionaryConfig) -> Result<DictionaryFit, String> {
     let single = rows.mapv(|value| value as f32);
-    let b = config.block_size;
-    let (mut fit, mut margins) =
-        dictionary::settle(&single.view(), config, first_blocks(rows, &single, config)?)?;
+    let (blocks, b) = (config.blocks, config.block_size);
+    let settle = |atoms: Array2<f32>| {
+        let blocks = atoms.nrows() / b;
+        dictionary::settle(&single.view(), &DictionaryConfig { blocks, ..*config }, atoms)
+    };
+    let (mut fit, _) = settle(first_blocks(rows, config)?)?;
     let first = fit.explained_variance();
+    let room = (blocks * b).min(rows.nrows() - blocks * b);
     let (mut tried, mut failed) = (0_u64, 0);
-    while failed < config.blocks && fit.error > f64::from(f32::EPSILON) * fit.total {
+    while failed < SEARCHES && fit.error > f64::from(f32::EPSILON) * fit.total {
         tried += 1;
-        let left = unexplained(&single, &fit.dictionary, &fit.codes);
-        let white = whiten(&left, config.blocks * b)?;
-        if white.ncols() < b {
-            break;
-        }
+        let left = &single - &fit.dictionary.reconstruct(&fit.codes);
+        let losses = left.outer_iter().map(|row| f64::from(row.dot(&row))).collect::<Vec<_>>();
         let seed = splitmix64_hash(config.seed ^ splitmix64_hash(tried));
-        let directions = emptiest(&white, b, config.tolerance, 1, seed)?;
-        let mut order = (0..config.blocks).collect::<Vec<_>>();
-        order.sort_by(|&i, &j| margins[i].total_cmp(&margins[j]));
-        let place = order[failed] * b;
-        let mut atoms = fit.dictionary.atoms.clone();
-        atoms
-            .slice_mut(s![place..place + b, ..])
-            .assign(&image(&left, &white.dot(&directions))?);
-        let (other, others) = dictionary::settle(&single.view(), config, atoms)?;
-        if other.error < (1.0 - config.tolerance) * fit.error {
-            (fit, margins, failed) = (other, others, 0);
+        let from = dictionary::draw(&losses, room, seed);
+        let fresh = left.select(Axis(0), &from[..from.len() / b * b]);
+        let (mut other, mut margins) =
+            settle(concatenate![Axis(0), fit.dictionary.atoms, fresh])?;
+        while margins.len() > blocks {
+            let mut kept = (0..margins.len()).collect::<Vec<_>>();
+            kept.sort_by(|&i, &j| margins[j].total_cmp(&margins[i]));
+            kept.truncate(blocks + (margins.len() - blocks) / 2);
+            let kept = kept.iter().flat_map(|&block| block * b..(block + 1) * b);
+            let kept = kept.collect::<Vec<_>>();
+            (other, margins) = settle(other.dictionary.atoms.select(Axis(0), &kept))?;
+        }
+        if other.error < (1.0 - 1.0 / blocks as f64) * fit.error {
+            (fit, failed) = (other, 0);
         } else {
             failed += 1;
         }
     }
     log::info!(
-        "support seed: {} blocks of {b} explain {first:.4} of the variance, and {:.4} after \
-         {tried} exchanges were tried",
-        config.blocks,
+        "support seed: {blocks} blocks of {b} explain {first:.4} of the variance, and {:.4} \
+         after {tried} rounds of adding and removing blocks",
         fit.explained_variance()
     );
     Ok(fit)
 }
 
-/// Blocks to start the dictionary from. Each is looked for apart from the earlier ones; when
-/// these leave no room, the rest are looked for in what they leave unexplained. A block that is
-/// not found is zero.
-fn first_blocks(
-    rows: &Array2<f64>,
-    single: &Array2<f32>,
-    config: &DictionaryConfig,
-) -> Result<Array2<f32>, String> {
+/// Blocks to start the dictionary from, each looked for apart from the earlier ones. A block for
+/// which these leave no room is zero, and the dictionary starts it from rows.
+fn first_blocks(rows: &Array2<f64>, config: &DictionaryConfig) -> Result<Array2<f32>, String> {
     let (blocks, b) = (config.blocks, config.block_size);
     let mut atoms = Array2::<f32>::zeros((blocks * b, rows.ncols()));
-    let mut found = 0;
-    let mut left = rows.clone();
-    loop {
-        let mut white = whiten(&left, blocks * b)?;
+    let mut white = whiten(rows, blocks * b)?;
+    for (index, mut block) in atoms.axis_chunks_iter_mut(Axis(0), b).enumerate() {
         if white.ncols() < b {
-            return Ok(atoms);
+            break;
         }
-        while white.ncols() >= b {
-            let seed = splitmix64_hash(config.seed ^ splitmix64_hash(!(found as u64)));
-            let directions = emptiest(&white, b, config.tolerance, SEARCHES, seed)?;
-            atoms
-                .slice_mut(s![found * b..(found + 1) * b, ..])
-                .assign(&image(&left, &white.dot(&directions))?);
-            found += 1;
-            if found == blocks {
-                return Ok(atoms);
-            }
-            let (_, axes) = eigen(&directions.dot(&directions.t()))?;
-            white = white.dot(&axes.slice(s![.., ..white.ncols() - b]));
-        }
-        let dictionary = Dictionary {
-            mean: Array1::zeros(rows.ncols()),
-            atoms: atoms.slice(s![..found * b, ..]).to_owned(),
-            block_size: b,
-            active: config.active.min(found),
-        };
-        left = unexplained(single, &dictionary, &dictionary.encode(&single.view())?);
+        let seed = splitmix64_hash(config.seed ^ splitmix64_hash(!(index as u64)));
+        let directions = emptiest(&white, b, config.tolerance, seed)?;
+        block.assign(&image(rows, &white.dot(&directions))?);
+        let (_, axes) = eigen(&directions.dot(&directions.t()))?;
+        white = white.dot(&axes.slice(s![.., ..white.ncols() - b]));
     }
-}
-
-fn unexplained(rows: &Array2<f32>, dictionary: &Dictionary, codes: &Codes) -> Array2<f64> {
-    (rows - &dictionary.reconstruct(codes)).mapv(f64::from)
+    Ok(atoms)
 }
 
 /// The `width` orthonormal directions `W` of whitened rows `x` in which the most rows have next
@@ -197,17 +181,15 @@ fn unexplained(rows: &Array2<f32>, dictionary: &Dictionary, codes: &Codes) -> Ar
 /// direction is looked for first and then widened. It ends within one shape, while two
 /// directions looked for together can stay in one shape each.
 ///
-/// The best end of `searches` counts. A step that gains less than the share `tolerance` is the
-/// last.
+/// A step that gains less than the share `tolerance` is the last.
 fn emptiest(
     white: &Array2<f64>,
     width: usize,
     tolerance: f64,
-    searches: u64,
     seed: u64,
 ) -> Result<Array2<f64>, String> {
     let n = white.nrows();
-    let ends = (0..searches)
+    let ends = (0..SEARCHES)
         .into_par_iter()
         .map(|search| -> Result<(f64, Array2<f64>), String> {
             let hash = splitmix64_hash(seed ^ splitmix64_hash(search));
@@ -445,7 +427,8 @@ mod tests {
         }
     }
 
-    /// Twelve circles in eight columns, so that whitening cannot set them apart.
+    /// Twelve circles in eight columns, one in each row, and 24 in 16 columns, two in each. So
+    /// whitening cannot set them apart.
     #[test]
     fn more_circles_than_the_columns_have_room_for_get_an_atom_each() {
         for seed in 0..3 {
@@ -454,7 +437,18 @@ mod tests {
             let rows = circles(&mut random, 8, 12, &held);
             let routes = route(rows.view(), 12, 2, 1, seed).expect("routes");
             // Planes that nearly cross share the rows at the crossing.
-            check(&format!("seed {seed}"), &routes, 12, &held, 0.05);
+            check(&format!("one of 12, seed {seed}"), &routes, 12, &held, 0.05);
+
+            let held = (0..2000)
+                .map(|_| {
+                    let first = random.below(24);
+                    vec![first, (first + 1 + random.below(23)) % 24]
+                })
+                .collect::<Vec<_>>();
+            let rows = circles(&mut random, 16, 24, &held);
+            let routes = route(rows.view(), 24, 2, 2, seed).expect("routes");
+            // Even on the true planes one circle in six is explained as well by others.
+            check(&format!("two of 24, seed {seed}"), &routes, 24, &held, 0.5);
         }
     }
 

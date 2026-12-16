@@ -27,7 +27,7 @@ mod pursuit;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use fit::settle;
+pub(crate) use fit::{draw, settle};
 pub use fit::{DictionaryConfig, DictionaryFit, fit};
 
 use crate::rows::Rows;

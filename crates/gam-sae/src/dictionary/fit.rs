@@ -392,7 +392,7 @@ fn orthonormalize(atoms: &mut ArrayViewMut2<'_, f32>, r: usize, others: Range<us
 }
 
 /// `count` different rows, drawn with chances in proportion to their losses.
-fn draw(losses: &[f64], count: usize, seed: u64) -> Vec<usize> {
+pub(crate) fn draw(losses: &[f64], count: usize, seed: u64) -> Vec<usize> {
     let mut keys: Vec<(f64, usize)> = losses
         .par_iter()
         .enumerate()
