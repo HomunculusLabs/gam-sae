@@ -6,6 +6,11 @@
 //! two are cheap but cannot move along a direction that couples the two, so on their own they
 //! crawl. The step is damped only by curvature its last model turned out to lack. At a minimum
 //! the rows may exchange atoms, and the solve goes on if one does.
+//!
+//! Where the data far outweigh priors and penalties, some directions hardly curve against the
+//! others, and a damped step would crawl along them. Turning a closed curve is one. It changes
+//! only the priors on its angles, so the best turn is known. The others are left in one leap, or
+//! not at all if that is worth nothing.
 
 use super::exact_arrow::{ExactHessian, FallingDirection, is_held, least_shift};
 use super::linearized::Modes;
@@ -74,7 +79,8 @@ impl SaeSupportSparseTerm {
     /// promises a decrease the objective can show. So the report's step bounds what is left.
     ///
     /// The loop ends: every round lowers the objective by more than its rounding, or halves the
-    /// last step.
+    /// last step. Along directions that the exact Hessian cannot tell from symmetries, what is
+    /// left may be worth `tolerance` of the objective.
     pub fn solve_fixed_point(
         &mut self,
         target: ArrayView2<'_, f64>,
@@ -105,6 +111,7 @@ impl SaeSupportSparseTerm {
             self.solve_decoders(&problem)?;
             self.solve_coordinates(target, ard_precisions)?;
             let objective = self.objective(&problem)?;
+            let objective = self.turn(&problem, objective)?;
             let Some(newton_displacement) = self.newton_round(&problem, objective, &mut damping)?
             else {
                 continue;
@@ -225,6 +232,50 @@ impl SaeSupportSparseTerm {
         self.penalized_objective(problem.target, problem.lambda_smooth, problem.ard_precisions)
     }
 
+    /// Turn every periodic axis to where the priors on its angles want it, and return the
+    /// objective there. A closed curve is the same from any starting angle, so its decoder follows
+    /// and the data see nothing.
+    fn turn(&mut self, problem: &Problem<'_>, objective: f64) -> Result<f64, String> {
+        let mut promised = 0.0;
+        let mut turns = Vec::with_capacity(self.k_atoms());
+        for (atom, precisions) in problem.ard_precisions.iter().enumerate() {
+            let axes = self.atom_ard_axis_periods(atom).iter().zip(precisions).enumerate();
+            let axes = axes.map(|(axis, (period, &precision))| match period {
+                Some(period) if precision > 0.0 => {
+                    let rate = std::f64::consts::TAU / period;
+                    let (mut sin, mut cos) = (0.0_f64, 0.0_f64);
+                    for &(row, slot) in &self.atom_rows[atom] {
+                        let angle = rate * self.assignment.coords_for_slot(row, slot)[axis];
+                        sin += angle.sin();
+                        cos += angle.cos();
+                    }
+                    promised += precision / (rate * rate) * (sin.hypot(cos) - cos);
+                    sin.atan2(cos) / rate
+                }
+                _ => 0.0,
+            });
+            turns.push(axes.collect::<Vec<_>>());
+        }
+        let resolution = self.objective_descent_resolution(objective);
+        if !(promised > resolution) {
+            return Ok(objective);
+        }
+        let state = self.state();
+        let step = SaeArrowVector {
+            t: (0..self.n_obs())
+                .flat_map(|row| self.assignment.support_indices(row))
+                .flat_map(|&atom| turns[atom as usize].iter().copied())
+                .collect(),
+            beta: Array1::zeros(state.decoders.iter().map(|decoder| decoder.len()).sum::<usize>()),
+        };
+        let reached = self.try_step(problem, &state, &step, objective, promised);
+        if objective - reached > resolution {
+            return Ok(reached);
+        }
+        self.move_from(&state, &step, 0.0)?;
+        Ok(objective)
+    }
+
     /// Take one step on coordinates and decoders together, and return it if it was the last. A
     /// last step that is longer than the tolerance is not taken: no decrease shows along it.
     fn newton_round(
@@ -260,22 +311,59 @@ impl SaeSupportSparseTerm {
                 }
             }
             let exact = shift == least_shift();
-            let step = if exact {
+            let mut step = if exact {
                 factor.solve(&gradient)?
             } else {
                 factor.shifted_solve(&gradient)?
             };
+            let mut applied = hessian.apply(&step);
+            // Whether a step takes most of the slope along it away, as a Newton step does.
+            let levels = |step: &SaeArrowVector, applied: &SaeArrowVector| {
+                sae_inner(step, applied) >= 0.5 * sae_inner(&gradient, step).abs()
+            };
+            let mut ends = false;
+            if exact && !levels(&step, &applied) {
+                // Most of what is left lies along directions that curve less than the shift, and
+                // of the way to go there the solve finds next to nothing. The shifted step points
+                // along them, and its own curvature tells how far the slope goes on.
+                let mut leap = factor.shifted_solve(&gradient)?;
+                let bend = sae_inner(&leap, &hessian.apply(&leap));
+                let slope = sae_inner(&gradient, &leap);
+                let reach = if bend > 0.0 { slope / bend } else { 1.0 };
+                let worth = reach * (slope - 0.5 * reach * bend);
+                if worth > problem.tolerance * objective.abs() {
+                    leap.t *= reach;
+                    leap.beta *= reach;
+                    let reached = self.try_step(problem, &state, &leap, objective, worth);
+                    if objective - reached > resolution {
+                        log::debug!(
+                            "support leap: promised {worth:.3e}, reached {reached:.9e} from \
+                             {objective:.9e}"
+                        );
+                        damping.lacking = 0.0;
+                        damping.unmeasured = f64::INFINITY;
+                        return Ok(None);
+                    }
+                } else {
+                    // The evidence, too, takes the fit to stay where it is along them.
+                    step = factor.solve(&applied)?;
+                    applied = hessian.apply(&step);
+                    ends = !levels(&step, &applied);
+                }
+            }
             let length = largest(&step);
-            let promised =
-                sae_inner(&gradient, &step) - 0.5 * sae_inner(&step, &hessian.apply(&step));
+            let promised = sae_inner(&gradient, &step) - 0.5 * sae_inner(&step, &applied);
             if !promised.is_finite() {
                 return Err("the Newton step of the support term is not finite".to_string());
+            }
+            if ends {
+                break (step, true);
             }
             let shows = promised > resolution;
             // Near a minimum the decrease no longer shows, but a Newton step still contracts.
             let contracts = exact && length <= 0.5 * damping.unmeasured;
             if (shows || contracts) && !(exact && length <= bound) {
-                let reached = self.try_step(problem, &state, &step);
+                let reached = self.try_step(problem, &state, &step, objective, promised);
                 log::debug!(
                     "support Newton step: shift {shift:.2e}, length {length:.3e}, promised \
                      {promised:.3e}, reached {reached:.9e} from {objective:.9e}"
@@ -324,17 +412,43 @@ impl SaeSupportSparseTerm {
         }))
     }
 
-    /// The objective at `state − step`, with the decoders solved for once more: a fit that moves
-    /// along a valley needs decoders that follow the coordinates' new places, not their tangent.
-    /// Infinite where the step leaves nothing that can be evaluated.
-    fn try_step(&mut self, problem: &Problem<'_>, state: &State, step: &SaeArrowVector) -> f64 {
-        self.move_from(state, step, -1.0)
-            .and_then(|()| self.solve_decoders(problem))
-            .and_then(|()| self.objective(problem))
-            .unwrap_or_else(|error| {
-                log::debug!("support Newton step: {error}");
-                f64::INFINITY
-            })
+    /// The objective after `state − step`, which the step's model puts `promised` below
+    /// `objective`. Infinite where the step leaves nothing that can be evaluated.
+    ///
+    /// A fit that moves along a valley needs decoders that follow the coordinates' new places, not
+    /// their tangent. In a curved valley the coordinates must follow in turn. So a step that falls
+    /// short of most of its promise has both solved for again, while that makes up for most of it.
+    fn try_step(
+        &mut self,
+        problem: &Problem<'_>,
+        state: &State,
+        step: &SaeArrowVector,
+        objective: f64,
+        promised: f64,
+    ) -> f64 {
+        let resolution = self.objective_descent_resolution(objective);
+        let mut follow = || {
+            self.move_from(state, step, -1.0)?;
+            self.solve_decoders(problem)?;
+            let mut reached = self.objective(problem)?;
+            let mut missing = reached - (objective - promised);
+            while missing > 0.5 * promised.max(0.0) {
+                self.solve_coordinates(problem.target, problem.ard_precisions)?;
+                self.solve_decoders(problem)?;
+                let next = self.objective(problem)?;
+                let gained = reached - next;
+                reached = next;
+                missing -= gained;
+                if !(gained > resolution && gained >= 0.5 * missing) {
+                    break;
+                }
+            }
+            Ok::<_, String>(reached)
+        };
+        follow().unwrap_or_else(|error| {
+            log::debug!("support Newton step: {error}");
+            f64::INFINITY
+        })
     }
 
     /// Move along a direction of falling curvature. Its sign means nothing, so both are tried,

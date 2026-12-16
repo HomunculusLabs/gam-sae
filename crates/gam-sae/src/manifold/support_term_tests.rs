@@ -648,6 +648,66 @@ fn fixed_point_does_not_crawl_along_an_orbit_2576() {
     );
 }
 
+/// A circle a thousand or more times larger than the noise, drawn with two harmonics. Against the
+/// data, neither the turn of its angles nor a change of their spacing that the second harmonic
+/// follows curves the objective by more than a billionth. The fit must reach the minimum all the
+/// same, from any turn, and soon. Newton steps alone took over 5000 rounds for the smaller one,
+/// and stopped short of the minimum for the larger. The minima are those of a separate program.
+#[test]
+fn fixed_point_reaches_the_minimum_where_data_outweigh_the_priors() {
+    use std::f64::consts::TAU;
+    let rows = 48usize;
+    let planted = |row: usize| {
+        let even = row as f64 / rows as f64;
+        even + 0.2 * (TAU * even + 1.0).sin() / TAU + 0.21
+    };
+    for (radius, lambda, minimum) in [(1.0e3, 1.0e-5, 34.988173), (1.0e4, 1.0e-7, 35.047203)] {
+        for turn in [0.07, 0.4] {
+            let evaluator: Arc<dyn SaeBasisSecondJet> =
+                Arc::new(PeriodicHarmonicEvaluator::new(5).expect("periodic"));
+            let circle = atom(
+                "circle",
+                SaeAtomBasisKind::Periodic,
+                1,
+                evaluator,
+                &[0.0],
+                Array2::zeros((5, 3)),
+            );
+            let state = SaeAssignmentState::from_topk_support_heterogeneous(
+                rows,
+                1,
+                1,
+                vec![SaeAssignmentAtomSpec {
+                    latent_dim: 1,
+                    manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
+                    retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+                }],
+                vec![vec![0]; rows],
+                (0..rows)
+                    .map(|row| vec![planted(row) + turn + 1.0e-3 * (1.7 * row as f64).sin()])
+                    .collect(),
+            )
+            .expect("state");
+            let mut term = SaeSupportSparseTerm::new(vec![circle], state).expect("term");
+            let target = Array2::from_shape_fn((rows, 3), |(row, column)| match column {
+                0 => radius * (TAU * planted(row)).cos(),
+                1 => radius * (TAU * planted(row)).sin(),
+                _ => 1.0 - 2.0 * (row % 2) as f64,
+            });
+            let tolerance = term.fixed_point_tolerance();
+            let report = term
+                .solve_fixed_point(target.view(), &[lambda], &[vec![1.0]], tolerance)
+                .expect("the circle is fitted");
+            assert!(
+                report.iterations < 100 && (report.objective - minimum).abs() < 1.0e-5,
+                "radius {radius}, turn {turn}: {:.7} after {} rounds",
+                report.objective,
+                report.iterations,
+            );
+        }
+    }
+}
+
 /// #2576 — certification never skips the curvature audit. One degree-1 patch atom
 /// `f(t) = β₀ + β₁t` (penalty `S = I`, `λ = 1`, ARD precision `α = 1`) with a zero
 /// decoder sits at `t = 0` on each of `n = 512` rows, against the balanced target
