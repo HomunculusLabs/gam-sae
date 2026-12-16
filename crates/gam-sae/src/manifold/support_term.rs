@@ -10,13 +10,15 @@ use crate::assignment::AssignmentMode;
 use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
 use gam_linalg::anderson::AndersonAccelerator;
 use gam_math::sparse_grid::CompensatedSum;
-use gam_solve::arrow_schur::reduced_schur_inverse_apply;
 use ndarray::{Array1, Array2, ArrayView2};
 use rayon::prelude::*;
 use std::ops::Range;
 use std::sync::Arc;
 
 use super::*;
+
+#[path = "support_exact_arrow.rs"]
+mod exact_arrow;
 
 /// Rows per rayon task in the read-only active-set passes (#2575).
 ///
@@ -921,109 +923,19 @@ pub(crate) struct SupportArdLogdetChannels {
     pub(crate) reduced_log_det_probe_samples: Option<Array2<f64>>,
 }
 
-/// Dense representation of the exact/majorized stationarity pencil on the
-/// small-problem lane.  `generalized_vectors` are B-orthonormal columns:
-/// `A v_j = mu_j B v_j` and `v_j^T B v_j = 1`.
-struct SupportOuterDensePencil {
-    exact: Array2<f64>,
-    majorizer_eigenvectors: Array2<f64>,
-    majorizer_stiffness: Array1<f64>,
-    curvatures: Array1<f64>,
-    generalized_vectors: Array2<f64>,
-    minimum_backward_error: f64,
-}
-
+/// A direction along which the exact Hessian curves down, of unit length in the metric of
+/// [`exact_arrow`].
+#[derive(Debug)]
 struct SupportNegativeCurvatureMode {
     curvature: f64,
-    backward_error: f64,
+    /// Curvatures closer to zero than this are not resolved.
+    resolution: f64,
     direction: SaeArrowVector,
 }
 
-/// The dimensionless resolution of a generalized curvature of the dense support
-/// pencil `(A, B)`: `√ε`, the smallest relative change an f64 assembly of either
-/// matrix resolves. The saddle classifier refuses no mode at or above
-/// `−max(√ε, backward error)`, the pseudoinverse drops every mode at or below
-/// `max(√ε, backward error)`, and the positive-definite certificate that spares
-/// the classifier its eigensystems certifies at half of it.
+/// The smallest relative change of the exact Hessian that its assembly in f64 resolves.
 fn support_outer_curvature_floor() -> f64 {
     f64::EPSILON.sqrt()
-}
-
-/// A certificate that `A − τ·B` is positive definite ([`certify_shifted_pd`]).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CertifiedShiftedPd {
-    pub(crate) dim: usize,
-    pub(crate) tau: f64,
-    /// Rounding band, in the units of the scaled matrix, that the factorization
-    /// was taken against.
-    pub(crate) delta: f64,
-    /// How `delta` was derived.
-    pub(crate) band: BandProvenance,
-}
-
-/// The derivation behind a [`CertifiedShiftedPd`]'s rounding band.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum BandProvenance {
-    /// One dense diagonally scaled Cholesky: `δ = (3n² + n + 2)·ε·‖S₀‖_F`, with
-    /// `scaled_frobenius = ‖S₀‖_F`.
-    Dense { scaled_frobenius: f64 },
-}
-
-/// Why [`certify_shifted_pd`] did not certify `A − τ·B ≻ 0`.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ShiftedPdRefusal {
-    /// `A` and `B` are not square matrices of one size.
-    ShapeMismatch {
-        a: (usize, usize),
-        b: (usize, usize),
-    },
-    /// `τ` or an entry of `A − τ·B` is not finite.
-    NonFinite,
-    /// A diagonal entry of `A − τ·B` is not positive, so that matrix is not
-    /// positive definite.
-    NonPositiveDiagonal { index: usize, value: f64 },
-    /// The Cholesky factorization of `S₀ − δ·I` did not complete: `A − τ·B` is
-    /// not certified at this band, which does not say it is indefinite. `pivot`
-    /// is the index of the non-positive pivot the factorization stopped at, when
-    /// the factorization reports one.
-    CholeskyFailed { delta: f64, pivot: Option<usize> },
-}
-
-/// Certify that the dense symmetric `A − τ·B` is positive definite, for any sign
-/// of `τ`.
-///
-/// Let `M = A − τ·B` and `D = diag(M)`. A non-positive diagonal entry refutes
-/// positive definiteness outright. Otherwise `S₀ = D^{-1/2}·M·D^{-1/2}` has a unit
-/// diagonal, and a diagonal congruence preserves inertia, so `M ≻ 0` iff `S₀ ≻ 0`.
-/// Forming `S₀` in f64 moves each entry by at most `2ε` of itself.
-///
-/// A Cholesky factorization of `S` that runs to completion computes `RᵀR = S + ΔS`
-/// with `|ΔS| ≤ γ_{3n+1}·|Rᵀ|·|R|` (Higham, *Accuracy and Stability of Numerical
-/// Algorithms*, 2nd ed., Theorem 10.5), so to first order `‖ΔS‖₂ ≤ (3n + 1)·n·ε·‖S‖₂`.
-/// The factorization is applied to `S₀ − δ·I` with `δ = (3n² + n + 2)·ε·‖S₀‖_F`,
-/// which bounds both that backward error and the scaling error because
-/// `‖S₀‖₂ ≤ ‖S₀‖_F`. If it completes, `S₀ − δ·I + E ≻ 0` for some `‖E‖₂ ≤ δ`, so
-/// `λ_min(S₀) > 0` and `M ≻ 0`. Any failure is a refusal and never a claim of
-/// indefiniteness, so a caller falls back to an exact decision. The band is the
-/// bound, not a tuned margin.
-pub(crate) fn certify_shifted_pd(
-    a: ArrayView2<'_, f64>,
-    b: ArrayView2<'_, f64>,
-    tau: f64,
-) -> Result<CertifiedShiftedPd, ShiftedPdRefusal> {
-    let dim = a.nrows();
-    if a.dim() != (dim, dim) || b.dim() != (dim, dim) {
-        return Err(ShiftedPdRefusal::ShapeMismatch {
-            a: a.dim(),
-            b: b.dim(),
-        });
-    }
-    if !tau.is_finite() {
-        return Err(ShiftedPdRefusal::NonFinite);
-    }
-    let mut scaled = a.to_owned();
-    scaled.scaled_add(-tau, &b);
-    certify_formed_shifted_pd(scaled, tau)
 }
 
 /// Whether a harmonic roughness Gram on `[1, sin ω₁t, cos ω₁t, …]` commutes exactly with
@@ -1038,53 +950,6 @@ fn support_penalty_commutes_with_harmonic_rotations(penalty: &Array2<f64>, basis
             (0..basis_size).all(|j| i == j || penalty[[i, j]] == 0.0)
                 && (i == 0 || penalty[[i, i]].to_bits() == penalty[[partner(i), partner(i)]].to_bits())
         })
-}
-
-/// The factorization [`certify_shifted_pd`] documents, on an already formed `A − τ·B`.
-fn certify_formed_shifted_pd(
-    mut scaled: Array2<f64>,
-    tau: f64,
-) -> Result<CertifiedShiftedPd, ShiftedPdRefusal> {
-    let dim = scaled.nrows();
-    if scaled.iter().any(|value| !value.is_finite()) {
-        return Err(ShiftedPdRefusal::NonFinite);
-    }
-    let mut inverse_root = Vec::with_capacity(dim);
-    for index in 0..dim {
-        let value = scaled[[index, index]];
-        if !(value > 0.0) {
-            return Err(ShiftedPdRefusal::NonPositiveDiagonal { index, value });
-        }
-        inverse_root.push(value.sqrt().recip());
-    }
-    for row in 0..dim {
-        for column in 0..dim {
-            scaled[[row, column]] *= inverse_root[row] * inverse_root[column];
-        }
-    }
-    let scaled_frobenius = scaled.iter().map(|value| value * value).sum::<f64>().sqrt();
-    let n = dim as f64;
-    let delta = (3.0 * n * n + n + 2.0) * f64::EPSILON * scaled_frobenius;
-    for index in 0..dim {
-        scaled[[index, index]] -= delta;
-    }
-    match scaled.cholesky(Side::Lower) {
-        Ok(_) => Ok(CertifiedShiftedPd {
-            dim,
-            tau,
-            delta,
-            band: BandProvenance::Dense { scaled_frobenius },
-        }),
-        Err(error) => Err(ShiftedPdRefusal::CholeskyFailed {
-            delta,
-            pivot: match error {
-                gam_linalg::faer_ndarray::FaerLinalgError::Cholesky(
-                    faer::linalg::solvers::LltError::NonPositivePivot { index },
-                ) => Some(index),
-                _ => None,
-            },
-        }),
-    }
 }
 
 fn support_arrow_cross_forward(
@@ -1193,119 +1058,6 @@ fn support_arrow_majorizer_apply(
         t: out_t,
         beta: out_beta,
     })
-}
-
-/// Application of the majorizer inverse used as the flexible-GMRES
-/// preconditioner.
-///
-/// The reduced solve is conjugate gradients on the SPD reduced Schur, capped at its
-/// algebraic dimension `k`. Flexible GMRES admits a different preconditioner at
-/// every Arnoldi direction and certifies the physical residual `‖rhs − A x‖`
-/// itself, so a CG iterate that has not reached the `sqrt(eps)` floor within `k`
-/// directions is still a legitimate `P_j(v_j)`; only the iteration count of the
-/// outer solve depends on how good it is. Refusing that iterate ended the whole
-/// outer evaluation on exactly the narrow, ill-conditioned borders where
-/// finite-precision CG needs more than `k` directions: the exact-arithmetic
-/// termination premise #2576 corrected for the rational log-det surrogate. A
-/// breakdown is still refused.
-fn support_arrow_majorizer_inverse(
-    system: &ArrowSchurSystem,
-    factors: &ArrowFactorSlab,
-    rhs: &SaeArrowVector,
-    exact_reduced_inverse: Option<&[Array1<f64>]>,
-) -> Result<SaeArrowVector, String> {
-    let backend = CpuBatchedBlockSolver;
-    let coordinate_dim = *system.row_offsets.last().unwrap_or(&0);
-    let mut latent_forward = Array1::<f64>::zeros(coordinate_dim);
-    let mut eliminated = Array1::<f64>::zeros(system.k);
-    for row in 0..system.rows.len() {
-        let start = system.row_offsets[row];
-        let end = system.row_offsets[row + 1];
-        let solved =
-            backend.solve_block_vector(factors.factor(row), rhs.t.slice(ndarray::s![start..end]));
-        latent_forward
-            .slice_mut(ndarray::s![start..end])
-            .assign(&solved);
-        support_arrow_cross_transpose_add(system, row, solved.view(), &mut eliminated)?;
-    }
-    let reduced_rhs = &rhs.beta - &eliminated;
-    let solved_beta = if system.k == 0 {
-        Array1::<f64>::zeros(0)
-    } else if let Some(vectors) = exact_reduced_inverse {
-        // #2576: a dense-spectrum evidence bundle spans the inverse of the reduced Schur
-        // the evidence priced, so the reduced solve is one fold over its vectors, not a
-        // √ε CG. Where that evidence pinned a numerically null direction at unit
-        // stiffness, the fold applies the same pin; flexible GMRES admits either.
-        exact_reduced_inverse_apply(vectors, &reduced_rhs)
-    } else {
-        let tolerance = f64::EPSILON.sqrt();
-        let (solved, report) = reduced_schur_inverse_apply(
-            system,
-            factors,
-            0.0,
-            &backend,
-            None,
-            None,
-            &reduced_rhs,
-            None,
-            tolerance,
-            system.k,
-        )
-        .ok_or_else(|| {
-            format!(
-                "support outer differential: reduced-Schur preconditioner broke down at dimension {}",
-                system.k
-            )
-        })?;
-        if !report.converged() {
-            log::trace!(
-                "support outer differential: reduced-Schur preconditioner iterate at relative \
-                 residual {:.3e} (floor {:.3e}) after its {}-direction span; flexible GMRES \
-                 certifies the physical residual",
-                report.relative_residual,
-                report.tolerance,
-                system.k,
-            );
-        }
-        solved
-    };
-    let mut solved_t = latent_forward;
-    for row in 0..system.rows.len() {
-        let start = system.row_offsets[row];
-        let end = system.row_offsets[row + 1];
-        let cross = support_arrow_cross_forward(system, row, solved_beta.view())?;
-        let correction = backend.solve_block_vector(factors.factor(row), cross.view());
-        solved_t
-            .slice_mut(ndarray::s![start..end])
-            .scaled_add(-1.0, &correction);
-    }
-    Ok(SaeArrowVector {
-        t: solved_t,
-        beta: solved_beta,
-    })
-}
-
-/// #2576: `S⁻¹ r` off a derivative bundle that spans the reduced Schur's inverse
-/// exactly, `(1/k) Σ_i x_i (x_iᵀ r)` with `x_i = √(k/λ_i)·v_i` over the complete dense
-/// spectrum. The vectors fold over the length-only tree, so the result does not
-/// depend on thread count.
-fn exact_reduced_inverse_apply(vectors: &[Array1<f64>], rhs: &Array1<f64>) -> Array1<f64> {
-    let scale = 1.0 / vectors.len() as f64;
-    gam_linalg::pairwise_reduce::par_deterministic_block_fold(
-        vectors.len(),
-        |range: core::ops::Range<usize>| {
-            let mut partial = Array1::<f64>::zeros(rhs.len());
-            for vector in &vectors[range] {
-                partial.scaled_add(scale * vector.dot(rhs), vector);
-            }
-            partial
-        },
-        |mut left: Array1<f64>, right: Array1<f64>| {
-            left += &right;
-            left
-        },
-    )
-    .unwrap_or_else(|| Array1::<f64>::zeros(rhs.len()))
 }
 
 impl SaeSupportSparseTerm {
@@ -3456,87 +3208,6 @@ impl SaeSupportSparseTerm {
         slot.prior_hessian_remainder[[axis_a, axis_b]] - residual_second
     }
 
-    /// Row factors of the preconditioner for the solves against the exact `A`: the
-    /// Newton displacement (#2933 F08) and the reduced-logdet adjoint. Each row block
-    /// is the majorizer block `B_i` plus the positive part of the exact block's excess
-    /// over it, `B_i + (A_i − B_i)_+` ([`Self::support_exact_a_preconditioner_rows`]).
-    fn support_exact_a_preconditioner(
-        &self,
-        system: &ArrowSchurSystem,
-        rows: &[SupportOuterDifferentialRow],
-    ) -> Result<ArrowFactorSlab, String> {
-        let preconditioner_rows = self.support_exact_a_preconditioner_rows(system, rows)?;
-        CpuBatchedBlockSolver
-            .factor_blocks(&preconditioner_rows, 0.0, system.d, true)
-            .map_err(|error| format!("support exact-A preconditioner row factorization: {error}"))
-    }
-
-    /// `B_i + (A_i − B_i)_+` for every row block.
-    ///
-    /// `B` majorizes the prior's signed curvature, not the residual curvature
-    /// `−Σ_p r_p ∂²f_p` that `A` adds, which is positive wherever the decoder curves
-    /// toward the row's residual. Where a coordinate's decoder tangent vanishes and
-    /// its periodic prior sits at the antipode, `B_i` keeps no curvature while `A_i`
-    /// does. On the two-circle Tier-2 witness one row had `B_i = 5.8e-14` against
-    /// `A_i = 12.4` (lane probe 1249076), so `B⁻¹` amplified that coordinate by
-    /// 7.65e13 and flexible GMRES could not represent the gradient in the span it
-    /// built. `B_i + (A_i − B_i)_+` majorizes `A_i`, equals `B_i` wherever `B_i`
-    /// already does, and is positive definite wherever `A_i` has positive curvature.
-    /// It changes how fast the solve converges, never what it certifies: flexible
-    /// GMRES certifies the physical residual `‖rhs − AΔ‖`.
-    fn support_exact_a_preconditioner_rows(
-        &self,
-        system: &ArrowSchurSystem,
-        rows: &[SupportOuterDifferentialRow],
-    ) -> Result<Vec<ArrowRowBlock>, String> {
-        if rows.len() != system.rows.len() {
-            return Err(format!(
-                "support Newton preconditioner: {} differential rows for {} system rows",
-                rows.len(),
-                system.rows.len()
-            ));
-        }
-        system
-            .rows
-            .iter()
-            .zip(rows)
-            .map(|(block, row)| {
-                let q = block.htt.nrows();
-                let mut excess = Array2::<f64>::zeros((q, q));
-                for slot in &row.slots {
-                    let offset = slot.coordinate_offset;
-                    let d = self.atoms[slot.atom].latent_dim();
-                    for axis_a in 0..d {
-                        for axis_b in 0..d {
-                            excess[[offset + axis_a, offset + axis_b]] +=
-                                self.exact_coordinate_excess(row, slot, axis_a, axis_b);
-                        }
-                    }
-                }
-                let symmetric = (&excess + &excess.t()) * 0.5;
-                let (values, vectors) = symmetric.eigh(Side::Lower).map_err(|error| {
-                    format!("support Newton preconditioner: row excess eigendecomposition: {error}")
-                })?;
-                let mut htt = block.htt.clone();
-                for (index, &value) in values.iter().enumerate() {
-                    if value > 0.0 {
-                        let direction = vectors.column(index);
-                        for left in 0..q {
-                            for right in 0..q {
-                                htt[[left, right]] += value * direction[left] * direction[right];
-                            }
-                        }
-                    }
-                }
-                Ok(ArrowRowBlock {
-                    htt,
-                    htbeta: Array2::<f64>::zeros((q, 0)),
-                    gt: Array1::<f64>::zeros(q),
-                })
-            })
-            .collect()
-    }
-
     fn support_outer_exact_hessian_apply(
         &self,
         system: &ArrowSchurSystem,
@@ -3587,482 +3258,6 @@ impl SaeSupportSparseTerm {
             }
         }
         Ok(out)
-    }
-
-    /// The symmetrized dense exact Hessian `A` and majorizer `B` of the support
-    /// stationarity pencil. Every dense consumer reads the pencil through this seam.
-    ///
-    /// #2576: assembled from the arrow's blocks, not probed column by column. A column
-    /// probe applies both operators to a unit vector, so each of the `dim` columns paid a
-    /// full pass over every row and over the whole `H_ββ` operator, twice. At 3000x48
-    /// (`dim` 19680) job 1190710's stack samples of its 12-14 min terminal certificates sat
-    /// in that probe loop. Here each entry is the one term its probe reads,
-    /// accumulated in the order the probe's sums take it:
-    /// - `H_ββ` from the installed penalty operator's `to_dense`, the operator
-    ///   `assemble_arrow_schur` installs in lock-step with `hbb_matvec`;
-    /// - each row's `H_tt`, and its `H_tβ` row from the same transpose apply the probe of
-    ///   that coordinate reads;
-    /// - the exact residual corrections of `support_outer_exact_hessian_apply`, row-local.
-    /// The matrices are the probe's bit for bit
-    /// (`dense_pencil_assembly_is_its_column_probes_2576`).
-    fn support_outer_dense_hessian_matrices(
-        &self,
-        system: &ArrowSchurSystem,
-        rows: &[SupportOuterDifferentialRow],
-        t_len: usize,
-        beta_len: usize,
-    ) -> Result<(Array2<f64>, Array2<f64>), String> {
-        let dim = t_len
-            .checked_add(beta_len)
-            .ok_or_else(|| "support outer Hessian-pencil dimension overflow".to_string())?;
-        if dim == 0 {
-            return Err("support outer Hessian pencil has zero dimension".to_string());
-        }
-        if rows.len() != system.rows.len()
-            || *system.row_offsets.last().unwrap_or(&0) != t_len
-            || system.k != beta_len
-        {
-            return Err(format!(
-                "support outer Hessian pencil: {} differential rows, coordinate length {t_len} and \
-                 beta length {beta_len} do not describe the arrow system ({} rows, {}, {})",
-                rows.len(),
-                system.rows.len(),
-                system.row_offsets.last().unwrap_or(&0),
-                system.k,
-            ));
-        }
-        let hbb = match (system.hbb_matvec.as_ref(), system.penalty_op.as_ref()) {
-            (Some(_), Some(operator)) => operator.to_dense(),
-            (Some(_), None) => {
-                return Err(
-                    "support outer Hessian pencil: H_betabeta operator installed without its \
-                     penalty operator"
-                        .to_string(),
-                );
-            }
-            (None, _) if system.hbb.dim() == (beta_len, beta_len) => system.hbb.clone(),
-            (None, _) => {
-                return Err(format!(
-                    "support outer Hessian pencil: H_betabeta shape {:?} != ({beta_len}, \
-                     {beta_len}) and no operator is installed",
-                    system.hbb.dim(),
-                ));
-            }
-        };
-        if hbb.dim() != (beta_len, beta_len) {
-            return Err(format!(
-                "support outer Hessian pencil: dense H_betabeta shape {:?} != ({beta_len}, \
-                 {beta_len})",
-                hbb.dim(),
-            ));
-        }
-        let mut majorizer = Array2::<f64>::zeros((dim, dim));
-        majorizer
-            .slice_mut(ndarray::s![t_len.., t_len..])
-            .assign(&hbb);
-        drop(hbb);
-        let mut cross = Array1::<f64>::zeros(beta_len);
-        for row in 0..system.rows.len() {
-            let start = system.row_offsets[row];
-            let q = system.row_offsets[row + 1] - start;
-            let htt = &system.rows[row].htt;
-            if htt.dim() != (q, q) {
-                return Err(format!(
-                    "support outer Hessian pencil: row {row} H_tt shape {:?} != ({q}, {q})",
-                    htt.dim(),
-                ));
-            }
-            majorizer
-                .slice_mut(ndarray::s![start..start + q, start..start + q])
-                .assign(htt);
-            let mut unit = Array1::<f64>::zeros(q);
-            for axis in 0..q {
-                unit[axis] = 1.0;
-                cross.fill(0.0);
-                support_arrow_cross_transpose_add(system, row, unit.view(), &mut cross)?;
-                unit[axis] = 0.0;
-                majorizer
-                    .slice_mut(ndarray::s![start + axis, t_len..])
-                    .assign(&cross);
-                majorizer
-                    .slice_mut(ndarray::s![t_len.., start + axis])
-                    .assign(&cross);
-            }
-        }
-        let mut exact = majorizer.clone();
-        for (row_index, row) in rows.iter().enumerate() {
-            let row_start = system.row_offsets[row_index];
-            for slot in &row.slots {
-                let atom = &self.atoms[slot.atom];
-                let d = atom.latent_dim();
-                let m = atom.basis_size();
-                for axis_a in 0..d {
-                    let t_a = row_start + slot.coordinate_offset + axis_a;
-                    for axis_b in 0..d {
-                        exact[[t_a, row_start + slot.coordinate_offset + axis_b]] +=
-                            self.exact_coordinate_excess(row, slot, axis_a, axis_b);
-                    }
-                    // Exact coordinate-decoder residual cross block, both triangles.
-                    for basis in 0..m {
-                        let derivative = slot.jet[[basis, axis_a]];
-                        for output in 0..self.output_dim {
-                            let beta_index =
-                                t_len + slot.beta_offset + basis * self.output_dim + output;
-                            exact[[t_a, beta_index]] -= derivative * row.residual[output];
-                            exact[[beta_index, t_a]] -= row.residual[output] * derivative;
-                        }
-                    }
-                }
-            }
-        }
-        for row in 0..dim {
-            for column in 0..row {
-                let symmetric = 0.5 * (exact[[row, column]] + exact[[column, row]]);
-                exact[[row, column]] = symmetric;
-                exact[[column, row]] = symmetric;
-                let symmetric_b = 0.5 * (majorizer[[row, column]] + majorizer[[column, row]]);
-                majorizer[[row, column]] = symmetric_b;
-                majorizer[[column, row]] = symmetric_b;
-            }
-        }
-        if exact
-            .iter()
-            .chain(majorizer.iter())
-            .any(|value| !value.is_finite())
-        {
-            return Err("support outer adjoint Hessian pencil is non-finite".to_string());
-        }
-        Ok((exact, majorizer))
-    }
-
-    /// The generalized eigensystem of the dense pencil `(A, B)` from its
-    /// symmetrized matrices ([`Self::support_outer_dense_hessian_matrices`]).
-    fn support_outer_dense_hessian_pencil(
-        exact: Array2<f64>,
-        majorizer: Array2<f64>,
-    ) -> Result<SupportOuterDensePencil, String> {
-        let dim = exact.nrows();
-        let (b_eigenvalues, b_eigenvectors) = majorizer
-            .eigh(Side::Lower)
-            .map_err(|error| format!("support outer adjoint majorizer eigensystem: {error}"))?;
-        let b_scale = b_eigenvalues
-            .iter()
-            .fold(0.0_f64, |current, &value| current.max(value.abs()));
-        if !(b_scale.is_finite() && b_scale > 0.0) {
-            return Err("support outer adjoint majorizer has zero numerical rank".to_string());
-        }
-        let b_rank_floor = b_scale * f64::EPSILON * dim.max(1) as f64;
-        // Deflate the majorizer's unresolved directions to unit stiffness rather
-        // than refusing the pencil. The support charts carry genuine
-        // decoder/coordinate gauges, so a numerically singular `B` is the
-        // expected case; `joint_newton_step` states the same treatment for the
-        // per-row coordinate block ("refusing to factor it would discard the
-        // whole joint step over one row. Deflating that direction to unit
-        // stiffness is what the dense manifold lane already does").
-        //
-        // DROPPING the directions instead -- restricting to `range(B)` -- is not
-        // available: `A` does not preserve that subspace, and the reduced solve
-        // measured a pseudoinverse residual of 2.710186e-2 against a 1.628494e-4
-        // certificate. Clamping to `b_scale` (the STIFFEST resolved curvature,
-        // never the floor) keeps `B` symmetric positive definite, so the
-        // whitener stays square and invertible, `A v = mu B v` holds exactly,
-        // and by Sylvester's law of inertia every curvature SIGN still equals
-        // its Euclidean sign -- the only thing the negative-mode test reads.
-        // Clamping to the floor would divide by a near-zero stiffness and
-        // manufacture curvature in precisely the directions that have none.
-        let stiffened: Vec<f64> = b_eigenvalues
-            .iter()
-            .map(|&value| if value > b_rank_floor { value } else { b_scale })
-            .collect();
-        let mut whitener = Array2::<f64>::zeros((dim, dim));
-        for mode in 0..dim {
-            let inverse_sqrt = stiffened[mode].sqrt().recip();
-            for row in 0..dim {
-                whitener[[row, mode]] = b_eigenvectors[[row, mode]] * inverse_sqrt;
-            }
-        }
-        // The stored majorizer must be the one the eigenrelation was solved
-        // against: the pseudoinverse builds its range right-hand side as `B v`
-        // and certifies `A x` against it, so a `B` disagreeing with the
-        // whitening would fail that certificate by construction. The pencil
-        // keeps that `B = V·diag(s)·Vᵀ` as its eigenvectors `V` and the stiffness
-        // `s` the whitener used, and never forms it: the pseudoinverse only
-        // applies `B` to a vector, and the negative-mode classifier does not read
-        // it (#2634). Forming it was a scalar `dim³` loop, 1716 s of a single core
-        // at dim 7392.
-        let mut whitened_exact = whitener.t().dot(&exact).dot(&whitener);
-        for row in 0..dim {
-            for column in 0..row {
-                let symmetric =
-                    0.5 * (whitened_exact[[row, column]] + whitened_exact[[column, row]]);
-                whitened_exact[[row, column]] = symmetric;
-                whitened_exact[[column, row]] = symmetric;
-            }
-        }
-        let (curvatures, curvature_vectors) = whitened_exact
-            .eigh(Side::Lower)
-            .map_err(|error| format!("support outer adjoint (A, B) eigensystem: {error}"))?;
-        let minimum_vector = curvature_vectors.column(0);
-        let minimum_curvature = curvatures[0];
-        let minimum_residual =
-            &whitened_exact.dot(&minimum_vector) - &(minimum_vector.to_owned() * minimum_curvature);
-        let eigensystem_scale = curvatures
-            .iter()
-            .fold(0.0_f64, |current, &value| current.max(value.abs()));
-        let minimum_backward_error = minimum_residual.dot(&minimum_residual).sqrt()
-            + f64::EPSILON * dim.max(1) as f64 * eigensystem_scale;
-        if !(minimum_backward_error.is_finite() && minimum_backward_error >= 0.0) {
-            return Err(
-                "support outer adjoint generalized eigensystem has non-finite backward error"
-                    .to_string(),
-            );
-        }
-        Ok(SupportOuterDensePencil {
-            exact,
-            majorizer_eigenvectors: b_eigenvectors,
-            majorizer_stiffness: Array1::from(stiffened),
-            curvatures,
-            generalized_vectors: whitener.dot(&curvature_vectors),
-            minimum_backward_error,
-        })
-    }
-
-    fn support_outer_negative_curvature_mode(
-        &self,
-        system: &ArrowSchurSystem,
-        rows: &[SupportOuterDifferentialRow],
-    ) -> Result<Option<SupportNegativeCurvatureMode>, String> {
-        let t_len = *system.row_offsets.last().unwrap_or(&0);
-        let beta_len = system.k;
-        let (exact, majorizer) =
-            self.support_outer_dense_hessian_matrices(system, rows, t_len, beta_len)?;
-        // `A + (floor/2)·sym(B) ≻ 0` implies `A + (floor/2)·B_stiff ≻ 0`, because the
-        // deflation that forms `B_stiff` only raises eigenvalues of `sym(B)`. Then
-        // every generalized curvature exceeds `−floor/2 > −resolution`, there is no
-        // mode, and neither eigensystem is needed (#2634: they were 192 s of each
-        // 245 s admission at dim 7392). A refusal decides nothing.
-        //
-        // An index whose row is exactly zero in both symmetrized matrices is a common
-        // null direction: the pencil splits as `(A_r ⊕ 0, B_r ⊕ 0)`, the deflation
-        // gives that direction unit stiffness, and its curvature is exactly zero,
-        // never below `−resolution`. It would make `A + (floor/2)·sym(B)` singular, so
-        // the certificate is taken on the complement, where `B_r,stiff ⪰ sym(B_r)`
-        // still holds. Only bitwise-zero rows qualify, never merely small ones.
-        let certificate_shift = -0.5 * support_outer_curvature_floor();
-        let common_null: Vec<bool> = (0..exact.nrows())
-            .map(|index| {
-                exact.row(index).iter().all(|value| *value == 0.0)
-                    && majorizer.row(index).iter().all(|value| *value == 0.0)
-            })
-            .collect();
-        let certificate = if common_null.iter().any(|&null| null) {
-            let kept: Vec<usize> = (0..exact.nrows())
-                .filter(|&index| !common_null[index])
-                .collect();
-            let reduced_exact = exact
-                .select(ndarray::Axis(0), &kept)
-                .select(ndarray::Axis(1), &kept);
-            let reduced_majorizer = majorizer
-                .select(ndarray::Axis(0), &kept)
-                .select(ndarray::Axis(1), &kept);
-            certify_shifted_pd(
-                reduced_exact.view(),
-                reduced_majorizer.view(),
-                certificate_shift,
-            )
-        } else {
-            certify_shifted_pd(exact.view(), majorizer.view(), certificate_shift)
-        };
-        match certificate {
-            Ok(certificate) => {
-                let BandProvenance::Dense { scaled_frobenius } = certificate.band;
-                log::trace!(
-                    "support saddle classifier certified A − τ·B ≻ 0 without an eigensystem: \
-                     dim {}, τ {:.3e}, band {:.3e}, ‖S₀‖_F {:.3e}",
-                    certificate.dim,
-                    certificate.tau,
-                    certificate.delta,
-                    scaled_frobenius
-                );
-                return Ok(None);
-            }
-            Err(refusal) => {
-                let reason = match refusal {
-                    ShiftedPdRefusal::ShapeMismatch { a, b } => {
-                        format!("shapes {a:?} and {b:?} disagree")
-                    }
-                    ShiftedPdRefusal::NonFinite => "the shifted matrix is not finite".to_string(),
-                    ShiftedPdRefusal::NonPositiveDiagonal { index, value } => {
-                        format!("diagonal entry {index} is {value:.3e}")
-                    }
-                    ShiftedPdRefusal::CholeskyFailed { delta, pivot } => {
-                        format!(
-                            "the factorization stopped at pivot {pivot:?} under band {delta:.3e}"
-                        )
-                    }
-                };
-                log::trace!(
-                    "support saddle classifier could not certify positive curvature ({reason}); \
-                     solving the generalized eigensystem"
-                );
-            }
-        }
-        let pencil = Self::support_outer_dense_hessian_pencil(exact, majorizer)?;
-        let curvature = pencil.curvatures[0];
-        let resolution = pencil
-            .minimum_backward_error
-            .max(support_outer_curvature_floor());
-        if curvature >= -resolution {
-            return Ok(None);
-        }
-        let direction = pencil.generalized_vectors.column(0);
-        Ok(Some(SupportNegativeCurvatureMode {
-            curvature,
-            backward_error: pencil.minimum_backward_error,
-            direction: SaeArrowVector {
-                t: direction.slice(ndarray::s![..t_len]).to_owned(),
-                beta: direction.slice(ndarray::s![t_len..]).to_owned(),
-            },
-        }))
-    }
-
-    /// Moore--Penrose solve of the exact stationarity Hessian on an admitted
-    /// small problem.  The support charts carry genuine decoder/coordinate
-    /// gauges, so asking an ordinary inverse to resolve their zero modes is a
-    /// category error: the profiled derivative is defined on the identifiable
-    /// quotient and therefore uses `A^+`.
-    ///
-    /// The generalized eigensystem `(A, B)` is assembled from the same exact-A
-    /// and majorizer-B matrix-free applies as the large-system Krylov route.
-    /// Its dimensionless curvature ratio is resolved at `sqrt(eps)`, the same
-    /// scalar-derived IFT quotient boundary used by the dense SAE lane;
-    /// materially negative curvature is refused because a stationary saddle is
-    /// not a fitted inner optimum.
-    ///
-    /// One pencil serves every right-hand side in `rhs`: the eigensystem is the
-    /// expensive half, and the per-probe responses of #2933 F29 need one solve per
-    /// smoothing group against the same operator.
-    fn support_outer_dense_pseudoinverse_apply(
-        &self,
-        system: &ArrowSchurSystem,
-        rows: &[SupportOuterDifferentialRow],
-        rhs: &[SaeArrowVector],
-    ) -> Result<Vec<SaeArrowVector>, String> {
-        let Some(first) = rhs.first() else {
-            return Ok(Vec::new());
-        };
-        let t_len = first.t.len();
-        let beta_len = first.beta.len();
-        if rhs
-            .iter()
-            .any(|vector| vector.t.len() != t_len || vector.beta.len() != beta_len)
-        {
-            return Err(
-                "support outer adjoint right-hand sides disagree in block shape".to_string(),
-            );
-        }
-        let dim = t_len
-            .checked_add(beta_len)
-            .ok_or_else(|| "support outer adjoint dimension overflow".to_string())?;
-        if dim == 0 {
-            return Ok(rhs
-                .iter()
-                .map(|_| SaeArrowVector {
-                    t: Array1::zeros(0),
-                    beta: Array1::zeros(0),
-                })
-                .collect());
-        }
-        let (exact, majorizer) =
-            self.support_outer_dense_hessian_matrices(system, rows, t_len, beta_len)?;
-        let pencil = Self::support_outer_dense_hessian_pencil(exact, majorizer)?;
-        let quotient_floor = support_outer_curvature_floor().max(pencil.minimum_backward_error);
-        if let Some(&negative) = pencil
-            .curvatures
-            .iter()
-            .find(|&&value| value < -quotient_floor)
-        {
-            let negative_floor = -quotient_floor;
-            return Err(format!(
-                "support outer adjoint has resolved generalized negative curvature {negative:.6e} below the IFT quotient floor {negative_floor:.6e}"
-            ));
-        }
-        let exact_scale = pencil
-            .exact
-            .iter()
-            .fold(0.0_f64, |current, &value| current.max(value.abs()));
-        let mut solutions = Vec::with_capacity(rhs.len());
-        for rhs in rhs {
-            let mut flat_rhs = Array1::<f64>::zeros(dim);
-            flat_rhs.slice_mut(ndarray::s![..t_len]).assign(&rhs.t);
-            flat_rhs.slice_mut(ndarray::s![t_len..]).assign(&rhs.beta);
-            let mut solution = Array1::<f64>::zeros(dim);
-            let mut range_direction = Array1::<f64>::zeros(dim);
-            for mode in 0..dim {
-                let curvature = pencil.curvatures[mode];
-                if curvature <= quotient_floor {
-                    continue;
-                }
-                let vector = pencil.generalized_vectors.column(mode);
-                let projection = vector.dot(&flat_rhs);
-                solution.scaled_add(projection / curvature, &vector);
-                range_direction.scaled_add(projection, &vector);
-            }
-            // `Σ_j (v_jᵀb)·B v_j = B·Σ_j (v_jᵀb)·v_j`, so the range right-hand side is
-            // one application of `B = V·diag(s)·Vᵀ`, `V·(s ⊙ (Vᵀ·w))`, per right-hand
-            // side: `O(dim²)`, with `B` never formed.
-            let mut majorizer_coordinates = gam_linalg::faer_ndarray::fast_atv(
-                &pencil.majorizer_eigenvectors,
-                &range_direction,
-            );
-            majorizer_coordinates.zip_mut_with(&pencil.majorizer_stiffness, |value, &stiffness| {
-                *value *= stiffness
-            });
-            let range_rhs = gam_linalg::faer_ndarray::fast_av(
-                &pencil.majorizer_eigenvectors,
-                &majorizer_coordinates,
-            );
-            let residual = &pencil.exact.dot(&solution) - &range_rhs;
-            let residual_norm = residual.dot(&residual).sqrt();
-            let range_norm = range_rhs.dot(&range_rhs).sqrt();
-            // Backward-error certificate for a linear solve, denominated in the
-            // quantity it bounds: `||A x - b|| <= dim * EPSILON * (||A|| ||x|| + ||b||)`.
-            //
-            // The previous form was `sqrt(EPSILON) * ||b||`, which drops the
-            // `||A|| ||x||` term entirely and carries no dependence on the
-            // operator's scale. Measured at this site on two peel fixtures, the
-            // dropped term is worth 5.5736e8x and 4.0229e7x of `||b||` -- a
-            // different factor each time, so no constant can stand in for it. Over
-            // the SAME two fixtures the achieved residual is
-            // `5.0748` and `5.0492` times `EPSILON * (||A|| ||x|| + ||b||)`:
-            // agreement to three significant figures across two problems whose
-            // overshoot against the old bound differed by 14x. The solve is
-            // backward stable; only the yardstick was wrong.
-            //
-            // This is not a widened tolerance. Where `||A|| ||x|| ~ ||b||` -- a well
-            // conditioned solve -- it is TIGHTER than the old bound by the
-            // `sqrt(EPSILON)`-versus-`EPSILON` factor. It admits more only where the
-            // operator's own scale says it must.
-            let solution_norm = solution.dot(&solution).sqrt();
-            let backward_error_bound =
-                dim.max(1) as f64 * f64::EPSILON * (exact_scale * solution_norm + range_norm);
-            if !(residual_norm.is_finite() && residual_norm <= backward_error_bound) {
-                return Err(format!(
-                    "support outer adjoint pseudoinverse residual {residual_norm:.6e} exceeds its \
-                     backward-error certificate {backward_error_bound:.6e} \
-                     (dim={dim}, ||A||={exact_scale:.6e}, ||x||={solution_norm:.6e}, \
-                     ||b||={range_norm:.6e})"
-                ));
-            }
-            if solution.iter().any(|value| !value.is_finite()) {
-                return Err("support outer adjoint pseudoinverse is non-finite".to_string());
-            }
-            solutions.push(SaeArrowVector {
-                t: solution.slice(ndarray::s![..t_len]).to_owned(),
-                beta: solution.slice(ndarray::s![t_len..]).to_owned(),
-            });
-        }
-        Ok(solutions)
     }
 
     /// Return `(Gamma, A^+ Gamma)`: the inner-state derivative of the
@@ -4118,7 +3313,7 @@ impl SaeSupportSparseTerm {
         // sum does not depend on thread count. On the 3000x48 chart the dense lane
         // hands this loop k = 7680 vectors. Serially it took about 125 s of one
         // outer evaluation (job 635403: the gap between the evidence line and the
-        // adjoint FGMRES start).
+        // adjoint solve).
         let accumulate = |range: core::ops::Range<usize>| -> Result<SaeArrowVector, String> {
             let mut gamma = SaeArrowVector {
                 t: Array1::<f64>::zeros(coordinate_dim),
@@ -4169,7 +3364,6 @@ impl SaeSupportSparseTerm {
                 system,
                 &rows,
                 std::slice::from_ref(&gamma),
-                derivative,
             )?
             .pop()
             .ok_or_else(|| {
@@ -4268,65 +3462,24 @@ impl SaeSupportSparseTerm {
                     .to_string(),
             );
         }
-        self.support_reduced_logdet_adjoint_solves(system, &rows, &gammas, bundle)
+        self.support_reduced_logdet_adjoint_solves(system, &rows, &gammas)
     }
 
     /// `A⁺ b` for every right-hand side `b` in `rhs`, with `A` the exact stationarity
-    /// Jacobian of the penalized inner objective.
-    ///
-    /// A dense pseudoinverse is admitted only when assembling all `dim` analytic
-    /// columns costs no more operator directions than the derivative bundle's
-    /// vectors already paid for, and its complete eigensystem workspace fits the
-    /// cgroup-aware in-core ledger. This is a scale transition derived from work and
-    /// storage, not a dimension knob. Otherwise flexible GMRES runs, and where the
-    /// bundle spans the reduced Schur's inverse exactly
-    /// ([`RationalLogdetDerivativeBundle::exact_inverse_vectors`]) its preconditioner
-    /// folds that inverse instead of running a CG per direction (#2576). Its row
-    /// factors are the exact-A preconditioner's ([`Self::support_exact_a_preconditioner`]);
-    /// with the folded border inverse they invert the arrow whose row blocks are
-    /// `B_i + (A_i − B_i)_+` and whose reduced Schur is the one the evidence priced.
+    /// Jacobian of the penalized inner objective. A saddle is not a fitted optimum and is refused.
     fn support_reduced_logdet_adjoint_solves(
         &self,
         system: &ArrowSchurSystem,
         rows: &[SupportOuterDifferentialRow],
         rhs: &[SaeArrowVector],
-        derivative: &RationalLogdetDerivativeBundle,
     ) -> Result<Vec<SaeArrowVector>, String> {
-        let derivative_vector_count = derivative.vectors.len();
-        let coordinate_dim = *system.row_offsets.last().unwrap_or(&0);
-        let full_dim = coordinate_dim.checked_add(system.k).ok_or_else(|| {
-            "support reduced-logdet profile adjoint dimension overflow".to_string()
-        })?;
-        let dense_workspace = (full_dim as u128)
-            .saturating_mul(full_dim as u128)
-            .saturating_mul(std::mem::size_of::<f64>() as u128)
-            .saturating_mul(6);
-        let in_core_budget = crate::manifold::sae_host_in_core_budget_bytes().0 as u128;
-        if full_dim <= derivative_vector_count && dense_workspace <= in_core_budget {
-            self.support_outer_dense_pseudoinverse_apply(system, rows, rhs)
-        } else {
-            let factors = self
-                .support_exact_a_preconditioner(system, rows)
-                .map_err(|error| format!("support reduced-logdet profile adjoint: {error}"))?;
-            rhs.iter()
-                .map(|rhs| {
-                    solve_b_preconditioned_gmres_with(
-                        rhs,
-                        |vector| self.support_outer_exact_hessian_apply(system, rows, vector),
-                        |residual| {
-                            support_arrow_majorizer_inverse(
-                                system,
-                                &factors,
-                                residual,
-                                derivative.exact_inverse_vectors(),
-                            )
-                        },
-                    )
-                    .map_err(|error| {
-                        format!("support reduced-logdet profile adjoint solve: {error}")
-                    })
-                })
-                .collect()
+        match self.exact_curvature(system, rows)? {
+            Ok(arrow) => rhs.iter().map(|rhs| arrow.solve(rhs)).collect(),
+            Err(mode) => Err(format!(
+                "support reduced-logdet profile adjoint: the fitted state is a saddle, with \
+                 curvature {:.6e} against a resolution of {:.3e}",
+                mode.curvature, mode.resolution,
+            )),
         }
     }
 
@@ -4591,119 +3744,58 @@ impl SaeSupportSparseTerm {
         }
     }
 
-    /// Solve `A Δ = g` at the installed state: the exact Newton displacement the
-    /// fixed point certifies on, and the direction a refused certificate steps
-    /// along (#2933 F08).
-    ///
-    /// The solve is the profile adjoint's large-system route: flexible GMRES on the
-    /// exact stationarity Jacobian, right-preconditioned by the majorizer arrow whose
-    /// row blocks also carry the positive part of the exact row excess
-    /// ([`Self::support_exact_a_preconditioner_rows`]), and its reduced-Schur solve. It
-    /// adds no dense factorization, and it certifies the physical residual rather than
-    /// a preconditioned proxy. `A` may be indefinite; GMRES does not assume otherwise.
-    ///
-    /// The residual bar is `‖g − AΔ‖ ≤ max(√ε‖g‖, β_g + γ_dim·‖A‖·‖Δ‖)`
-    /// ([`solve_b_preconditioned_gmres_to_rounding_floor`]), with `β_g` the gradient's
-    /// rounding band ([`Self::gradient_rounding_band`]) and `γ_dim·‖A‖·‖Δ‖` the backward
-    /// error of forming `AΔ`. The system is defined only to the digits `g` carries, and
-    /// `AΔ` only to its own, so no solve can be asked for a residual below their sum. The
-    /// `√ε` bar alone asks exactly that at a state converged to round-off: there `g` is
-    /// noise of about `β_g`, and part of it need not lie in what `A` represents. The
-    /// full Krylov space then leaves a residual of a few thousandths of `‖g‖`, and the
-    /// solve refused the states the fixed point exists to return (every
-    /// `support_outer` test at 69befd10c5, job 1109683: ‖g‖ ≈ 2e-15, residual 1e-17).
-    /// A gradient above its band keeps the `√ε` bar, so a displaced state still prices
-    /// its displacement and refuses.
+    /// The exact Newton displacement `A Δ = g` at the installed state, which the fixed point
+    /// certifies on and a refused certificate steps along (#2933 F08), or a direction along
+    /// which `A` curves down. One factorization decides both ([`exact_arrow`]).
     fn exact_newton_solve(
         &self,
         target: ArrayView2<'_, f64>,
         lambda_smooth: &[f64],
         ard_precisions: &[Vec<f64>],
-    ) -> Result<(SaeSupportNewtonDisplacement, SaeArrowVector), String> {
-        // #2576 — the solve's cost is where a certifying cycle's time goes, so each
-        // certificate reports it, the same telemetry `joint_newton_step` carries.
+    ) -> Result<Result<SaeSupportNewtonDisplacement, SupportNegativeCurvatureMode>, String> {
         let started = std::time::Instant::now();
         let system = self.assemble_arrow_schur(target, lambda_smooth, ard_precisions)?;
-        let (beta_offsets, beta_dim) = self.beta_layout()?;
-        if beta_dim != system.k {
-            return Err(format!(
-                "support Newton displacement beta layout {beta_dim} != system border {}",
-                system.k
-            ));
-        }
-        let coordinate_dim = *system.row_offsets.last().unwrap_or(&0);
-        let mut gradient = SaeArrowVector {
-            t: Array1::<f64>::zeros(coordinate_dim),
+        let (beta_offsets, _) = self.beta_layout()?;
+        let rows = self.support_outer_differential_rows(target, ard_precisions, &beta_offsets)?;
+        let arrow = match self.exact_curvature(&system, &rows)? {
+            Ok(arrow) => arrow,
+            Err(saddle) => return Ok(Err(saddle)),
+        };
+        let gradient = SaeArrowVector {
+            t: system
+                .rows
+                .iter()
+                .flat_map(|block| block.gt.iter().copied())
+                .collect(),
             beta: system.gb.clone(),
         };
-        for (row, block) in system.rows.iter().enumerate() {
-            gradient
-                .t
-                .slice_mut(ndarray::s![
-                    system.row_offsets[row]..system.row_offsets[row + 1]
-                ])
-                .assign(&block.gt);
-        }
-        let rows = self.support_outer_differential_rows(target, ard_precisions, &beta_offsets)?;
-        let factors = self
-            .support_exact_a_preconditioner(&system, &rows)
-            .map_err(|error| format!("support Newton displacement: {error}"))?;
-        let gradient_band = self.gradient_rounding_band(target, lambda_smooth, ard_precisions)?;
-        let prepared = started.elapsed();
-        let (displacement, iterations) = solve_b_preconditioned_gmres_to_rounding_floor(
-            &gradient,
-            &SaeArrowVector {
-                t: Array1::<f64>::zeros(coordinate_dim),
-                beta: Array1::<f64>::zeros(beta_dim),
-            },
-            |vector| self.support_outer_exact_hessian_apply(&system, &rows, vector),
-            |rhs| support_arrow_majorizer_inverse(&system, &factors, rhs, None),
-            gradient_band,
-        )
-        .map_err(|error| {
-            format!(
-                "support Newton displacement solve (‖g‖ {:.3e}, gradient rounding band \
-                 {gradient_band:.3e}): {error}",
-                (gradient.t.dot(&gradient.t) + gradient.beta.dot(&gradient.beta)).sqrt()
-            )
-        })?;
-        // `f64::max` returns its non-NaN operand, so finiteness is checked before
-        // the reductions rather than read off them.
-        if !displacement
-            .t
-            .iter()
-            .chain(displacement.beta.iter())
-            .all(|value| value.is_finite())
-        {
-            return Err("support Newton displacement is non-finite".to_string());
-        }
+        let displacement = arrow.solve(&gradient)?;
         let max_abs = |values: &Array1<f64>| {
             values
                 .iter()
                 .fold(0.0_f64, |current, value| current.max(value.abs()))
         };
-        let decrement_sq = gradient.t.dot(&displacement.t) + gradient.beta.dot(&displacement.beta);
+        let decrement_sq = sae_inner(&gradient, &displacement);
         if !decrement_sq.is_finite() {
             return Err("support Newton decrement is non-finite".to_string());
         }
-        let certificate = SaeSupportNewtonDisplacement {
+        let displacement = SaeSupportNewtonDisplacement {
             decoder_max_abs: max_abs(&displacement.beta),
             coordinate_max_abs: max_abs(&displacement.t),
             decrement_sq,
-            coordinates: displacement.t.clone(),
-            decoder: displacement.beta.clone(),
+            coordinates: displacement.t,
+            decoder: displacement.beta,
         };
         log::debug!(
-            "support Newton displacement: max {:.3e} (decoder {:.3e}, coordinate {:.3e}) over \
-             {coordinate_dim} coordinates and border {beta_dim}; assemble, differential rows, \
-             row factors and gradient band {:.2}s, exact-A FGMRES {iterations} iterations {:.2}s",
-            certificate.max_abs(),
-            certificate.decoder_max_abs,
-            certificate.coordinate_max_abs,
-            prepared.as_secs_f64(),
-            (started.elapsed() - prepared).as_secs_f64(),
+            "support Newton displacement: decoder {:.3e}, coordinate {:.3e} over {} coordinates \
+             and {} decoder coefficients in {:.2}s",
+            displacement.decoder_max_abs,
+            displacement.coordinate_max_abs,
+            displacement.coordinates.len(),
+            displacement.decoder.len(),
+            started.elapsed().as_secs_f64(),
         );
-        Ok((certificate, displacement))
+        Ok(Ok(displacement))
     }
 
     /// Take the exact Newton step `−Δ` a refused certificate already paid for
@@ -4733,12 +3825,12 @@ impl SaeSupportSparseTerm {
         lambda_smooth: &[f64],
         ard_precisions: &[Vec<f64>],
         objective: f64,
-        displacement: &SaeArrowVector,
-        decrement_sq: f64,
+        displacement: &SaeSupportNewtonDisplacement,
         coordinate_snapshot: &mut Vec<f64>,
         scaled_step: &mut Vec<f64>,
         trial_fitted: &mut Array2<f64>,
     ) -> Result<Option<f64>, String> {
+        let decrement_sq = displacement.decrement_sq;
         if !(decrement_sq.is_finite() && decrement_sq > 0.0) {
             return Ok(None);
         }
@@ -4750,8 +3842,8 @@ impl SaeSupportSparseTerm {
             .map(|atom| atom.decoder_coefficients().clone())
             .collect::<Vec<_>>();
         let step = SaeArrowVector {
-            t: displacement.t.mapv(|value| -value),
-            beta: displacement.beta.mapv(|value| -value),
+            t: displacement.coordinates.mapv(|value| -value),
+            beta: displacement.decoder.mapv(|value| -value),
         };
         let resolution = self.objective_descent_resolution(objective);
         let mut trial_coordinates = Vec::with_capacity(coordinate_snapshot.len());
@@ -6646,14 +5738,13 @@ impl SaeSupportSparseTerm {
         Ok(coordinate_changed || decoder_changed)
     }
 
-    /// Leave a resolved stationary saddle along its exact most-negative
-    /// generalized `(A, B)` mode.  Generalized eigenvectors have arbitrary
-    /// orientation, so both signs are evaluated at every radius; choosing a
-    /// sign from the eigensolver would make the basin depend on incidental
-    /// LAPACK phase conventions.
+    /// Leave a resolved stationary saddle along a direction in which the exact
+    /// Hessian curves down.  Its orientation is arbitrary, so both signs are
+    /// evaluated at every radius; choosing a sign from the eigensolver would
+    /// make the basin depend on incidental LAPACK phase conventions.
     ///
     /// The starting radius is finite in both relevant geometries: at most one
-    /// caller trust radius in B norm, at most that radius on any coordinate,
+    /// caller trust radius in the metric, at most that radius on any coordinate,
     /// and at most a trust-radius fraction of the current decoder scale.  A
     /// radius that does not lower the actual penalized objective is halved until
     /// either a sign clears two representable objective spacings or the step no
@@ -6762,10 +5853,10 @@ impl SaeSupportSparseTerm {
                     &mut trial_coordinates,
                 )?;
                 log::debug!(
-                    "support exact saddle escape: generalized curvature {:.6e} (backward error \
-                     {:.3e}), B-radius {:.3e}, objective {:.6e} -> {:.6e}",
+                    "support exact saddle escape: curvature {:.6e} (resolution {:.3e}), \
+                     radius {:.3e}, objective {:.6e} -> {:.6e}",
                     mode.curvature,
-                    mode.backward_error,
+                    mode.resolution,
                     signed_radius.abs(),
                     objective,
                     trial,
@@ -6786,52 +5877,6 @@ impl SaeSupportSparseTerm {
             self.atoms[atom].set_decoder_coefficients(decoder)?;
         }
         Ok(None)
-    }
-
-    /// The dimension of the dense exact stationarity pencil, once its workspace is
-    /// admitted by the cgroup-aware in-core ledger (#2576). A certified fixed point is
-    /// stationary AND curvature-audited, so the audit is never skipped for the work a solve
-    /// has or has not done; admitting it by a cycle count let a solve that certified in
-    /// fewer cycles than the pencil's dimension certify a saddle. Its one admission is the
-    /// resource it needs. Where
-    /// the workspace does not fit, this lane has no matrix-free certificate, so the
-    /// stationary state is refused instead of certified.
-    fn admitted_dense_pencil_dim(&self) -> Result<usize, String> {
-        let (_, beta_dim) = self.beta_layout()?;
-        let full_dim = self
-            .coordinate_state_len()
-            .checked_add(beta_dim)
-            .ok_or_else(|| "support saddle classifier dimension overflow".to_string())?;
-        let dense_workspace = (full_dim as u128)
-            .saturating_mul(full_dim as u128)
-            .saturating_mul(std::mem::size_of::<f64>() as u128)
-            .saturating_mul(6);
-        let in_core_budget = crate::manifold::sae_host_in_core_budget_bytes().0 as u128;
-        if dense_workspace > in_core_budget {
-            return Err(format!(
-                "SaeSupportSparseTerm::solve_fixed_point: curvature not audited: the exact \
-                 stationarity pencil of dimension {full_dim} needs a dense workspace of \
-                 {dense_workspace} bytes against an in-core budget of {in_core_budget} bytes, \
-                 and this lane has no matrix-free curvature certificate, so the stationary \
-                 state is refused instead of certified"
-            ));
-        }
-        Ok(full_dim)
-    }
-
-    fn admitted_support_negative_curvature_mode(
-        &self,
-        target: ArrayView2<'_, f64>,
-        lambda_smooth: &[f64],
-        ard_precisions: &[Vec<f64>],
-    ) -> Result<Option<SupportNegativeCurvatureMode>, String> {
-        if self.admitted_dense_pencil_dim()? == 0 {
-            return Ok(None);
-        }
-        let (beta_offsets, _) = self.beta_layout()?;
-        let system = self.assemble_arrow_schur(target, lambda_smooth, ard_precisions)?;
-        let rows = self.support_outer_differential_rows(target, ard_precisions, &beta_offsets)?;
-        self.support_outer_negative_curvature_mode(&system, &rows)
     }
 
     /// Every row's discrete support, flattened with its length, so a carried
@@ -7763,14 +6808,10 @@ impl SaeSupportSparseTerm {
                     ),
                     None => "SaeSupportSparseTerm::solve_fixed_point: ".to_string(),
                 };
-                let (newton_displacement, newton_direction) =
-                    self.exact_newton_solve(target, lambda_smooth, ard_precisions)?;
-                if let Some(mode) = self.admitted_support_negative_curvature_mode(
-                    target,
-                    lambda_smooth,
-                    ard_precisions,
-                )? {
-                    match self.escape_support_negative_curvature(
+                let newton = self.exact_newton_solve(target, lambda_smooth, ard_precisions)?;
+                let newton_displacement = match newton {
+                    Ok(displacement) => displacement,
+                    Err(mode) => match self.escape_support_negative_curvature(
                         target,
                         lambda_smooth,
                         ard_precisions,
@@ -7798,14 +6839,14 @@ impl SaeSupportSparseTerm {
                         None => {
                             return Err(format!(
                                 "{refusal}support fixed point reached a resolved \
-                                 stationary saddle (generalized curvature {:.6e}, \
-                                 backward error {:.3e}) but neither sign of its exact \
-                                 mode produced a representable objective decrease",
-                                mode.curvature, mode.backward_error,
+                                 stationary saddle (curvature {:.6e}, resolution {:.3e}) \
+                                 but neither sign of its direction produced a \
+                                 representable objective decrease",
+                                mode.curvature, mode.resolution,
                             ));
                         }
-                    }
-                }
+                    },
+                };
                 if newton_displacement.max_abs() <= tolerance * parameter_scale {
                     log::debug!(
                         "support fixed-point cycle {iteration}: raw KKT max={:.3e} rel={:.3e} \
@@ -7859,8 +6900,7 @@ impl SaeSupportSparseTerm {
                     lambda_smooth,
                     ard_precisions,
                     objective,
-                    &newton_direction,
-                    newton_displacement.decrement_sq,
+                    &newton_displacement,
                     &mut joint_snapshot,
                     &mut joint_scaled_step,
                     &mut trial_fitted,
