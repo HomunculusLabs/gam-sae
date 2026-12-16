@@ -92,7 +92,13 @@ pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit,
     config.check(rows.len(), rows.width())?;
     let (mean, total) = moments(rows)?;
     let b = config.block_size;
-    let mut state = State::new(rows, mean, config.blocks * b, config.active * b, config.seed);
+    let mut state = State::new(
+        rows,
+        mean,
+        config.blocks * b,
+        config.active * b,
+        config.seed,
+    );
     state.settle(rows, config.tolerance)?;
     loop {
         let target = (1.0 - config.tolerance) * state.error;
