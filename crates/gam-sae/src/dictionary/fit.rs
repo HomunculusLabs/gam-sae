@@ -142,7 +142,8 @@ impl State {
             losses,
             margins: vec![0.0; blocks],
         };
-        state.fill(rows, config.seed);
+        let atoms = state.dictionary.atoms.clone();
+        state.fill(rows, atoms, config.seed);
         state
     }
 
@@ -192,8 +193,9 @@ impl State {
                     atoms.fill(0.0);
                 }
             }
+            let atoms = atoms.clone();
             let turn = errors.len() as u64;
-            self.fill(rows, splitmix64_hash(config.seed ^ turn));
+            self.fill(rows, atoms, splitmix64_hash(config.seed ^ turn));
         }
     }
 
@@ -212,6 +214,7 @@ impl State {
         let mut gains = self.gains(rows, directions.view());
         let mut blocks: Vec<usize> = (0..self.margins.len()).collect();
         blocks.sort_by(|&i, &j| self.margins[i].total_cmp(&self.margins[j]));
+        let before = self.dictionary.atoms.clone();
         let mut exchanged = false;
         for block in blocks {
             let best = (0..gains.len()).max_by(|&i, &j| gains[i].total_cmp(&gains[j]));
@@ -236,7 +239,7 @@ impl State {
             exchanged = true;
         }
         if exchanged {
-            self.fill(rows, splitmix64_hash(seed));
+            self.fill(rows, before, splitmix64_hash(seed));
         }
         exchanged
     }
@@ -275,10 +278,10 @@ impl State {
     }
 
     /// Make every block orthonormal. A row of zeros, or one that the block's earlier
-    /// atoms already span, is replaced by the unexplained part of a data row.
-    fn fill(&mut self, rows: &impl Rows, seed: u64) {
+    /// atoms already span, is replaced by what the codes leave unexplained of a data row
+    /// with the atoms `before`.
+    fn fill(&mut self, rows: &impl Rows, before: Array2<f32>, seed: u64) {
         let b = self.dictionary.block_size;
-        let before = self.dictionary.atoms.clone();
         let vacant: Vec<usize> = self
             .dictionary
             .atoms
@@ -296,7 +299,8 @@ impl State {
         let mut start = Array2::<f32>::zeros((1, rows.width()));
         for atom in vacant {
             let (block, r) = (atom / b, atom % b);
-            let mut atoms = self.dictionary
+            let mut atoms = self
+                .dictionary
                 .atoms
                 .slice_mut(s![block * b..(block + 1) * b, ..]);
             if let Some(row) = from.next() {
