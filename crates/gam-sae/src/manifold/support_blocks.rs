@@ -263,7 +263,7 @@ fn image(rows: &Array2<f64>, codes: &Array2<f64>) -> Result<Array2<f32>, String>
 fn users(sizes: &[f64], width: usize) -> (f64, Vec<bool>) {
     let (n, width) = (sizes.len() as f64, width as f64);
     let whole = sizes.iter().sum::<f64>() / (n * width);
-    if !(whole > 0.0) {
+    if sizes.len() < 2 || !(whole > 0.0) {
         return (0.0, vec![true; sizes.len()]);
     }
     let log_density = |size: f64, variance: f64| -0.5 * (size / variance + width * variance.ln());
@@ -483,5 +483,6 @@ mod tests {
         assert!(gain > 0.0 && wrong <= 4, "{wrong} of 400 rows are wrong");
         assert!(users(&loud, 2).1.iter().all(|&used| used), "one variance is enough");
         assert!(users(&[0.0; 5], 2).1.iter().all(|&used| used));
+        assert_eq!(users(&[1.0], 2), (0.0, vec![true]), "one row uses its block");
     }
 }
