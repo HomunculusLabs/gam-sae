@@ -45,7 +45,10 @@ impl Circles {
                 row.scaled_add(-overlap, &before);
             }
             let length = basis.row(j).dot(&basis.row(j)).sqrt();
-            assert!(length > 1.0e-9, "direction {j} depends on the ones before it");
+            assert!(
+                length > 1.0e-9,
+                "direction {j} depends on the ones before it"
+            );
             basis.row_mut(j).mapv_inplace(|value| value / length);
         }
         Self {

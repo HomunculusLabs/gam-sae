@@ -1187,7 +1187,7 @@ mod tests {
         }
     }
 
-    /// #974 counterexample (the team-lead's spec): one row, one basis fn, `p = 2`,
+    /// #974 counterexample: one row, one basis fn, `p = 2`,
     /// `M = diag(100, 0)`, `a·φ = 1`. The correct whitened data-fit β-Hessian is
     /// `H_ββ = Σ_n φ_n² M_n = M = diag(100, 0)` — curvature 100 in the behaviorally
     /// weighted channel and ZERO in the behaviorally-null one. The old isotropic

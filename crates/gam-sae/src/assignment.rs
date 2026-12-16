@@ -1902,7 +1902,7 @@ impl ThresholdGateLogitCurvature {
 /// `λ_ℓ ∝ e^{−|ℓ|/τ}` drifts through the exact-A rank floor. On the #2080 wide-p fixture
 /// 121–144 of 424 exact-A directions, every one a gate logit at `15 ≤ |ℓ/τ| < 50`,
 /// crossed that floor between neighbouring ρ and moved the criterion by `½·|ln floor|`
-/// per crossing (pool jobs 598388, 603989).
+/// per crossing.
 ///
 /// With `x = (ℓ − θ)/τ`: `J = |x| + 2·ln(1 + e^{−|x|}) + ln τ`, `J′ = (2z − 1)/τ`,
 /// `J″ = 2z(1 − z)/τ²` and `J‴ = 2z(1 − z)(1 − 2z)/τ³`. `J″ ≥ 0` is the exact curvature,

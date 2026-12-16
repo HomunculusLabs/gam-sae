@@ -201,7 +201,7 @@ pub(crate) fn topology_curved_seed_initial_coords(
     // (#2065), capped at the subsample size.
     let k = topology_seed_knn(m, intrinsic_d_max).min(m - 1);
     // #2283 — each subsample row's k nearest neighbours and heat-kernel weights
-    // read that row alone, so the O(m²·p) scan runs on the pool (job 578028's
+    // read that row alone, so the O(m²·p) scan runs on the pool (one run's
     // eu-stack samples at `n = 4096, p = 2048` sat in this scan on one core).
     // The symmetric fill takes the larger weight per entry, which does not depend
     // on the order rows arrive in, so `w` is bit-identical to the serial scan.

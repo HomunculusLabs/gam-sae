@@ -114,7 +114,10 @@ mod tests {
         all.sort_unstable();
         assert!(all.into_iter().eq(0..3 * triples + 3));
         for made in order[..3 * triples].chunks(3) {
-            assert!(made.iter().all(|&atom| block(atom) == block(made[0])), "{made:?}");
+            assert!(
+                made.iter().all(|&atom| block(atom) == block(made[0])),
+                "{made:?}"
+            );
         }
     }
 }

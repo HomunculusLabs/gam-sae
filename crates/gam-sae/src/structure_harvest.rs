@@ -287,8 +287,7 @@ pub(crate) fn participation_ratio(spectrum: &[f64]) -> f64 {
 /// unbuildable atom is now a hard error here instead of a silent literal.
 ///
 /// This and [`participation_ratio`] are the ONE span estimate and span→topology
-/// map of the #2233 pre-screen; the compression-promotion producer
-/// ([`crate::manifold::curve_promotion`]) reads both from here.
+/// map of the #2233 pre-screen.
 pub(crate) fn curved_topology_for_span(span: f64) -> Result<(usize, usize), String> {
     let plan = SaeAtomGeometryPlan::curved_prescreen_atom_for_span(span)?;
     Ok((plan.intrinsic_dim(), plan.basis_size()?))
@@ -3301,7 +3300,7 @@ fn topology_candidates_for_dim(
     // structurally unreachable.
     //
     // The meridian phase is a METRIC reading, so it must come from ambient rows.
-    // Measured on the planted donut (cluster 14621146): on raw rows both phases close
+    // Measured on the planted donut: on raw rows both phases close
     // comfortably (major by 9x, minor by 5.7x); on the per-component standardized
     // seed the minor phase FAILS — the largest gap widens 0.050 -> 0.125 because
     // rescaling axes independently turns the meridian circle into an ellipse, and

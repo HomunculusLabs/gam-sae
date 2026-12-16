@@ -134,7 +134,7 @@ fn seeded_featureless_circle_fixture(
 /// finite result or the typed co-collapse refusal, never a panic/abort or a non-finite blow-up),
 /// AND a co-collapse refusal must be classified as a RECOVERABLE infeasible-ρ probe, so the outer
 /// alpha="auto" search steers around it instead of aborting the whole fit. At
-/// `log_lambda_smooth = 2.0` the seeded fit recovers (lane probe 1205540: EV 0.7009), so this pins
+/// `log_lambda_smooth = 2.0` the seeded fit recovers (EV 0.7009), so this pins
 /// the finite arm. `total_co_collapse_refusal_is_recoverable_at_an_unobservable_rho_2089` pins the
 /// refusal arm.
 #[test]
@@ -187,7 +187,7 @@ pub(crate) fn cocollapse_refusal_is_recoverable_infeasible_rho_2089() {
 }
 
 /// #2089 — the refusal arm. At `log_lambda_smooth = 40.0` the seeded fit refuses on the certified
-/// vanishing arm of the total co-collapse refusal. On lane sweep 1207899 the refusal fired at 37,
+/// vanishing arm of the total co-collapse refusal. In one sweep the refusal fired at 37,
 /// 40 and 45, and the nearest recovering cell was 30. At 40 every atom's gated decoder signal sits
 /// at its computed roundoff floor (largest signal upper bound 5.387e-29, close to 45's 5.701e-29),
 /// 7.7e3× below the derived signal boundary 4.152e-25. The margin is measured, not bounded. The

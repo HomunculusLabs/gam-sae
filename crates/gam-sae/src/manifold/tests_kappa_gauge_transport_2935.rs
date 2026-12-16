@@ -20,7 +20,7 @@
 //! itself, not only its derivative.
 //!
 //! The fixture's coordinates are deliberately off-canonical (non-zero mean, rms far
-//! from 1), so the gauge must act. #2935's anchor never exercised it (job 1160070: the
+//! from 1), so the gauge must act. #2935's anchor never exercised it (the
 //! coordinates were not re-centred).
 //! - `affine_gauge_installs_the_congruence_of_the_gram_and_its_kappa_derivative_2935`:
 //!   the gauge moves the coordinates to mean 0 and rms 1, and the installed `S` and

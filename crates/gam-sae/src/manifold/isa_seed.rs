@@ -1510,7 +1510,7 @@ mod tests {
         // plane is refused by the overlap floor above. The finite-n fluctuation of
         // the Marchenko–Pastur edge itself (~n^(-2/3)·σ²) is orders below the sum at
         // these designs. The former `== 0.0` bar demanded overlap 1 from a
-        // fourth-order estimator at finite n: at 7ad913f69 (census job 505903) the
+        // fourth-order estimator at finite n: at 7ad913f69 the
         // sparse arm recovered all six planes at overlap ≥ 0.9958 and one residual
         // eigenvalue sat 4.17e-5 above the edge.
         assert!(

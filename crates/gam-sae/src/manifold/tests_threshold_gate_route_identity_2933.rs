@@ -12,7 +12,7 @@
 //! inner problem. Production's inner acceptance certifies the penalized OBJECTIVE
 //! (`½λ²/scale` at the stall band), which resolves the root itself only to about
 //! `√(tol/μ)` along a weak direction, and `½log|A|` is first order in the root. On
-//! this fixture that leaves the priced criterion trajectory-dependent: job 1113848
+//! this fixture that leaves the priced criterion trajectory-dependent: one run
 //! re-priced the centre from the fixture start and moved the cost by −5.4e-4 and
 //! +1.08e-3, and its differences did not converge in `h`. A warm endpoint a small step
 //! away starts inside the band and never moves, so its difference is the fixed-θ

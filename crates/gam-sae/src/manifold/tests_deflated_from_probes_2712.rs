@@ -432,7 +432,7 @@ const DEFLATING_SPARSE_LIFTS: [f64; 10] = [2.4, 1.8, 1.3, 0.9, 0.5, 0.2, 0.0, -0
 /// #2080: the gate-logit Jacobian (19ce8785f3) and the simplex Jacobian
 /// (55e5612704) give the gates a finite interior mode, so at their historical
 /// temperatures (0.7 ordered Beta–Bernoulli, 0.9 softmax) no state these
-/// families converge to deflates any row (job 1215763, across the lift,
+/// families converge to deflates any row (across the lift,
 /// smoothness and ARD ladders and with an atom declared off). The deflating
 /// state has to exist by construction, and the temperature is the dial that
 /// builds it. Every logit-slot curvature of `z = σ(ℓ/τ)` carries `τ⁻²`: the
@@ -448,7 +448,7 @@ const DEFLATING_SPARSE_LIFTS: [f64; 10] = [2.4, 1.8, 1.3, 0.9, 0.5, 0.2, 0.0, -0
 ///   scale. A row with two gate logits needs it: at `1/f` both collapse onto
 ///   one `f²`-sized pair, an unresolved invariant-subspace block where the
 ///   frozen log-determinant has no derivative, and every ordered
-///   Beta–Bernoulli lift is rejected (job 1244691). At `f^{-1/2}` their `τ = 1`
+///   Beta–Bernoulli lift is rejected. At `f^{-1/2}` their `τ = 1`
 ///   ratio keeps them apart.
 pub(super) fn deflating_gate_temperatures() -> [f64; 2] {
     let floor = gam_solve::arrow_schur::SPECTRAL_DEFLATION_REL_FLOOR;

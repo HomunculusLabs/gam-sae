@@ -83,8 +83,6 @@
 //! certifies every intersection of the cover contractible, so that the invariants it
 //! was read from are theorem outputs about the rows' complex. That promotion is a
 //! statement about the sampled complex, not about the population it was drawn from.
-//! A population claim continues to route through
-//! [`crate::inference::atlas_holonomy::AtlasHolonomyCertificate`].
 
 use super::local_charts::sorted_intersection;
 use std::cell::RefCell;
@@ -1073,8 +1071,8 @@ mod tests_2280 {
     /// observed name stands, and a good cover is promoted.
     ///
     /// `mobius_strip(60, 14)` is named `mobius_strip` by the observed readout, but some of its
-    /// pair intersections are disconnected in the atlas's own neighbourhood graph (probe job
-    /// 1102967 on the dumps of 1101765: 10 of 257 failing pairs, every listed example
+    /// pair intersections are disconnected in the atlas's own neighbourhood graph (10 of 257
+    /// failing pairs, every listed example
     /// disconnected). No contraction exists for a disconnected intersection, so a sound
     /// certificate must refuse this cover. `circle(400, 2)` is the positive control: its
     /// intersections are arcs, which dismantle, so the name is promoted.

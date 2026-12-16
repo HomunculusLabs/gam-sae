@@ -134,7 +134,10 @@ fn rows_that_are_explained_exactly_end_the_fit() {
     for (blocks, b, active) in [(1, 4, 1), (4, 1, 4), (3, 2, 3)] {
         let fitted = fit(&rows.view(), &config(blocks, b, active)).unwrap();
         let explained = fitted.explained_variance();
-        assert!(explained > 1.0 - 1.0e-5, "{blocks} blocks of {b}: {explained}");
+        assert!(
+            explained > 1.0 - 1.0e-5,
+            "{blocks} blocks of {b}: {explained}"
+        );
     }
 }
 

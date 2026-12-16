@@ -275,8 +275,8 @@ fn zz_collapse_2132_heldout_ev_nondecreasing_and_beats_pca() {
 /// #2132/#2228 — CHEAP fixed-ρ discriminator for the inner quotient stall.
 ///
 /// The full EV-vs-K close driver runs THREE outer ρ searches (K=C, C+2, 2C), each
-/// a 12-iteration BFGS over repeated inner solves — hours of walltime, and the
-/// 13281964 trace showed it never even reached the sweep: it refused at the FIRST
+/// a 12-iteration BFGS over repeated inner solves — hours of walltime, and the trace showed
+/// it never even reached the sweep: it refused at the FIRST
 /// fit's SEED evaluation with the SAE inner quotient stall (‖g‖=0.174 ≫ tol 3.6e-4,
 /// ½λ²/scale=3.1e-6, terminal-polish bail → "refusing to rank an off-optimum Laplace
 /// criterion"). This probe reproduces exactly that seed-evaluation refusal for a

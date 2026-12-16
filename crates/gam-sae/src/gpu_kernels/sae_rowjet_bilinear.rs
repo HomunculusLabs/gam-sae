@@ -12,7 +12,7 @@
 //! `t = G v_t + C v_β`, `β = Cᵀ v_t`. The CPU tile nonetheless re-executed the row
 //! program, into a freshly zeroed packed channel buffer, for every row of every HVP. On
 //! the zoo rank-charge row at 4 threads that was 10 of 11 stack samples after the fold
-//! fix (sw2f 1249621, #2822). [`prepare_bilinear_contractions`] runs the row program
+//! fix (#2822). [`prepare_bilinear_contractions`] runs the row program
 //! once per prepared state, and [`SaeRowJetBilinearContractions::apply`] contracts a
 //! direction against the kept words. `G` and `C` are the same `dot` of the same channel
 //! words the tile takes, and `t` and `β` add them in the tile's order from the same

@@ -955,7 +955,7 @@ impl SaeManifoldTerm {
                     // windows (inner_limit 3880 after 40 refine rounds and 1640 inner
                     // iterations, ‖g‖ trendless in [0.097, 7.09]) and the polish below,
                     // which only runs once those windows stop paying, never ran inside
-                    // the 900 s contract (job 529628: zero `[SAE-NEWTON]` lines). The
+                    // the 900 s contract (zero `[SAE-NEWTON]` lines). The
                     // polish commits only Armijo decreases of the penalized objective
                     // and bails, leaving the state untouched, when no damping buys one.
                     // A bail therefore falls through to the certificate windows exactly
@@ -1049,10 +1049,9 @@ impl SaeManifoldTerm {
                     // limit-boundary one needs a non-stationary gate, the stall branch
                     // needs an idempotent round, and the budget branch is this arm's
                     // `else`. So a state whose re-entries keep committing material
-                    // decreases refused here without taking one exact step. Pool job
-                    // 604252 at `5e8f45d7d`
-                    // (`/data/pool/sae2228/g5.seed2132.604252.txt`,
-                    // C=4 K=4 softmax, refine rounds 77–80) read ‖g‖ ≈ 9.4e-4 against
+                    // decreases refused here without taking one exact step. One run
+                    // at `5e8f45d7d` (C=4 K=4 softmax,
+                    // refine rounds 77–80) read ‖g‖ ≈ 9.4e-4 against
                     // tol 2.9e-3 while every inner iteration took a logit-only step
                     // (‖Δ_logit‖ 6.6e-3 → 1.48, gᵀΔ 5e-7 → 5e-5, many of them rejected
                     // and routed to the proximal correction), and the penalized
