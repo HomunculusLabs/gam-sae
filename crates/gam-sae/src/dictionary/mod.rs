@@ -31,7 +31,7 @@ use crate::rows::Rows;
 use faer::linalg::matmul::matmul;
 use faer::{Accum, MatMut, MatRef, get_global_parallelism};
 use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, ArrayViewMut2, s};
-use pursuit::{Gram, Pursuit, Scratch};
+use pursuit::Pursuit;
 use rayon::prelude::*;
 
 /// Marks a slot of [`Codes::support`] that holds no block. Such slots come last.
@@ -161,20 +161,6 @@ fn moments(rows: &impl Rows) -> Result<(Array1<f32>, f64), String> {
     Ok((sum.mapv(|value| (value / n as f64) as f32), total))
 }
 
-/// The atoms' inner products: stored if `uses` look-ups repay the table and it takes
-/// no more than a quarter of this process's memory.
-fn gram(atoms: ArrayView2<'_, f32>, uses: usize) -> Gram<'_> {
-    let count = atoms.nrows();
-    let bytes = (count as u64).saturating_mul(count as u64).saturating_mul(4);
-    let memory = gam_runtime::resource::process_memory_availability().capacity_bytes();
-    if uses < count || bytes > memory / 4 {
-        return Gram::Computed(atoms);
-    }
-    let mut table = Array2::zeros((count, count));
-    multiply_transposed(table.view_mut(), atoms, atoms);
-    Gram::Stored(table)
-}
-
 /// `out = left · rightᵀ`.
 fn multiply_transposed(
     mut out: ArrayViewMut2<'_, f32>,
@@ -208,46 +194,27 @@ fn code_rows(
     mut cross: Option<&mut Array2<f64>>,
 ) {
     let (n, width) = (rows.len(), rows.width());
-    let (count, b, active) = (dictionary.atoms.nrows(), dictionary.block_size, dictionary.active);
-    let gram = gram(dictionary.atoms.view(), n * active * b);
-    let pursuit = Pursuit {
-        gram: &gram,
-        block_size: b,
-    };
+    let count = dictionary.atoms.nrows();
+    let atoms = dictionary.atoms.as_standard_layout();
+    let pursuit = Pursuit::new(atoms.view(), dictionary.block_size, n * codes.values.ncols());
     let batch = (CORRELATIONS / count).clamp(64, 8192).min(n.max(1));
     let mut centred = Array2::<f32>::zeros((batch, width));
-    let mut correlations = Array2::<f32>::zeros((batch, count));
+    let mut work = Array2::<f32>::zeros((batch, count));
     for start in (0..n).step_by(batch) {
         let taken = start..(start + batch).min(n);
         let mut part = centred.slice_mut(s![..taken.len(), ..]);
         rows.read(start, part.view_mut());
         part -= &dictionary.mean;
         let part = part.view();
-        let mut correlations = correlations.slice_mut(s![..taken.len(), ..]);
-        multiply_transposed(correlations.view_mut(), part, dictionary.atoms.view());
         let mut support = codes.support.slice_mut(s![taken.clone(), ..]);
         let mut values = codes.values.slice_mut(s![taken.clone(), ..]);
-        (
-            part.outer_iter().into_par_iter(),
-            correlations.outer_iter().into_par_iter(),
-            support.outer_iter_mut().into_par_iter(),
-            values.outer_iter_mut().into_par_iter(),
+        pursuit.code(
+            part,
+            support.view_mut(),
+            values.view_mut(),
             &mut losses[taken.clone()],
-        )
-            .into_par_iter()
-            .with_min_len(16)
-            .for_each_init(
-                || Scratch::new(count, b, active),
-                |scratch, (row, correlations, mut support, mut values, loss)| {
-                    *loss = pursuit.code(
-                        correlations.as_slice().expect(CONTIGUOUS),
-                        row.iter().map(|&v| f64::from(v) * f64::from(v)).sum(),
-                        support.as_slice_mut().expect(CONTIGUOUS),
-                        values.as_slice_mut().expect(CONTIGUOUS),
-                        scratch,
-                    );
-                },
-            );
+            work.slice_mut(s![..taken.len(), ..]),
+        );
         if let Some(cross) = cross.as_deref_mut() {
             decoder::correlate(part, support.view(), values.view(), cross);
         }
