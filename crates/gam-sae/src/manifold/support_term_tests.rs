@@ -714,7 +714,7 @@ fn fixed_point_reaches_the_minimum_where_data_outweigh_the_priors() {
 #[test]
 fn coordinate_errors_are_the_scatter_of_the_fitted_coordinates() {
     use std::f64::consts::TAU;
-    let (rows, draws, noise) = (24usize, 200usize, 0.1);
+    let (rows, draws, noise) = (24usize, 200usize, 0.1_f64);
     let uniform = |index: usize| {
         let hash = gam_linalg::utils::splitmix64_hash(index as u64);
         ((hash >> 11) as f64 + 0.5) / (1_u64 << 53) as f64
