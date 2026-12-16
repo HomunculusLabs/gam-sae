@@ -1035,91 +1035,32 @@ impl SaeManifoldTerm {
     /// Harvest the per-atom inner-decoder-smooth byproducts (#1097) the
     /// residual-gauge certificate's post-PIRLS atom inference reports consume.
     ///
-    /// This is the post-fit harness seam: it needs the reconstruction target `Z`
-    /// (`target`) and the fitted dispersion `φ` (`dispersion`), both available
-    /// only after the joint fit converges and the engine has discarded `Z` from
-    /// the objective. For each atom `k` it captures the Gaussian-identity
-    /// penalized smooth of the atom's leading decoder output channel `j`
-    /// (largest column 2-norm of `B_k`) against its partial residual
-    /// `e_{i} = z_i − fitted_i + a_{ik} g_k(t_i)` on channel `j`, holding all
-    /// other atoms and the assignment fixed at the fitted optimum — exactly the
-    /// fixed snapshot ([`crate::identifiability::AtomInnerFit`]) the Riesz
-    /// debiasing reads.
+    /// For each atom `k` it captures the Gaussian-identity penalized smooth of the
+    /// atom's leading decoder output channel `j` (largest column 2-norm of `B_k`),
+    /// holding all other atoms and the assignment fixed at the fitted optimum
+    /// ([`crate::identifiability::AtomInnerFit`]).
     ///
     /// A pure read of the fitted state: it mutates only the diagnostic
     /// `atom_inner_fits` field, never a loss / criterion / penalty / optimizer
     /// state. Atoms with no active rows or a degenerate (rank-deficient,
     /// non-SPD) inner Hessian get a `None` slot — the genuine prerequisite (an
     /// SPD penalized inner Hessian on a non-empty active set) is absent there.
-    pub fn set_atom_inner_fits(
-        &mut self,
-        target: ArrayView2<'_, f64>,
-        dispersion: f64,
-    ) -> Result<(), String> {
-        if !dispersion.is_finite() || dispersion <= 0.0 {
-            return Err(format!(
-                "SaeManifoldTerm::set_atom_inner_fits: dispersion must be finite and positive, got {dispersion}"
-            ));
-        }
+    pub fn set_atom_inner_fits(&mut self) -> Result<(), String> {
         let n = self.n_obs();
-        let p = self.output_dim();
         let k_atoms = self.k_atoms();
-        if target.dim() != (n, p) {
-            return Err(format!(
-                "SaeManifoldTerm::set_atom_inner_fits: target {:?} != ({n}, {p})",
-                target.dim()
-            ));
-        }
-
-        // #1026 — `atom_inner_fits` is a pure diagnostic; skip its dense (N×K×P)
-        // tensor (~256 GiB at K=32768,P=32) past a cell ceiling — all-None slots,
-        // never OOM. The fit is unaffected; only this audit field is absent.
-        if n.saturating_mul(k_atoms).saturating_mul(p) > 64_000_000 {
-            self.atom_inner_fits = Some((0..k_atoms).map(|_| None).collect());
+        // The snapshots are a diagnostic and hold two designs per atom, up to
+        // N×M numbers each. Past this many cells every slot stays `None`.
+        let cells: usize = self.atoms.iter().map(|atom| n.saturating_mul(atom.basis_size())).sum();
+        if cells > 64_000_000 {
+            self.atom_inner_fits = Some(vec![None; k_atoms]);
             return Ok(());
         }
-
-        // Settled per-row assignments and per-(row, atom) decoded outputs, so the
-        // per-atom partial residual is `e_k = (z − fitted) + a_k decoded_k`.
-        let mut assignments = Vec::with_capacity(n);
-        for row in 0..n {
-            assignments.push(self.assignment.try_assignments_row(row)?);
-        }
-        let mut decoded = Array3::<f64>::zeros((n, k_atoms, p));
-        let mut dbuf = vec![0.0_f64; p];
-        for row in 0..n {
-            for atom_idx in 0..k_atoms {
-                self.atoms[atom_idx].fill_decoded_row(row, &mut dbuf);
-                for c in 0..p {
-                    decoded[[row, atom_idx, c]] = dbuf[c];
-                }
-            }
-        }
-        let mut fitted = Array2::<f64>::zeros((n, p));
-        for row in 0..n {
-            for atom_idx in 0..k_atoms {
-                let a = assignments[row][atom_idx];
-                if a == 0.0 {
-                    continue;
-                }
-                for c in 0..p {
-                    fitted[[row, c]] += a * decoded[[row, atom_idx, c]];
-                }
-            }
-        }
-
-        let mut inner_fits: Vec<Option<crate::identifiability::AtomInnerFit>> =
-            Vec::with_capacity(k_atoms);
-        for atom_idx in 0..k_atoms {
-            inner_fits.push(self.build_atom_inner_fit(
-                atom_idx,
-                target,
-                &assignments,
-                decoded.view(),
-                fitted.view(),
-                dispersion,
-            )?);
-        }
+        let assignments = (0..n)
+            .map(|row| self.assignment.try_assignments_row(row))
+            .collect::<Result<Vec<_>, _>>()?;
+        let inner_fits = (0..k_atoms)
+            .map(|atom_idx| self.build_atom_inner_fit(atom_idx, &assignments))
+            .collect::<Result<Vec<_>, _>>()?;
         self.atom_inner_fits = Some(inner_fits);
         Ok(())
     }
@@ -1131,11 +1072,7 @@ impl SaeManifoldTerm {
     pub(crate) fn build_atom_inner_fit(
         &self,
         atom_idx: usize,
-        target: ArrayView2<'_, f64>,
         assignments: &[Array1<f64>],
-        decoded: ArrayView3<'_, f64>,
-        fitted: ArrayView2<'_, f64>,
-        dispersion: f64,
     ) -> Result<Option<crate::identifiability::AtomInnerFit>, String> {
         let atom = &self.atoms[atom_idx];
         let n = atom.n_obs();
@@ -1176,29 +1113,15 @@ impl SaeManifoldTerm {
 
         let mut design = Array2::<f64>::zeros((n_active, m));
         let mut derivative_design = Array2::<f64>::zeros((n_active, m));
-        let mut row_scores = Array2::<f64>::zeros((n_active, m));
         let mut weights = Array1::<f64>::zeros(n_active);
         for (slot, &row) in active.iter().enumerate() {
             let a_ik = assignments[row][atom_idx];
-            let w_i = a_ik * a_ik;
-            weights[slot] = w_i;
+            weights[slot] = a_ik * a_ik;
             for col in 0..m {
                 design[[slot, col]] = atom.basis_values[[row, col]];
                 // Leading latent axis (axis 0) is the atom's primary coordinate;
                 // it is the one the average-derivative functional integrates.
                 derivative_design[[slot, col]] = atom.basis_jacobian[[row, col, 0]];
-            }
-            // Partial residual on channel j, then the inner-smooth working
-            // response z_i = e_i / a_ik so that w_i (z_i − Φᵀβ) = a_ik r_i.
-            let e_i = target[[row, j_lead]] - fitted[[row, j_lead]]
-                + a_ik * decoded[[row, atom_idx, j_lead]];
-            let mu_hat = design.row(slot).dot(&beta);
-            let z_i = e_i / a_ik;
-            let res_i = z_i - mu_hat;
-            // Gaussian-identity score s_i = −w_i res_i Φ_i / φ.
-            let scale = -w_i * res_i / dispersion;
-            for col in 0..m {
-                row_scores[[slot, col]] = scale * design[[slot, col]];
             }
         }
 
@@ -1258,7 +1181,6 @@ impl SaeManifoldTerm {
             beta,
             penalty,
             penalized_hessian,
-            row_scores,
             weights,
             peak_design_row,
             mode_design_row,
@@ -2455,8 +2377,7 @@ impl SaeManifoldTerm {
                             ))),
                 // #1097: the per-atom inner-decoder-smooth snapshot,
                 // attached when the post-fit harness has run
-                // [`Self::set_atom_inner_fits`] (it needs the reconstruction
-                // target Z, dropped from the objective at fit end). `None` on a
+                // [`Self::set_atom_inner_fits`]. `None` on a
                 // bare certificate-only model, or for a degenerate atom whose
                 // inner Hessian was not SPD.
                 inner_fit: self
