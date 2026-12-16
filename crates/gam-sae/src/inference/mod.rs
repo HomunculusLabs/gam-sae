@@ -11,7 +11,6 @@
 pub mod atlas_holonomy;
 pub mod atlas_nerve;
 pub mod atom_lens;
-pub mod atom_shape_race;
 pub mod checkpoint_dynamics;
 pub mod cross_model_transport;
 pub mod layer_transport;
