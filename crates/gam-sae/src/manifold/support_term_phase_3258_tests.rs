@@ -66,7 +66,7 @@ fn noisy_ring_returns_3258(log_lambda: f64, alpha: f64) {
     let report = term
         .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
         .unwrap_or_else(|error| panic!("log λ = {log_lambda}, α = {alpha:e}: {error}"));
-    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
+    let parameter_scale = term.parameter_iterate_scale();
     assert!(
         report.newton_displacement.certifies(parameter_scale, tolerance),
         "log λ = {log_lambda}, α = {alpha:e}: displacement {:.3e}",

@@ -1,4 +1,4 @@
-//! The exact stationarity Hessian of a support-sparse state, factored by eliminating its rows.
+//! The exact Hessian of a support-sparse state, factored by eliminating its rows.
 //!
 //! ```text
 //! A = [ T  C ; Cᵀ  D ],     S = D − Cᵀ T⁻¹ C
@@ -8,56 +8,48 @@
 //! definite exactly when every row block and `S` are. One factorization decides that, solves
 //! against `A`, and needs memory for the decoders only, however many rows there are.
 //!
-//! An exact symmetry of the fit makes `A` singular, so what is factored is `A + σM`, with `M`
-//! the diagonal of the majorizer and `σ` half of [`support_outer_curvature_floor`]. A direction
-//! `v` with `vᵀAv > −σ·vᵀMv` counts as not curving down. Solves are refined against `A` itself
-//! and leave out the directions along which `A` does not curve.
+//! What is factored is `A + σM`, with `M` the diagonal of the majorizer. An exact symmetry of
+//! the fit makes `A` singular, so `σ` is at least [`least_shift`]: a direction `v` with
+//! `vᵀAv > −σ·vᵀMv` there counts as not curving down. A larger `σ` damps a Newton step.
 
 use super::*;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{Axis, s};
 
-/// One row of the arrow.
-struct RowBlock {
-    /// Inverse of the row's shifted coordinate block.
-    inverse: Array2<f64>,
-    /// Coupling to the decoders of the row's atoms, side by side in slot order.
-    coupling: Array2<f64>,
-    /// Each slot's columns in `coupling`, and their place among all decoders.
-    columns: Vec<(Range<usize>, Range<usize>)>,
+/// The smallest relative change of the Hessian that its assembly in f64 resolves.
+fn curvature_resolution() -> f64 {
+    f64::EPSILON.sqrt()
 }
 
-impl RowBlock {
-    /// `C v` for a vector over all decoders.
-    fn forward(&self, border: &Array1<f64>) -> Array1<f64> {
-        let mut out = Array1::<f64>::zeros(self.inverse.nrows());
-        for (local, place) in &self.columns {
-            out += &self
-                .coupling
-                .slice(s![.., local.clone()])
-                .dot(&border.slice(s![place.clone()]));
-        }
-        out
-    }
-
-    /// Subtract `Cᵀ v` from `border`.
-    fn take_transpose(&self, local: &Array1<f64>, border: &mut Array1<f64>) {
-        for (columns, place) in &self.columns {
-            let part = self.coupling.slice(s![.., columns.clone()]).t().dot(local);
-            let mut border = border.slice_mut(s![place.clone()]);
-            border -= &part;
-        }
-    }
+/// The shift that stands for none.
+pub(super) fn least_shift() -> f64 {
+    0.5 * curvature_resolution()
 }
 
-pub(super) struct ExactArrow<'a> {
-    term: &'a SaeSupportSparseTerm,
+/// A direction along which the Hessian curves down, of unit length in the metric `M`.
+#[derive(Debug)]
+pub(super) struct FallingDirection {
+    pub(super) curvature: f64,
+    pub(super) direction: SaeArrowVector,
+}
+
+pub(super) struct ExactHessian<'a> {
     system: &'a ArrowSchurSystem,
     rows: &'a [SupportOuterDifferentialRow],
+    /// `T`.
+    coordinates: Vec<Array2<f64>>,
+    /// `D`.
+    decoders: Array2<f64>,
+    /// For each atom, its place in `D` and the rows and slots that use it.
+    atoms: Vec<(Range<usize>, Vec<(usize, usize)>)>,
     metric: SaeArrowVector,
-    blocks: Vec<RowBlock>,
-    /// The factor of `S` after scaling its rows and columns by `scale`.
-    scale: Array1<f64>,
+}
+
+pub(super) struct Factor<'a> {
+    hessian: &'a ExactHessian<'a>,
+    /// `T⁻¹`, shifted.
+    inverses: Vec<Array2<f64>>,
+    /// The factor of `S` after dividing its rows and columns by the root of the metric.
     border: FaerCholeskyFactor,
 }
 
@@ -67,7 +59,7 @@ fn stiffness(diagonal: Array1<f64>) -> Array1<f64> {
     let largest = diagonal.iter().fold(0.0_f64, |largest, &value| largest.max(value));
     let largest = if largest > 0.0 { largest } else { 1.0 };
     diagonal.mapv(|value| {
-        if value > support_outer_curvature_floor() * largest {
+        if value > curvature_resolution() * largest {
             value
         } else {
             largest
@@ -75,24 +67,88 @@ fn stiffness(diagonal: Array1<f64>) -> Array1<f64> {
     })
 }
 
-fn metric_square(vector: &SaeArrowVector, metric: &SaeArrowVector) -> f64 {
-    let part = |vector: &Array1<f64>, metric: &Array1<f64>| {
+fn square(vector: &SaeArrowVector, weights: &SaeArrowVector) -> f64 {
+    let part = |vector: &Array1<f64>, weights: &Array1<f64>| {
         vector
             .iter()
-            .zip(metric)
+            .zip(weights)
             .map(|(value, weight)| weight * value * value)
             .sum::<f64>()
     };
-    part(&vector.t, &metric.t) + part(&vector.beta, &metric.beta)
+    part(&vector.t, &weights.t) + part(&vector.beta, &weights.beta)
 }
 
-impl SaeSupportSparseTerm {
-    /// Factor the exact Hessian, or return a direction along which it curves down.
-    pub(super) fn exact_curvature<'a>(
-        &'a self,
+impl SupportOuterDifferentialSlot {
+    /// The slot's decoder among all decoders.
+    fn decoder(&self, outputs: usize) -> Range<usize> {
+        self.beta_offset..self.beta_offset + self.phi.len() * outputs
+    }
+}
+
+/// The row's part of `C`. For basis function `m` and output `p` of a slot it is
+/// `φ_m·J_p − ∂φ_m·r_p`, the last term on the slot's own coordinates.
+impl SupportOuterDifferentialRow {
+    /// `C v` for a vector over all decoders.
+    fn coupled(&self, border: &Array1<f64>) -> Array1<f64> {
+        let outputs = self.residual.len();
+        let mut fit = Array1::<f64>::zeros(outputs);
+        let mut out = Array1::<f64>::zeros(self.jacobian.nrows());
+        for slot in &self.slots {
+            let own = border.slice(s![slot.decoder(outputs)]);
+            for (basis, part) in own.exact_chunks(outputs).into_iter().enumerate() {
+                fit.scaled_add(slot.phi[basis], &part);
+                let pull = part.dot(&self.residual);
+                for (axis, slope) in slot.jet.row(basis).iter().enumerate() {
+                    out[slot.coordinate_offset + axis] -= slope * pull;
+                }
+            }
+        }
+        out + self.jacobian.dot(&fit)
+    }
+
+    /// Add `sign·Cᵀ v` to `border`.
+    fn add_coupled_transpose(&self, local: ArrayView1<'_, f64>, sign: f64, border: &mut Array1<f64>) {
+        let outputs = self.residual.len();
+        let fit = self.jacobian.t().dot(&local);
+        for slot in &self.slots {
+            let mut own = border.slice_mut(s![slot.decoder(outputs)]);
+            for (basis, mut part) in own.exact_chunks_mut(outputs).into_iter().enumerate() {
+                let slope = slot
+                    .jet
+                    .row(basis)
+                    .iter()
+                    .enumerate()
+                    .map(|(axis, slope)| slope * local[slot.coordinate_offset + axis])
+                    .sum::<f64>();
+                part.scaled_add(sign * slot.phi[basis], &fit);
+                part.scaled_add(-sign * slope, &self.residual);
+            }
+        }
+    }
+
+    /// The slot's columns of `C`.
+    fn coupling(&self, slot: &SupportOuterDifferentialSlot) -> Array2<f64> {
+        let outputs = self.residual.len();
+        let mut out = Array2::<f64>::zeros((self.jacobian.nrows(), slot.phi.len() * outputs));
+        for (basis, &phi) in slot.phi.iter().enumerate() {
+            let mut part = out.slice_mut(s![.., basis * outputs..(basis + 1) * outputs]);
+            part.scaled_add(phi, &self.jacobian);
+            for (axis, &slope) in slot.jet.row(basis).iter().enumerate() {
+                part.row_mut(slot.coordinate_offset + axis)
+                    .scaled_add(-slope, &self.residual);
+            }
+        }
+        out
+    }
+}
+
+impl<'a> ExactHessian<'a> {
+    /// The Hessian of `term` at the state `system` and `rows` were assembled in.
+    pub(super) fn new(
+        term: &SaeSupportSparseTerm,
         system: &'a ArrowSchurSystem,
         rows: &'a [SupportOuterDifferentialRow],
-    ) -> Result<Result<ExactArrow<'a>, SupportNegativeCurvatureMode>, String> {
+    ) -> Result<Self, String> {
         let bytes = 3 * (system.k as u128).pow(2) * std::mem::size_of::<f64>() as u128;
         let budget = crate::manifold::sae_host_in_core_budget_bytes().0 as u128;
         if bytes > budget {
@@ -107,109 +163,246 @@ impl SaeSupportSparseTerm {
             .as_ref()
             .ok_or("the arrow system has no decoder operator")?
             .to_dense();
-        let coordinates = system
-            .rows
-            .iter()
-            .flat_map(|row| row.htt.diag().to_vec())
-            .collect::<Array1<f64>>();
-        let metric = SaeArrowVector {
-            t: stiffness(coordinates),
-            beta: stiffness(decoders.diag().to_owned()),
-        };
-        let mut shift = 0.5 * support_outer_curvature_floor();
-        while shift < 1.0 {
-            let mut direction =
-                match self.eliminate_rows(system, rows, &decoders, &metric, shift)? {
-                    Ok(arrow) => return Ok(Ok(arrow)),
-                    Err(direction) => direction,
-                };
-            let length = metric_square(&direction, &metric).sqrt();
-            direction.t /= length;
-            direction.beta /= length;
-            let applied = self.support_outer_exact_hessian_apply(system, rows, &direction)?;
-            let curvature = sae_inner(&applied, &direction);
-            if !curvature.is_finite() {
-                return Err("the exact curvature is not finite".to_string());
-            }
-            if curvature < -0.5 * shift {
-                return Ok(Err(SupportNegativeCurvatureMode {
-                    curvature,
-                    resolution: shift,
-                    direction,
-                }));
-            }
-            // Rounding refused the factorization, not curvature: resolve less.
-            shift *= 2.0;
-        }
-        Err("the exact curvature is lost to rounding".to_string())
-    }
-
-    /// Factor `A + shift·M`, or return a direction along which it does not curve up.
-    fn eliminate_rows<'a>(
-        &'a self,
-        system: &'a ArrowSchurSystem,
-        rows: &'a [SupportOuterDifferentialRow],
-        decoders: &Array2<f64>,
-        metric: &SaeArrowVector,
-        shift: f64,
-    ) -> Result<Result<ExactArrow<'a>, SaeArrowVector>, String> {
-        let eliminated = rows
+        let coordinates = rows
             .par_iter()
-            .enumerate()
-            .map(|(index, row)| self.eliminate_row(system, index, row, metric, shift))
-            .collect::<Result<Vec<_>, String>>()?;
-        // Rows do not couple to each other, so all that curve down can move together.
-        if eliminated.iter().any(|(_, falls)| falls.is_some()) {
-            let mut direction = SaeArrowVector {
-                t: Array1::zeros(metric.t.len()),
-                beta: Array1::zeros(system.k),
-            };
-            for (index, (_, falls)) in eliminated.iter().enumerate() {
-                if let Some(falls) = falls {
-                    let place = system.row_offsets[index]..system.row_offsets[index + 1];
-                    direction.t.slice_mut(s![place]).assign(falls);
-                }
-            }
-            return Ok(Err(direction));
-        }
-        let blocks = eliminated
-            .into_iter()
-            .map(|(block, _)| block)
-            .collect::<Vec<_>>();
-
-        let mut schur = decoders.clone();
-        let mut strips = Vec::with_capacity(self.k_atoms());
-        let mut rest = schur.view_mut();
-        for atom in &self.atoms {
-            let (strip, below) = rest.split_at(Axis(0), atom.basis_size() * self.output_dim);
-            strips.push(strip);
-            rest = below;
-        }
-        strips
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(atom, mut strip)| {
-                for &(row, slot) in &self.atom_rows[atom] {
-                    let block = &blocks[row];
-                    let (local, own) = &block.columns[slot];
-                    let left = block
-                        .inverse
-                        .dot(&block.coupling.slice(s![.., local.clone()]));
-                    for (local, place) in &block.columns {
-                        if place.start <= own.start {
-                            general_mat_mul(
-                                -1.0,
-                                &left.t(),
-                                &block.coupling.slice(s![.., local.clone()]),
-                                1.0,
-                                &mut strip.slice_mut(s![.., place.clone()]),
-                            );
+            .zip(&system.rows)
+            .map(|(row, block)| {
+                let mut exact = block.htt.clone();
+                for slot in &row.slots {
+                    let offset = slot.coordinate_offset;
+                    for a in 0..slot.jet.ncols() {
+                        for b in 0..slot.jet.ncols() {
+                            exact[[offset + a, offset + b]] +=
+                                term.exact_coordinate_excess(row, slot, a, b);
                         }
                     }
                 }
-            });
-        let scale = metric.beta.mapv(|value| value.sqrt().recip());
-        for row in 0..system.k {
+                (&exact + &exact.t()) * 0.5
+            })
+            .collect::<Vec<_>>();
+        if decoders
+            .iter()
+            .chain(coordinates.iter().flatten())
+            .any(|value| !value.is_finite())
+        {
+            return Err("the exact Hessian is not finite".to_string());
+        }
+        let mut place = 0;
+        let atoms = term
+            .atoms
+            .iter()
+            .zip(&term.atom_rows)
+            .map(|(atom, uses)| {
+                let start = place;
+                place += atom.basis_size() * term.output_dim;
+                (start..place, uses.clone())
+            })
+            .collect();
+        let metric = SaeArrowVector {
+            t: stiffness(
+                system
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.htt.diag().to_vec())
+                    .collect(),
+            ),
+            beta: stiffness(decoders.diag().to_owned()),
+        };
+        Ok(Self {
+            system,
+            rows,
+            coordinates,
+            decoders,
+            atoms,
+            metric,
+        })
+    }
+
+    /// The gradient of the penalized objective at the same state.
+    pub(super) fn gradient(&self) -> SaeArrowVector {
+        SaeArrowVector {
+            t: self
+                .system
+                .rows
+                .iter()
+                .flat_map(|row| row.gt.iter().copied())
+                .collect(),
+            beta: self.system.gb.clone(),
+        }
+    }
+
+    /// `vᵀMv`.
+    pub(super) fn metric_square(&self, vector: &SaeArrowVector) -> f64 {
+        square(vector, &self.metric)
+    }
+
+    /// `A v`.
+    pub(super) fn apply(&self, vector: &SaeArrowVector) -> SaeArrowVector {
+        let mut t = Array1::<f64>::zeros(vector.t.len());
+        let mut beta = self.decoders.dot(&vector.beta);
+        for (index, row) in self.rows.iter().enumerate() {
+            let local = vector.t.slice(s![self.place(index)]);
+            let own = row.coupled(&vector.beta) + self.coordinates[index].dot(&local);
+            t.slice_mut(s![self.place(index)]).assign(&own);
+            row.add_coupled_transpose(local, 1.0, &mut beta);
+        }
+        SaeArrowVector { t, beta }
+    }
+
+    fn place(&self, row: usize) -> Range<usize> {
+        self.system.row_offsets[row]..self.system.row_offsets[row + 1]
+    }
+
+    /// Factor `A + shift·M`, or `None` when it does not curve up everywhere.
+    pub(super) fn factor(&self, shift: f64) -> Result<Option<Factor<'_>>, String> {
+        let Ok(inverses) = self.eliminate(shift)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .reduce(&inverses, shift)?
+            .cholesky(Side::Lower)
+            .ok()
+            .map(|border| Factor {
+                hessian: self,
+                inverses,
+                border,
+            }))
+    }
+
+    /// The first shift from `shift` up at which [`Self::factor`] succeeds. `known` is a shift
+    /// that is expected to be enough.
+    pub(super) fn damp(&self, mut shift: f64, mut known: f64) -> Result<(f64, Factor<'_>), String> {
+        let mut growth = 2.0;
+        while shift.is_finite() {
+            if let Some(factor) = self.factor(shift)? {
+                return Ok((shift, factor));
+            }
+            shift = (growth * shift).max(known);
+            known = 0.0;
+            growth *= 2.0;
+        }
+        Err("no finite shift makes the exact Hessian curve up".to_string())
+    }
+
+    /// The direction along which `A + least_shift·M` curves down most, if `A` itself does.
+    pub(super) fn falling(&self) -> Result<Option<FallingDirection>, String> {
+        let shift = least_shift();
+        let mut direction = match self.eliminate(shift)? {
+            Err(direction) => direction,
+            Ok(inverses) => {
+                let (values, vectors) = self
+                    .reduce(&inverses, shift)?
+                    .eigh(Side::Lower)
+                    .map_err(|error| format!("exact curvature of the decoders: {error}"))?;
+                let lowest = (0..values.len())
+                    .min_by(|&a, &b| values[a].total_cmp(&values[b]))
+                    .ok_or("the arrow system has no decoders")?;
+                let beta = &vectors.column(lowest) / &self.metric.beta.mapv(f64::sqrt);
+                let mut t = Array1::<f64>::zeros(self.metric.t.len());
+                for (index, row) in self.rows.iter().enumerate() {
+                    let follows = inverses[index].dot(&row.coupled(&beta));
+                    t.slice_mut(s![self.place(index)]).assign(&-follows);
+                }
+                SaeArrowVector { t, beta }
+            }
+        };
+        let length = self.metric_square(&direction).sqrt();
+        direction.t /= length;
+        direction.beta /= length;
+        let curvature = sae_inner(&self.apply(&direction), &direction);
+        // Anything less is the rounding of the factorization.
+        Ok((curvature < -0.5 * shift).then_some(FallingDirection {
+            curvature,
+            direction,
+        }))
+    }
+
+    /// `(T + shift·M)⁻¹`. Rows do not couple to each other, so if some do not curve up, all
+    /// their lowest directions together are one direction that does not.
+    fn eliminate(&self, shift: f64) -> Result<Result<Vec<Array2<f64>>, SaeArrowVector>, String> {
+        let eliminated = self
+            .coordinates
+            .par_iter()
+            .enumerate()
+            .map(|(index, block)| self.eliminate_row(index, block, shift))
+            .collect::<Result<Vec<_>, String>>()?;
+        if eliminated.iter().all(|(_, falls)| falls.is_none()) {
+            return Ok(Ok(eliminated.into_iter().map(|(inverse, _)| inverse).collect()));
+        }
+        let mut direction = SaeArrowVector {
+            t: Array1::zeros(self.metric.t.len()),
+            beta: Array1::zeros(self.metric.beta.len()),
+        };
+        for (index, (_, falls)) in eliminated.iter().enumerate() {
+            if let Some(falls) = falls {
+                direction.t.slice_mut(s![self.place(index)]).assign(falls);
+            }
+        }
+        Ok(Err(direction))
+    }
+
+    /// One row's inverse, and its lowest direction if that does not curve up.
+    fn eliminate_row(
+        &self,
+        index: usize,
+        block: &Array2<f64>,
+        shift: f64,
+    ) -> Result<(Array2<f64>, Option<Array1<f64>>), String> {
+        if block.is_empty() {
+            return Ok((block.clone(), None));
+        }
+        let scale = self
+            .metric
+            .t
+            .slice(s![self.place(index)])
+            .mapv(|value| value.sqrt().recip());
+        let scaled =
+            Array2::from_shape_fn(block.dim(), |(a, b)| block[[a, b]] * scale[a] * scale[b]);
+        let (values, mut frame) = scaled
+            .eigh(Side::Lower)
+            .map_err(|error| format!("exact curvature of row {index}: {error}"))?;
+        for (mut line, scale) in frame.outer_iter_mut().zip(&scale) {
+            line *= *scale;
+        }
+        let falls = (0..values.len())
+            .min_by(|&a, &b| values[a].total_cmp(&values[b]))
+            .filter(|&lowest| values[lowest] + shift <= 0.0)
+            .map(|lowest| frame.column(lowest).to_owned());
+        let inverse = (&frame / &values.mapv(|value| value + shift)).dot(&frame.t());
+        Ok((inverse, falls))
+    }
+
+    /// `S`, shifted, with its rows and columns divided by the root of the metric.
+    fn reduce(&self, inverses: &[Array2<f64>], shift: f64) -> Result<Array2<f64>, String> {
+        let outputs = self.rows.first().map_or(0, |row| row.residual.len());
+        let mut schur = self.decoders.clone();
+        let mut strips = Vec::with_capacity(self.atoms.len());
+        let mut rest = schur.view_mut();
+        for (place, uses) in &self.atoms {
+            let (strip, below) = rest.split_at(Axis(0), place.len());
+            strips.push((strip, uses));
+            rest = below;
+        }
+        strips.into_par_iter().for_each(|(mut strip, uses)| {
+            for &(index, slot) in uses {
+                let row = &self.rows[index];
+                let own = &row.slots[slot];
+                let left = inverses[index].dot(&row.coupling(own));
+                for other in &row.slots {
+                    if other.beta_offset <= own.beta_offset {
+                        general_mat_mul(
+                            -1.0,
+                            &left.t(),
+                            &row.coupling(other),
+                            1.0,
+                            &mut strip.slice_mut(s![.., other.decoder(outputs)]),
+                        );
+                    }
+                }
+            }
+        });
+        let scale = self.metric.beta.mapv(|value| value.sqrt().recip());
+        for row in 0..scale.len() {
             for column in 0..=row {
                 let value = schur[[row, column]] * scale[row] * scale[column];
                 schur[[row, column]] = value;
@@ -217,145 +410,61 @@ impl SaeSupportSparseTerm {
             }
             schur[[row, row]] += shift;
         }
-        if schur.iter().any(|value| !value.is_finite()) {
-            return Err("the exact curvature of the decoders is not finite".to_string());
+        if schur.iter().all(|value| value.is_finite()) {
+            Ok(schur)
+        } else {
+            Err("the exact curvature of the decoders is not finite".to_string())
         }
-        if let Ok(border) = schur.cholesky(Side::Lower) {
-            return Ok(Ok(ExactArrow {
-                term: self,
-                system,
-                rows,
-                metric: metric.clone(),
-                blocks,
-                scale,
-                border,
-            }));
-        }
-        let (values, vectors) = schur
-            .eigh(Side::Lower)
-            .map_err(|error| format!("exact curvature of the decoders: {error}"))?;
-        let lowest = (0..values.len())
-            .min_by(|&a, &b| values[a].total_cmp(&values[b]))
-            .ok_or("the arrow system has no decoders")?;
-        let beta = &vectors.column(lowest) * &scale;
-        let mut t = Array1::<f64>::zeros(metric.t.len());
-        for (index, block) in blocks.iter().enumerate() {
-            let place = system.row_offsets[index]..system.row_offsets[index + 1];
-            let follows = block.inverse.dot(&block.forward(&beta));
-            t.slice_mut(s![place]).assign(&-follows);
-        }
-        Ok(Err(SaeArrowVector { t, beta }))
-    }
-
-    /// One row's inverse and coupling, and its lowest direction if that does not curve up.
-    fn eliminate_row(
-        &self,
-        system: &ArrowSchurSystem,
-        index: usize,
-        row: &SupportOuterDifferentialRow,
-        metric: &SaeArrowVector,
-        shift: f64,
-    ) -> Result<(RowBlock, Option<Array1<f64>>), String> {
-        let q = row.jacobian.nrows();
-        let p = self.output_dim;
-        let start = system.row_offsets[index];
-        let mut exact = system.rows[index].htt.clone();
-        let mut columns = Vec::with_capacity(row.slots.len());
-        let mut width = 0;
-        for slot in &row.slots {
-            let offset = slot.coordinate_offset;
-            for a in 0..slot.jet.ncols() {
-                for b in 0..slot.jet.ncols() {
-                    exact[[offset + a, offset + b]] +=
-                        self.exact_coordinate_excess(row, slot, a, b);
-                }
-            }
-            let own = slot.phi.len() * p;
-            columns.push((width..width + own, slot.beta_offset..slot.beta_offset + own));
-            width += own;
-        }
-        let scale = metric
-            .t
-            .slice(s![start..start + q])
-            .mapv(|value| value.sqrt().recip());
-        let scaled = Array2::from_shape_fn((q, q), |(a, b)| {
-            0.5 * (exact[[a, b]] + exact[[b, a]]) * scale[a] * scale[b]
-        });
-        if scaled.iter().any(|value| !value.is_finite()) {
-            return Err(format!("the exact curvature of row {index} is not finite"));
-        }
-        if q == 0 {
-            let block = RowBlock {
-                inverse: scaled,
-                coupling: Array2::zeros((0, width)),
-                columns,
-            };
-            return Ok((block, None));
-        }
-        let (values, mut frame) = scaled
-            .eigh(Side::Lower)
-            .map_err(|error| format!("exact curvature of row {index}: {error}"))?;
-        for (mut line, scale) in frame.outer_iter_mut().zip(&scale) {
-            line *= *scale;
-        }
-        let falls = (0..q)
-            .min_by(|&a, &b| values[a].total_cmp(&values[b]))
-            .filter(|&lowest| values[lowest] + shift <= 0.0)
-            .map(|lowest| frame.column(lowest).to_owned());
-        let inverse = (&frame / &values.mapv(|value| value + shift)).dot(&frame.t());
-
-        let mut coupling = Array2::<f64>::zeros((q, width));
-        for (slot, (local, _)) in row.slots.iter().zip(&columns) {
-            for (basis, &phi) in slot.phi.iter().enumerate() {
-                for output in 0..p {
-                    let column = local.start + basis * p + output;
-                    for a in 0..q {
-                        coupling[[a, column]] = phi * row.jacobian[[a, output]];
-                    }
-                    for a in 0..slot.jet.ncols() {
-                        coupling[[slot.coordinate_offset + a, column]] -=
-                            slot.jet[[basis, a]] * row.residual[output];
-                    }
-                }
-            }
-        }
-        Ok((
-            RowBlock {
-                inverse,
-                coupling,
-                columns,
-            },
-            falls,
-        ))
     }
 }
 
-impl ExactArrow<'_> {
+impl Factor<'_> {
+    /// `(A + σM)⁻¹ rhs`.
+    pub(super) fn shifted_solve(&self, rhs: &SaeArrowVector) -> SaeArrowVector {
+        let hessian = self.hessian;
+        let mut t = rhs.t.clone();
+        let mut border = rhs.beta.clone();
+        for (index, row) in hessian.rows.iter().enumerate() {
+            let solved = self.inverses[index].dot(&t.slice(s![hessian.place(index)]));
+            row.add_coupled_transpose(solved.view(), -1.0, &mut border);
+            t.slice_mut(s![hessian.place(index)]).assign(&solved);
+        }
+        let root = hessian.metric.beta.mapv(f64::sqrt);
+        let beta = self.border.solvevec(&(&border / &root)) / &root;
+        for (index, row) in hessian.rows.iter().enumerate() {
+            let follows = self.inverses[index].dot(&row.coupled(&beta));
+            let mut own = t.slice_mut(s![hessian.place(index)]);
+            own -= &follows;
+        }
+        SaeArrowVector { t, beta }
+    }
+
     /// `A⁻¹ rhs`, refined until the residual stops halving, and zero along exact symmetries.
     pub(super) fn solve(&self, rhs: &SaeArrowVector) -> Result<SaeArrowVector, String> {
+        let hessian = self.hessian;
         let dual = SaeArrowVector {
-            t: self.metric.t.mapv(f64::recip),
-            beta: self.metric.beta.mapv(f64::recip),
+            t: hessian.metric.t.mapv(f64::recip),
+            beta: hessian.metric.beta.mapv(f64::recip),
         };
         let mut solution = SaeArrowVector {
             t: Array1::zeros(rhs.t.len()),
             beta: Array1::zeros(rhs.beta.len()),
         };
         let mut left = rhs.clone();
-        let mut size = metric_square(&left, &dual).sqrt();
+        let mut size = square(&left, &dual).sqrt();
         while size > 0.0 {
             // `(A + σM)⁻¹ A (A + σM)⁻¹` is `A⁻¹` where `A` curves and nothing where it does not.
-            let step = self.shifted_solve(&self.apply(&self.shifted_solve(&left))?);
+            let step = self.shifted_solve(&hessian.apply(&self.shifted_solve(&left)));
             let next = SaeArrowVector {
                 t: &solution.t + &step.t,
                 beta: &solution.beta + &step.beta,
             };
-            let applied = self.apply(&next)?;
+            let applied = hessian.apply(&next);
             left = SaeArrowVector {
                 t: &rhs.t - &applied.t,
                 beta: &rhs.beta - &applied.beta,
             };
-            let next_size = metric_square(&left, &dual).sqrt();
+            let next_size = square(&left, &dual).sqrt();
             if !next_size.is_finite() {
                 return Err("the solve against the exact Hessian is not finite".to_string());
             }
@@ -368,30 +477,5 @@ impl ExactArrow<'_> {
             size = next_size;
         }
         Ok(solution)
-    }
-
-    fn apply(&self, vector: &SaeArrowVector) -> Result<SaeArrowVector, String> {
-        self.term
-            .support_outer_exact_hessian_apply(self.system, self.rows, vector)
-    }
-
-    /// `(A + σM)⁻¹ rhs`.
-    fn shifted_solve(&self, rhs: &SaeArrowVector) -> SaeArrowVector {
-        let mut t = rhs.t.clone();
-        let mut border = rhs.beta.clone();
-        for (index, block) in self.blocks.iter().enumerate() {
-            let place = self.system.row_offsets[index]..self.system.row_offsets[index + 1];
-            let mut own = t.slice_mut(s![place]);
-            let solved = block.inverse.dot(&own);
-            block.take_transpose(&solved, &mut border);
-            own.assign(&solved);
-        }
-        let beta = self.border.solvevec(&(&border * &self.scale)) * &self.scale;
-        for (index, block) in self.blocks.iter().enumerate() {
-            let place = self.system.row_offsets[index]..self.system.row_offsets[index + 1];
-            let mut own = t.slice_mut(s![place]);
-            own -= &block.inverse.dot(&block.forward(&beta));
-        }
-        SaeArrowVector { t, beta }
     }
 }

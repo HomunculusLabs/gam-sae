@@ -1661,7 +1661,7 @@ fn support_outer_domain(
 
 /// Select topology-grouped smoothing strengths, the ARD log precisions and the noise
 /// precision through the shared generic outer optimizer. Only a terminal point with an analytic stationarity
-/// certificate and a recurring raw inner fixed point is returned.
+/// certificate is returned.
 pub fn run_sae_support_outer(
     request: SaeSupportOuterRequest,
 ) -> Result<SaeSupportOuterReport, EstimationError> {
@@ -1731,11 +1731,6 @@ pub fn run_sae_support_outer(
         (n_cells, beta_dim),
     )?;
     let terminal = search.terminal;
-    if !terminal.fixed_point.recurred {
-        return Err(outer_error(
-            "support outer terminal inner state did not recur",
-        ));
-    }
     // Back to the target's units: `ℓ_pen/τ` is the objective of the raw target, with every
     // prior precision divided by `τ`. The smoothing strengths already are relative.
     let noise_precision = search.rho[search.rho.len() - 1].exp();
@@ -2579,9 +2574,8 @@ mod tests {
             evaluation.gradient
         );
         assert!(
-            evaluation.fixed_point.recurred,
-            "the fixture's inner fixed point must recur so the evaluation is at a \
-             stationary inner state"
+            evaluation.fixed_point.newton_displacement.max_abs() <= 1.0e-8,
+            "the evaluation must be at a stationary inner state"
         );
 
         // The frozen surrogate is the criterion's identity. Its invariant is
@@ -3218,7 +3212,10 @@ mod tests {
         // Unit ARD precisions: the dense rho below carries log α = 0 on every axis.
         let rho = outer_point(&[0.4_f64.ln(), 2.2_f64.ln()], &UNIT_LOG_ARD);
         let evaluation = objective.evaluate(&rho).expect("support route evaluates");
-        assert!(evaluation.fixed_point.recurred, "support inner state must recur");
+        assert!(
+            evaluation.fixed_point.newton_displacement.max_abs() <= 1.0e-8,
+            "the evaluation must be at a stationary inner state"
+        );
         let components = evaluation.components;
 
         // Support value at the FROZEN state, rebuilt from production pieces.

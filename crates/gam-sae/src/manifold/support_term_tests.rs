@@ -429,120 +429,23 @@ fn exact_generalized_mode_escapes_a_periodic_saddle_2634() {
     let target = array![[0.0_f64]];
     let lambda = vec![1.0_f64];
     let ard = vec![vec![1.0_f64]];
-    let system = term
-        .assemble_arrow_schur(target.view(), &lambda, &ard)
-        .expect("arrow system");
-    let (beta_offsets, _) = term.beta_layout().expect("beta layout");
-    let rows = term
-        .support_outer_differential_rows(target.view(), &ard, &beta_offsets)
-        .expect("exact differential rows");
-    let mode = term
-        .exact_curvature(&system, &rows)
-        .expect("curvature classification")
-        .err()
-        .expect("the planted saddle has a resolved negative mode");
-    assert!(
-        mode.curvature < -f64::EPSILON.sqrt(),
-        "planted generalized curvature must be resolved negative, got {}",
-        mode.curvature,
-    );
-
+    let falling = term
+        .with_exact_hessian(target.view(), &lambda, &ard, |hessian| hessian.falling())
+        .expect("curvature")
+        .expect("the planted saddle curves down");
+    assert!(falling.curvature < -0.1, "{:.3e}", falling.curvature);
     let before = term
         .penalized_objective(target.view(), &lambda, &ard)
         .expect("saddle objective");
-    let escaped = term
-        .escape_support_negative_curvature(
-            target.view(),
-            &lambda,
-            &ard,
-            &mode,
-            before,
-            1.0,
-            &mut Vec::new(),
-            &mut Vec::new(),
-        )
-        .expect("exact saddle escape")
-        .expect("one orientation must descend exact negative curvature");
-    assert!(escaped < before, "escape must strictly lower the objective");
-
     let report = term
         .solve_fixed_point(target.view(), &lambda, &ard, 1.0e-8, 1.0)
-        .expect("escaped state converges to a minimum basin");
-    assert!(report.recurred && report.objective < before);
-}
-
-/// #2634 — the support first-order screen accepts the same two currencies as
-/// the dense manifold lane. Replicating rows makes the raw decoder gradient
-/// extensive while its diagonal curvature grows by the identical factor;
-/// only the componentwise diagonal-scaled limb remains invariant. The screen
-/// schedules the exact Newton displacement certificate (#2933 F08).
-#[test]
-fn support_first_order_screen_survives_raw_global_refusal_2634() {
-    let rows = 1_024usize;
-    let evaluator: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
-    let atoms = vec![atom(
-        "replicated-line",
-        SaeAtomBasisKind::Linear,
-        1,
-        evaluator,
-        &[0.0],
-        array![[0.0], [10.0]],
-    )];
-    let coordinates: Vec<Vec<f64>> = (0..rows)
-        .map(|row| vec![if row % 2 == 0 { -10.0 } else { 10.0 }])
-        .collect();
-    let state = SaeAssignmentState::from_topk_support_heterogeneous(
-        rows,
-        1,
-        1,
-        vec![SaeAssignmentAtomSpec::euclidean(1)],
-        vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
-        coordinates,
-    )
-    .expect("state");
-    let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let fitted = term.reconstruct().expect("fitted");
-    let target = fitted.mapv(|value| value + 1.0e-4);
-    let lambda = vec![0.0];
-    let ard = vec![vec![0.0]];
-    let stationarity = term
-        .raw_stationarity(target.view(), &lambda, &ard)
-        .expect("stationarity");
-    let objective = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    let objective_scale = objective.abs().max(1.0);
-    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
-    let tolerance = 1.0e-5;
-
+        .expect("the solve leaves the saddle");
+    assert!(report.objective < before);
+    let coordinate = term.assignment.coords_row(0)[0];
     assert!(
-        stationarity.max_abs() > tolerance * objective_scale,
-        "the replicated raw/global certificate must refuse"
+        (coordinate - coordinate.round()).abs() <= 1.0e-6,
+        "the prior's minimum is at zero, not {coordinate}"
     );
-    assert!(
-        stationarity.scaled_max_abs() <= tolerance * parameter_scale,
-        "the componentwise diagonal-scaled screen must be intensive"
-    );
-    assert!(stationarity.first_order_screen(
-        objective_scale,
-        parameter_scale,
-        tolerance
-    ));
-
-    let error = accumulate_parameter_scaled_gradient(
-        &mut 0.0,
-        1.0,
-        0.0,
-        SaeInnerKktScaleBlock::SharedDecoder,
-        0,
-    )
-    .expect_err("zero curvature cannot scale a nonzero gradient");
-    assert!(matches!(
-        error,
-        SaeInnerKktScaleError::InvalidCurvature { .. }
-    ));
 }
 
 /// #2576 — a linear atom's affine gauge is profiled to the prior-selected
@@ -750,79 +653,48 @@ fn scale_orbit_fixture_2933(
     (term, target, vec![alpha], vec![vec![alpha]], slope)
 }
 
-/// #2933 F08 — a diagonal-scaled gradient is not the remaining Newton
-/// displacement. Five percent along the scale orbit (`α = 1e-6`) the state is
-/// `β₁* − β₁*/1.05 ≈ 0.135` from the optimum in the slope and `0.05` in every
-/// coordinate, yet the first-order screen passes on its diagonal limb: the
-/// gradient is small only because the orbit's curvature is. The exact Newton
-/// displacement recovers both distances to first order and refuses. At the
-/// stationary point itself it certifies.
+/// #2933 F08 — five percent along the scale orbit (`α = 1e-6`) the state is
+/// `β₁* − β₁*/1.05 ≈ 0.135` from the optimum in the slope and `0.05` in every coordinate,
+/// although the gradient is small, because the orbit hardly curves. The exact Newton
+/// displacement recovers both distances to first order. At the stationary point itself it is
+/// within tolerance.
 #[test]
-fn exact_newton_displacement_sees_the_orbit_the_diagonal_misses_2933_f08() {
+fn exact_newton_displacement_measures_the_distance_along_an_orbit_2933_f08() {
     let alpha = 1.0e-6;
     let orbit_scale = 1.05;
     let (term, target, lambda, ard, slope) = scale_orbit_fixture_2933(alpha, orbit_scale);
     let tolerance = term.fixed_point_tolerance();
-    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
-    let objective = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    let stationarity = term
-        .raw_stationarity(target.view(), &lambda, &ard)
-        .expect("stationarity");
-    assert!(
-        stationarity.scaled_max_abs() <= tolerance * parameter_scale
-            && stationarity.first_order_screen(
-                objective.abs().max(1.0),
-                parameter_scale,
-                tolerance
-            ),
-        "the fixture must hide the orbit from the diagonal: scaled {:.3e} vs bound {:.3e}",
-        stationarity.scaled_max_abs(),
-        tolerance * parameter_scale,
-    );
-    let displacement = term
-        .exact_newton_solve(target.view(), &lambda, &ard)
-        .expect("exact Newton displacement")
-        .expect("the orbit curves up");
+    let displacement = term.newton_displacement(target.view(), &lambda, &ard);
+    let largest =
+        |values: &Array1<f64>| values.iter().fold(0.0_f64, |max, value| max.max(value.abs()));
     let slope_distance = slope - slope / orbit_scale;
     let coordinate_distance = orbit_scale - 1.0;
-    assert!(
-        displacement.decoder_max_abs >= 0.5 * slope_distance
-            && displacement.decoder_max_abs <= 2.0 * slope_distance,
-        "decoder displacement {:.6e} must recover the slope distance {slope_distance:.6e}",
-        displacement.decoder_max_abs,
-    );
-    assert!(
-        displacement.coordinate_max_abs >= 0.5 * coordinate_distance
-            && displacement.coordinate_max_abs <= 2.0 * coordinate_distance,
-        "coordinate displacement {:.6e} must recover the coordinate distance \
-         {coordinate_distance:.6e}",
-        displacement.coordinate_max_abs,
-    );
-    assert!(!displacement.certifies(parameter_scale, tolerance));
+    for (found, planted) in [
+        (largest(&displacement.decoder), slope_distance),
+        (largest(&displacement.coordinates), coordinate_distance),
+    ] {
+        assert!(
+            found >= 0.5 * planted && found <= 2.0 * planted,
+            "displacement {found:.6e} must recover the distance {planted:.6e}"
+        );
+    }
 
     let (optimum, target, lambda, ard, _) = scale_orbit_fixture_2933(alpha, 1.0);
-    let optimum_scale = optimum.parameter_iterate_scale().expect("parameter scale");
-    let at_optimum = optimum
-        .exact_newton_solve(target.view(), &lambda, &ard)
-        .expect("exact Newton displacement at the optimum")
-        .expect("the optimum curves up");
+    let at_optimum = optimum.newton_displacement(target.view(), &lambda, &ard);
+    let bound = tolerance * optimum.parameter_iterate_scale();
     assert!(
-        at_optimum.certifies(optimum_scale, tolerance),
-        "the stationary point must certify: displacement {:.3e} vs bound {:.3e}",
+        at_optimum.max_abs() <= bound,
+        "the stationary point must certify: {:.3e} against {bound:.3e}",
         at_optimum.max_abs(),
-        tolerance * optimum_scale,
     );
 }
 
 /// #2933 F08 — `solve_fixed_point` returns only a state whose exact Newton
 /// displacement is within tolerance, and that state is the optimum. Started five
-/// percent along the scale orbit with `α = 1e-7`, the alternation moves along the
-/// orbit by about `α/2` of its remaining distance per cycle. So the objective
-/// recurrence, the state recurrence and the diagonal-scaled screen all pass
+/// percent along the scale orbit with `α = 1e-7`, alternating sweeps move along the
+/// orbit by about `α/2` of its remaining distance per cycle, so they look settled
 /// while the slope is still `0.135` from `β₁* = √8`. The analytic optimum, not
-/// the certificate's own number, is the oracle.
+/// the solve's own number, is the oracle.
 #[test]
 fn fixed_point_certifies_the_orbit_optimum_not_its_crawl_2933_f08() {
     let alpha = 1.0e-7;
@@ -831,8 +703,7 @@ fn fixed_point_certifies_the_orbit_optimum_not_its_crawl_2933_f08() {
     let report = term
         .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
         .expect("the orbit optimum is certifiable");
-    assert!(report.recurred);
-    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
+    let parameter_scale = term.parameter_iterate_scale();
     assert!(
         report.newton_displacement.certifies(parameter_scale, tolerance),
         "returned displacement {:.3e} vs bound {:.3e}",
@@ -926,8 +797,7 @@ fn fixed_point_certifies_a_state_converged_to_roundoff_2933_f08() {
     let report = term
         .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
         .expect("a support fit converged to round-off must certify");
-    assert!(report.recurred);
-    let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
+    let parameter_scale = term.parameter_iterate_scale();
     assert!(
         report.newton_displacement.certifies(parameter_scale, tolerance),
         "returned displacement {:.3e} vs bound {:.3e}",
@@ -936,57 +806,38 @@ fn fixed_point_certifies_a_state_converged_to_roundoff_2933_f08() {
     );
 }
 
-/// #2576 — no cycle count ends the support fixed point: a state no cycle can move is
-/// refused where it is reached. At the scale-orbit fixture's analytic optimum (`α = 1`),
-/// asked for a tolerance below anything f64 resolves, the sweeps change nothing the
-/// objective's rounding band or the gradients' rounding bands can see, the first-order
-/// screen cannot pass, and the coupled step finds no measured decrease. Cycle 1 has no
-/// previous state to compare with and cycle 2 no previous gradient band, so cycle 3 is
-/// the first the progress rule can judge, and the refusal must come there. Under the
-/// retired cycle budget the same state cycled to `2·max_iter` and refused as a
-/// non-recurrence.
+/// Asked for less than f64 resolves, the solve stops where no step shows any more, instead of
+/// going on for ever or failing (#2576).
 #[test]
-fn a_state_no_cycle_moves_refuses_as_a_proven_stall_2576() {
-    let (mut term, target, lambda, ard, _) = scale_orbit_fixture_2933(1.0, 1.0);
-    let error = term
+fn fixed_point_returns_when_the_tolerance_is_below_rounding_2576() {
+    let (mut term, target, lambda, ard, _) = scale_orbit_fixture_2933(1.0, 1.5);
+    let report = term
         .solve_fixed_point(target.view(), &lambda, &ard, f64::MIN_POSITIVE, 1.0)
-        .expect_err("a tolerance below the arithmetic's resolution cannot certify");
+        .expect("a solve at the arithmetic's resolution returns");
     assert!(
-        error.contains("stalled at cycle 3:"),
-        "the refusal must be the proven stall at the first cycle the rule can judge; \
-         got: {error}"
+        report.newton_displacement.max_abs() <= 1.0e-12 && report.iterations < 40,
+        "{:.3e} left after {} rounds",
+        report.newton_displacement.max_abs(),
+        report.iterations,
     );
 }
 
-/// #2576 — no cycle count phases or stops the support fixed point, so a solve that
-/// needs more cycles than any budget would have allowed still certifies on its own
-/// trajectory. The scale-orbit fixture (`α = 1`) starts at orbit scale 2: every row's
-/// coordinate sits at `|t| = 2` and the optimum is `|t| = 1`. A trust radius of `r`
-/// moves a row by at most `r` per cycle, so no alternating trajectory can certify in
-/// fewer than `1/r` cycles, and every cycle it takes lowers the objective measurably.
-/// A count that stops the alternation or hands it to the coupled step first cannot
-/// return this trajectory: with the retired 256-cycle budget the solve ended its
-/// alternation at cycle 256.
+/// The coupled step does the travelling where sweeps would crawl (#2576). The scale-orbit
+/// fixture (`α = 1`) starts at orbit scale 2, so every row's coordinate sits at `|t| = 2` and
+/// the optimum is `|t| = 1`. The sweeps may move a row by at most `1e-3` each, which would take
+/// a thousand of them.
 #[test]
-fn fixed_point_certifies_a_crawl_past_any_cycle_budget_2576() {
+fn fixed_point_does_not_crawl_where_the_sweeps_would_2576() {
     let (mut term, target, lambda, ard, slope) = scale_orbit_fixture_2933(1.0, 2.0);
-    let trust_radius = 1.0e-3;
     let tolerance = term.fixed_point_tolerance();
     let report = term
-        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, trust_radius)
-        .expect("a crawl that lowers the objective every cycle must run to its certificate");
-    assert!(report.recurred);
-    let minimum_cycles = ((2.0 - 1.0) / trust_radius) as usize;
-    assert!(
-        report.iterations >= minimum_cycles,
-        "a row moving at most {trust_radius:.1e} per cycle cannot travel from |t| = 2 to 1 \
-         in {} cycles",
-        report.iterations
-    );
+        .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0e-3)
+        .expect("the orbit optimum is reached");
+    assert!(report.iterations < 40, "{} rounds", report.iterations);
     let fitted_slope = term.atoms[0].decoder_coefficients()[[1, 0]];
     assert!(
         (fitted_slope - slope).abs() <= 1.0e-4 * slope,
-        "certified slope {fitted_slope:.9e} must be the orbit optimum {slope:.9e}",
+        "slope {fitted_slope:.9e} must be the orbit optimum {slope:.9e}",
     );
 }
 
@@ -996,19 +847,16 @@ fn fixed_point_certifies_a_crawl_past_any_cycle_budget_2576() {
 /// `y = ±1`. Every gradient is exactly zero: the residual is `y`, and `Σy = 0`, `t = 0`
 /// and `β₁ = 0` zero the decoder, coordinate and prior terms. Every block's own curvature
 /// is positive (`α` per coordinate, `n + λ` and `λ` on the decoder), so no sweep moves the
-/// state, and the first-order screen and the exact Newton displacement both certify it.
+/// state, and the Newton step is zero.
 /// Only the coupled curvature sees the saddle: the data term couples each coordinate to
 /// the slope by `−y`, so the slope's Schur complement is `λ − Σy²/α = 1 − n < 0`. The
 /// only other stationary points are the two minima `β₁ = ±√(√n − 1)`,
 /// `t = β₁y/(β₁² + α)`, `β₀ = 0`.
 ///
-/// The state has `n + 2 = 514` directions, more than the `2·256 = 512` cycles the
-/// retired budget bought, so an audit admitted by that count was skipped and the saddle
-/// was certified. The audit always runs now, the solve escapes, and the state it
-/// certifies is the analytic minimum. The planted state's own resolved negative mode is
-/// the control that the audit is what separates them.
+/// The solve must leave the saddle for the analytic minimum. The planted state's own falling
+/// direction is the control.
 #[test]
-fn certification_audits_curvature_at_any_cycle_count_2576() {
+fn fixed_point_leaves_a_saddle_only_the_coupling_shows_2576() {
     let rows = 512usize;
     let evaluator: Arc<dyn SaeBasisSecondJet> =
         Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
@@ -1035,38 +883,21 @@ fn certification_audits_curvature_at_any_cycle_count_2576() {
         Array2::from_shape_fn((rows, 1), |(row, _)| if row % 2 == 0 { -1.0 } else { 1.0 });
     let lambda = vec![1.0_f64];
     let ard = vec![vec![1.0_f64]];
-    let (beta_offsets, beta_dim) = term.beta_layout().expect("beta layout");
-    // The retired budget bought `2 · SAE_SUPPORT_INNER_FIXED_POINT_MAX_ITER` = 512 directions.
-    assert!(term.coordinate_state_len() + beta_dim > 2 * 256);
-    let negative_mode = |term: &SaeSupportSparseTerm| {
-        let system = term
-            .assemble_arrow_schur(target.view(), &lambda, &ard)
-            .expect("arrow system");
-        let differential = term
-            .support_outer_differential_rows(target.view(), &ard, &beta_offsets)
-            .expect("exact differential rows");
-        term.exact_curvature(&system, &differential)
-            .expect("curvature classification")
-            .err()
+    let falling = |term: &SaeSupportSparseTerm| {
+        term.with_exact_hessian(target.view(), &lambda, &ard, |hessian| hessian.falling())
+            .expect("curvature")
     };
-    let planted = negative_mode(&term).expect("the planted state carries a resolved negative mode");
-    assert!(
-        planted.curvature < -f64::EPSILON.sqrt(),
-        "planted generalized curvature must be resolved negative, got {}",
-        planted.curvature
-    );
+    let planted = falling(&term).expect("the planted state curves down");
+    assert!(planted.curvature < -1.0, "{:.3e}", planted.curvature);
     let saddle_objective = term
         .penalized_objective(target.view(), &lambda, &ard)
         .expect("saddle objective");
     let tolerance = term.fixed_point_tolerance();
     let report = term
         .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
-        .expect("the audited solve escapes the saddle and certifies a minimum");
-    assert!(report.recurred && report.objective < saddle_objective);
-    assert!(
-        negative_mode(&term).is_none(),
-        "the certified state must carry no resolved negative curvature"
-    );
+        .expect("the solve leaves the saddle");
+    assert!(report.objective < saddle_objective);
+    assert!(falling(&term).is_none(), "the returned state must curve up");
     let minimum_slope = ((rows as f64).sqrt() - 1.0).sqrt();
     let decoder = term.atoms[0].decoder_coefficients();
     assert!(
@@ -1087,11 +918,8 @@ fn certification_audits_curvature_at_any_cycle_count_2576() {
 fn planted_decoder_offset_refuses_under_the_roundoff_floor_2933_f08() {
     let (mut term, target, lambda, ard, _) = scale_orbit_fixture_2933(1.0, 1.0);
     let tolerance = term.fixed_point_tolerance();
-    let optimum_scale = term.parameter_iterate_scale().expect("parameter scale");
-    let at_optimum = term
-        .exact_newton_solve(target.view(), &lambda, &ard)
-        .expect("exact Newton displacement at the optimum")
-        .expect("the optimum curves up");
+    let optimum_scale = term.parameter_iterate_scale();
+    let at_optimum = term.newton_displacement(target.view(), &lambda, &ard);
     assert!(
         at_optimum.certifies(optimum_scale, tolerance),
         "the optimum must certify: displacement {:.3e} vs bound {:.3e}",
@@ -1105,11 +933,8 @@ fn planted_decoder_offset_refuses_under_the_roundoff_floor_2933_f08() {
     term.atoms[0]
         .set_decoder_coefficients(decoder)
         .expect("plant the slope offset");
-    let displaced_scale = term.parameter_iterate_scale().expect("parameter scale");
-    let displaced = term
-        .exact_newton_solve(target.view(), &lambda, &ard)
-        .expect("exact Newton displacement at the displaced state")
-        .expect("the displaced state curves up");
+    let displaced_scale = term.parameter_iterate_scale();
+    let displaced = term.newton_displacement(target.view(), &lambda, &ard);
     let (beta_offsets, _) = term.beta_layout().expect("beta layout");
     // `offset(atom) + basis · P + channel` for basis 1, channel 0.
     let slope_index = beta_offsets[0] + term.output_dim;
@@ -1187,17 +1012,11 @@ fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
     let offset = array![[0.4, -0.3], [-0.7, 0.8], [-0.1, 0.5], [0.6, -0.9]];
     let lambda = vec![0.35, 2.8];
     let ard = vec![vec![1.0], vec![1.0, 0.5]];
-    let (beta_offsets, beta_len) = term.beta_layout().expect("beta layout");
+    let (_, beta_len) = term.beta_layout().expect("beta layout");
+    let t_len = term.coordinate_state_len();
+    assert_eq!((t_len, beta_len), (12, 12));
     for (reach, curves_up) in [(1.0e-2, true), (30.0, false)] {
         let target = term.reconstruct().expect("fitted") + &offset * reach;
-        let system = term
-            .assemble_arrow_schur(target.view(), &lambda, &ard)
-            .expect("arrow system");
-        let rows = term
-            .support_outer_differential_rows(target.view(), &ard, &beta_offsets)
-            .expect("exact differential rows");
-        let t_len = *system.row_offsets.last().unwrap_or(&0);
-        assert_eq!((t_len, beta_len), (12, 12));
         let flat = |vector: &SaeArrowVector| {
             ndarray::concatenate![ndarray::Axis(0), vector.t, vector.beta]
         };
@@ -1206,22 +1025,23 @@ fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
             beta: flat.slice(ndarray::s![t_len..]).to_owned(),
         };
         let dim = t_len + beta_len;
-        let mut dense = Array2::<f64>::zeros((dim, dim));
-        for column in 0..dim {
-            let mut unit = Array1::<f64>::zeros(dim);
-            unit[column] = 1.0;
-            let applied = term
-                .support_outer_exact_hessian_apply(&system, &rows, &split(&unit))
-                .expect("exact Hessian apply");
-            dense.column_mut(column).assign(&flat(&applied));
-        }
-        let (spectrum, _) = dense.eigh(Side::Lower).expect("dense spectrum");
-        assert_eq!(spectrum[0] > 0.0, curves_up, "reach {reach}: {spectrum:?}");
-        match term.exact_curvature(&system, &rows).expect("curvature") {
-            Ok(arrow) => {
-                assert!(curves_up, "a Hessian that curves down must not factor");
+        term.with_exact_hessian(target.view(), &lambda, &ard, |hessian| {
+            let mut dense = Array2::<f64>::zeros((dim, dim));
+            for column in 0..dim {
+                let mut unit = Array1::<f64>::zeros(dim);
+                unit[column] = 1.0;
+                dense
+                    .column_mut(column)
+                    .assign(&flat(&hessian.apply(&split(&unit))));
+            }
+            let (spectrum, _) = dense.eigh(Side::Lower).expect("dense spectrum");
+            assert_eq!(spectrum[0] > 0.0, curves_up, "reach {reach}: {spectrum:?}");
+            let factor = hessian.factor(least_shift()).expect("factor");
+            let falling = hessian.falling().expect("curvature");
+            assert_eq!((factor.is_some(), falling.is_some()), (curves_up, !curves_up));
+            if let Some(factor) = factor {
                 let rhs = Array1::from_shape_fn(dim, |i| (0.37 * i as f64).sin() + 0.1);
-                let solved = flat(&arrow.solve(&split(&rhs)).expect("solve"));
+                let solved = flat(&factor.solve(&split(&rhs)).expect("solve"));
                 let expected = dense
                     .cholesky(Side::Lower)
                     .expect("dense factor")
@@ -1230,14 +1050,13 @@ fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
                 let size = expected.mapv(f64::abs).sum();
                 assert!(gap <= 1.0e-9 * size, "gap {gap:.3e} against {size:.3e}");
             }
-            Err(mode) => {
-                assert!(!curves_up, "a positive definite Hessian must factor");
-                let direction = flat(&mode.direction);
+            if let Some(falling) = falling {
+                let direction = flat(&falling.direction);
                 let curvature = direction.dot(&dense.dot(&direction));
                 assert!(curvature < 0.0, "the direction must curve down: {curvature:.3e}");
-                assert!((curvature - mode.curvature).abs() <= 1.0e-9 * curvature.abs());
+                assert!((curvature - falling.curvature).abs() <= 1.0e-9 * curvature.abs());
             }
-        }
+        });
     }
 }
 
@@ -1296,12 +1115,9 @@ fn exact_newton_displacement_solves_at_a_row_the_majorizer_does_not_curve_2933_f
         majorizer <= f64::EPSILON.sqrt(),
         "the fixture's row must be one the majorizer does not curve: {majorizer:.3e}",
     );
-    let newton = term
-        .exact_newton_solve(target.view(), &lambda, &ard)
-        .expect("the exact Newton displacement solves at a row the majorizer does not curve");
+    let displacement = term.newton_displacement(target.view(), &lambda, &ard);
     // Divided by the majorizer's block instead of its own curvature of about 4π², the row
     // would move by many orders of magnitude more than one.
-    let displacement = newton.expect("the fixture curves up");
     assert!(
         displacement.coordinates[0].abs() < 1.0,
         "{:.3e}",
@@ -1385,7 +1201,7 @@ fn fixed_point_returns_where_an_exact_symmetry_makes_the_minimum_an_orbit_2576()
         let report = term
             .solve_fixed_point(target.view(), &lambda, &ard, tolerance, 1.0)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
-        let parameter_scale = term.parameter_iterate_scale().expect("parameter scale");
+        let parameter_scale = term.parameter_iterate_scale();
         assert!(
             report.newton_displacement.certifies(parameter_scale, tolerance),
             "{name}: displacement {:.3e}",
@@ -1434,16 +1250,10 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
         start.clone(),
     )
     .expect("state");
-    let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
+    let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
     let target = Array2::from_shape_fn((n, p), |(row, out)| 2.0 * wave(200 + p * row + out));
     let (lambda, ard) = (vec![0.7], vec![vec![0.5; 3]]);
-    let (offsets, beta_dim) = term.beta_layout().expect("beta layout");
-    let system = term
-        .assemble_arrow_schur(target.view(), &lambda, &ard)
-        .expect("arrow system");
-    let rows = term
-        .support_outer_differential_rows(target.view(), &ard, &offsets)
-        .expect("differential rows");
+    let (_, beta_dim) = term.beta_layout().expect("beta layout");
     for trial in 0..6 {
         let mut direction = SaeArrowVector {
             t: Array1::from_shape_fn(3 * n, |index| wave(300 + 97 * trial + index)),
@@ -1455,29 +1265,16 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
             let outward = step.dot(&point);
             step.scaled_add(-outward, &point);
         }
-        let slope = (0..n)
-            .map(|row| {
-                let step = direction.t.slice(ndarray::s![3 * row..3 * row + 3]);
-                system.rows[row].gt.dot(&step)
-            })
-            .sum::<f64>()
-            + system.gb.dot(&direction.beta);
-        let applied = term
-            .support_outer_exact_hessian_apply(&system, &rows, &direction)
-            .expect("exact Hessian");
-        let curvature = applied.t.dot(&direction.t) + applied.beta.dot(&direction.beta);
-        let snapshot = start.concat();
-        let decoder = vec![term.atoms[0].decoder_coefficients().clone()];
+        let (slope, curvature) =
+            term.with_exact_hessian(target.view(), &lambda, &ard, |hessian| {
+                (
+                    sae_inner(&hessian.gradient(), &direction),
+                    sae_inner(&hessian.apply(&direction), &direction),
+                )
+            });
         let h = 1.0e-3;
-        let mut at = |scale: f64| {
-            let (mut step, mut trial) = (Vec::new(), Vec::new());
-            term.install_scaled_arrow_displacement(
-                &snapshot, &decoder, &offsets, &direction, scale, &mut step, &mut trial,
-            )
-            .expect("move");
-            term.penalized_objective(target.view(), &lambda, &ard)
-                .expect("objective")
-        };
+        let at =
+            |scale: f64| term.objective_along(target.view(), &lambda, &ard, &direction, scale);
         // Fourth-order central differences.
         let (near, far) = ([at(h), at(-h)], [at(2.0 * h), at(-2.0 * h)]);
         let here = at(0.0);
@@ -1502,7 +1299,7 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
 /// reached, which keeps a residual. There the ambient gradient is the constraint's
 /// normal multiplier (`|g_z| = 1.40e-3`, tangent `6.0e-16` measured). The
 /// frozen-decoder solve must certify the state in place rather than refuse it as a
-/// stall, and the joint certificate must read the same tangent measure.
+/// stall.
 #[test]
 fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
     let n = 12usize;
@@ -1578,16 +1375,6 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
         report.coordinate_max_abs,
         tolerance * kkt_scale
     );
-    let stationarity = term
-        .raw_stationarity_with_residual(&residual, &[0.0], &ard)
-        .expect("stationarity");
-    assert!(
-        stationarity.coordinate_max_abs <= tolerance * kkt_scale,
-        "the joint certificate reads the same tangent measure: {:.3e}",
-        stationarity.coordinate_max_abs
-    );
-    assert!(stationarity.coordinate_scaled_max_abs.is_finite());
-
     // The fixture must exercise the constrained case: the certified row keeps a
     // residual whose ambient gradient is its normal multiplier, far above tolerance.
     let solved = Array2::from_shape_fn((n, 3), |(row, axis)| term.assignment.coords_row(row)[axis]);
