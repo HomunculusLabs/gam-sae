@@ -1,6 +1,6 @@
 //! #3258 — the support term on the noisy ring, where a weak periodic ARD prior is the only
-//! thing that selects an atom's phase: the `pair_chart_fit_is_certified_reml_on_a_noisy_ring`
-//! cloud (256 rows, 8 periodic atoms, top 2, seed `0xC0FFEE00D15EA5E5`).
+//! thing that selects an atom's phase: 256 rows, 8 periodic atoms, top 2, seed
+//! `0xC0FFEE00D15EA5E5`.
 
 use super::super::*;
 use super::*;

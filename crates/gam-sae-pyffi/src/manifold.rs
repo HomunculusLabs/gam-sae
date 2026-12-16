@@ -136,7 +136,7 @@ pub(crate) fn fit_manifold(
         summary: Summary {
             basis: fit.atom_basis,
             dim: fit.atom_dim,
-            active,
+            active: fit.outer.term.assignment.support_k(),
             seed,
             mean: fit.training_mean,
             certificate: certificate(&fit.outer).map_err(value_error)?,
