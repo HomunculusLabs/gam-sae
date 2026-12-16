@@ -43,10 +43,12 @@ def test_only_a_planted_block_of_a_dictionary_has_a_shape():
     fitted = gam_sae.fit_dictionary(activations[:600], 2, active=2)
     sae = replace(fitted, decoder=decoder, mean=np.zeros(10, np.float32))
     codes = sae.encode(activations)
-    raw = [codes.values[codes.blocks == block] for block in range(6)]
-    points = [sae.points(activations, codes, block) for block in range(6)]
-    assert "none" not in [gam_sae.shape_of(cloud).name for cloud in raw]
-    assert [gam_sae.shape_of(cloud).name for cloud in points] == ["ring"] + ["none"] * 5
+    raw = [gam_sae.shape_of(codes.values[codes.blocks == block]).name for block in range(6)]
+    assert "none" not in raw
+    shapes = sae.shapes(activations)
+    assert {block: shape.name for block, shape in shapes.items()} == {
+        0: "ring", 1: "none", 2: "none", 3: "none", 4: "none", 5: "none"
+    }  # fmt: skip
 
 
 def test_bad_points_are_refused():

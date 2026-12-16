@@ -105,18 +105,19 @@ def shape_of(
     filled or irregular. It must also stand out more than in ``1 / false_positive_rate``
     Gaussian clouds, so noise is given a shape no more often than that.
 
-    For the codes of a dictionary, use :meth:`Dictionary.points`. The raw codes of a block
-    have an empty centre, which looks like a ring even when the activations are noise.
+    For the codes of a dictionary, use :meth:`Dictionary.shapes`. A block is only used where
+    its codes are large, so they leave the centre empty and look like a ring even on noise.
     """
 
-def unselected_codes(
+def block_shapes(
     x: ArrayLike,
     mean: NDArray[np.float32],
     decoder: NDArray[np.float32],
     blocks: NDArray[np.uint32],
     codes: NDArray[np.float32],
-    block: int,
-) -> NDArray[np.float64]: ...
+    false_positive_rate: float,
+    seed: int,
+) -> list[Shape | None]: ...
 def fit_dictionary(
     x: ArrayLike, n_atoms: int, *, active: int, block_size: int, tolerance: float, seed: int
 ) -> dict[str, Any]: ...

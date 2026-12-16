@@ -69,7 +69,7 @@ def codes_of_noise(active, dictionaries):
     """Shapes in the codes of 64 random planes, `active` for each row of Gaussian noise.
 
     The noise has 32 columns whose variances fall as 1/k. Returns the names for the codes as
-    they are, those for `Dictionary.points`, and the mean number of rows per plane.
+    they are, those that `Dictionary.shapes` gives, and the mean number of rows per plane.
     """
     raw, cleared, rows = Counter(), Counter(), []
     for seed in range(dictionaries):
@@ -80,13 +80,12 @@ def codes_of_noise(active, dictionaries):
         fitted = gam_sae.fit_dictionary(noise[:500], 2, active=2)
         sae = replace(fitted, decoder=decoder, mean=np.zeros(32, np.float32), active=2 * active)
         codes = sae.encode(noise)
-        for block in range(64):
+        for block, shape in sae.shapes(noise, false_positive_rate=RATE, seed=seed).items():
             shown = codes.values[codes.blocks == block]
-            if len(shown) < 100:
-                continue
             rows.append(len(shown))
-            for found, points in ((raw, shown), (cleared, sae.points(noise, codes, block))):
-                found[gam_sae.shape_of(points, false_positive_rate=RATE, seed=seed).name] += 1
+            cleared[shape.name] += 1
+            if raw.total() < 200:
+                raw[gam_sae.shape_of(shown, false_positive_rate=RATE, seed=seed).name] += 1
     return raw, cleared, int(np.mean(rows))
 
 
@@ -104,7 +103,7 @@ if __name__ == "__main__":
     for active in (1, 4):
         raw, cleared, rows = codes_of_noise(active, max(1, empty // 64))
         report(f"noise, {active} of 64 planes, raw", rows, raw, "none")
-        report(f"noise, {active} of 64 planes, points", rows, cleared, "none")
+        report(f"noise, {active} of 64 planes, shapes", rows, cleared, "none")
     for salt, (what, draw) in enumerate(SHAPES.items(), len(NONE)):
         for noise in (0.1, 0.2, 0.3, 0.5):
 

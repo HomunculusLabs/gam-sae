@@ -36,14 +36,22 @@
 //!
 //! # Codes of a dictionary
 //!
-//! A dictionary shows a block only on the rows where its code beats the other blocks. That empties the centre of the
-//! code cloud, and on pure noise leaves a ring. [`unselected_codes`] takes this selection out.
+//! A dictionary uses a block only on the rows where it explains more than the other blocks. That empties the centre of
+//! its code cloud, and on pure noise leaves a ring. [`block_shapes`] takes this selection out, with Gaussian activations
+//! of the same covariance as the reference:
+//!
+//! Hold the other blocks of a row fixed. Then the block's code is linear in the activation `x`, `z = L x`. For Gaussian
+//! `x` with covariance `Σ`, the part `w = x − Σ Lᵀ (L Σ Lᵀ)⁻¹ z` is independent of `z`. So given `w` and the direction of
+//! `z`, the squared length `r²` of the code is exponential with a known rate `λ`, restricted to the lengths at which the
+//! block is used. Which these are can be computed: along that line, what a block explains is quadratic in `r`. With `P(r)`
+//! for the chance of a length that is used and beyond `r`, the length `√(ln(P(0) / P(r)) / λ)` has the law of a code
+//! without selection. Noise becomes a Gaussian cloud again, and codes far above the threshold only shrink a little.
 
 use faer::Side;
 use gam_linalg::faer_ndarray::{FaerCholesky, FaerEigh};
 use gam_linalg::utils::{splitmix64, splitmix64_hash};
 use gam_math::probability::standard_normal_from_uniform_bits;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3, Axis, concatenate, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3, Axis, array, concatenate, s};
 use rayon::prelude::*;
 use statrs::function::gamma::ln_gamma;
 use std::f64::consts::{PI, TAU};
@@ -936,94 +944,212 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
     Ok((density, clusters))
 }
 
-/// The codes of one block of two atoms, with the effect of its selection taken out.
+/// The shape that the codes of each block of two atoms trace, with the effect of the selection taken out. `None` for a
+/// block that cannot be judged: used by fewer than 12 rows, or with all codes on one line.
 ///
-/// A dictionary shows a block on the rows where its code `z` is longer than what any unused block would get. Call `t`
-/// the shortest code in the direction of `z` that would still have won. For every centred Gaussian code, and given that
-/// direction, `|z|²` has the exponential law, which forgets where it started: beyond `t²` it exceeds `t²` just as
-/// `|z|²` exceeds zero without a selection. So `z √(1 − t²/|z|²)` is what the code would have been had the block been
-/// shown on every row. Noise becomes a Gaussian cloud again, whatever its covariance, and codes that win easily hardly
-/// move.
-///
-/// `atoms` hold two orthonormal rows for each block, and `blocks` and `values` are the codes of `rows` less `mean`. Rows on
-/// which another block would have done as well are left out.
-pub fn unselected_codes(
+/// `atoms` hold two orthonormal rows for each block. `blocks` and `values` are the codes of `rows` less `mean`.
+pub fn block_shapes(
     rows: ArrayView2<'_, f32>,
     mean: ArrayView1<'_, f32>,
     atoms: ArrayView2<'_, f32>,
     blocks: ArrayView2<'_, u32>,
     values: ArrayView3<'_, f32>,
-    block: usize,
-) -> Result<Array2<f64>, String> {
+    false_positive_rate: f64,
+    seed: u64,
+) -> Result<Vec<Option<Shape>>, String> {
     let (n, slots, size) = values.dim();
     if size != 2 {
-        return Err(format!(
-            "the selection can be taken out of blocks of two atoms; these have {size}"
-        ));
+        return Err(format!("shapes are defined for blocks of two atoms; these have {size}"));
     }
-    if blocks.dim() != (n, slots)
-        || rows.dim() != (n, atoms.ncols())
-        || mean.len() != atoms.ncols()
-        || atoms.nrows() % 2 != 0
-    {
+    let width = atoms.ncols();
+    if blocks.dim() != (n, slots) || rows.dim() != (n, width) || mean.len() != width || atoms.nrows() % 2 != 0 {
         return Err("rows, atoms and codes do not belong together".to_string());
     }
-    let total = atoms.nrows() / 2;
-    if block >= total {
-        return Err(format!("block {block} does not exist; there are {total}"));
+    let mut users = vec![Vec::new(); atoms.nrows() / 2];
+    let mut used = vec![Vec::with_capacity(slots); n];
+    for ((row, slot), &block) in blocks.indexed_iter() {
+        if values.slice(s![row, slot, ..]).iter().any(|&value| value != 0.0) {
+            users.get_mut(block as usize).ok_or(format!("there is no block {block}"))?.push(row);
+            used[row].push(block as usize);
+        }
     }
-    let own = atoms.slice(s![2 * block..2 * block + 2, ..]);
-    let overlap = atoms.dot(&own.t());
-    let codes: Vec<[f64; 2]> = (0..n)
+    let selection = Selection { rows, mean, atoms, used, covariance: covariance_with(rows, mean, atoms) };
+    Ok(users
         .into_par_iter()
-        .filter_map(|row| {
-            let used = |other: usize| {
-                blocks
-                    .row(row)
-                    .iter()
-                    .zip(values.slice(s![row, .., ..]).rows())
-                    .any(|(&b, code)| b as usize == other && code.iter().any(|&v| v != 0.0))
-            };
-            if !used(block) {
-                return None;
-            }
-            let mut rest = &rows.row(row) - &mean;
-            for (slot, &other) in blocks.row(row).iter().enumerate() {
-                let other = other as usize;
-                if other != block && other < total {
-                    for atom in 0..2 {
-                        rest.scaled_add(-values[[row, slot, atom]], &atoms.row(2 * other + atom));
-                    }
-                }
-            }
-            let reach = atoms.dot(&rest);
-            let code = [f64::from(reach[2 * block]), f64::from(reach[2 * block + 1])];
-            let square = code[0] * code[0] + code[1] * code[1];
-            let length = square.sqrt();
-            let mut threshold = 0.0_f64;
-            for other in (0..total).filter(|&other| !used(other)) {
-                // Along `s · direction` the other block gets `s · slope + fixed`. It loses once `s² > |s slope + fixed|²`.
-                let (mut slope_square, mut product, mut fixed_square) = (0.0, 0.0, 0.0);
-                for atom in 2 * other..2 * other + 2 {
-                    let slope = (f64::from(overlap[[atom, 0]]) * code[0]
-                        + f64::from(overlap[[atom, 1]]) * code[1])
-                        / length;
-                    let fixed = f64::from(reach[atom]) - length * slope;
-                    slope_square += slope * slope;
-                    product += slope * fixed;
-                    fixed_square += fixed * fixed;
-                }
-                let lead = 1.0 - slope_square;
-                let start =
-                    (product + (product * product + lead * fixed_square).max(0.0).sqrt()) / lead;
-                // Two blocks on one plane never beat each other.
-                threshold = threshold.max(if lead > 0.0 { start } else { f64::INFINITY });
-            }
-            let kept = 1.0 - threshold * threshold / square;
-            (kept > 0.0).then(|| [code[0] * kept.sqrt(), code[1] * kept.sqrt()])
+        .enumerate()
+        .map(|(block, users)| {
+            let codes: Vec<[f64; 2]> = selection.taken_out(block, &users).into_iter().map(|(code, _)| code).collect();
+            shape_of(Array2::from(codes).view(), false_positive_rate, seed).ok()
         })
-        .collect();
-    Ok(Array2::from(codes))
+        .collect())
+}
+
+/// `D Σ` for the atoms `D` and the covariance `Σ` of the rows.
+fn covariance_with(rows: ArrayView2<'_, f32>, mean: ArrayView1<'_, f32>, atoms: ArrayView2<'_, f32>) -> Array2<f64> {
+    let sum = rows
+        .axis_chunks_iter(Axis(0), CHUNK)
+        .into_par_iter()
+        .map(|rows| {
+            let rows = &rows - &mean;
+            atoms.dot(&rows.t()).dot(&rows).mapv(f64::from)
+        })
+        .reduce(|| Array2::zeros(atoms.dim()), |left, right| left + right);
+    sum / rows.nrows() as f64
+}
+
+/// What decided which blocks the rows use.
+struct Selection<'a> {
+    rows: ArrayView2<'a, f32>,
+    mean: ArrayView1<'a, f32>,
+    atoms: ArrayView2<'a, f32>,
+    /// The blocks of each row.
+    used: Vec<Vec<usize>>,
+    /// [`covariance_with`] the atoms.
+    covariance: Array2<f64>,
+}
+
+/// A row on the line along which only the length of one block's code changes.
+struct Line {
+    direction: [f64; 2],
+    length: f64,
+    /// Of the exponential law of the squared length.
+    rate: f64,
+    /// The activation and its change for one unit of length, both without what the row's other blocks explain.
+    here: Array1<f64>,
+    step: Array1<f64>,
+}
+
+impl Selection<'_> {
+    /// The codes of `block` on the rows that use it, as if it were used on every row. Rows on which an unused block would
+    /// have done better in its place are left out. With each code comes its `P(r) / P(0)`, the share of longer ones.
+    fn taken_out(&self, block: usize, users: &[usize]) -> Vec<([f64; 2], f64)> {
+        users
+            .par_chunks(CHUNK)
+            .flat_map_iter(|users| {
+                let lines: Vec<(usize, Line)> =
+                    users.iter().filter_map(|&row| Some((row, self.line(block, row)?))).collect();
+                let mut ends = Array2::<f32>::zeros((2 * lines.len(), self.atoms.ncols()));
+                for (at, (_, line)) in lines.iter().enumerate() {
+                    ends.row_mut(2 * at).assign(&line.here.mapv(|v| v as f32));
+                    ends.row_mut(2 * at + 1).assign(&line.step.mapv(|v| v as f32));
+                }
+                let reach = ends.dot(&self.atoms.t()).mapv(f64::from);
+                lines
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(at, (row, line))| {
+                        let lost = self.lost(block, &self.used[row], line.length, reach.row(2 * at), reach.row(2 * at + 1));
+                        if lost.iter().any(|&(from, to)| from < line.length && line.length < to) {
+                            return None;
+                        }
+                        let longer = log_chance(&lost, line.length, line.rate) - log_chance(&lost, 0.0, line.rate);
+                        let length = (-longer / line.rate).sqrt();
+                        (length > 0.0 && length.is_finite()).then(|| (line.direction.map(|v| v * length), longer.exp()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn line(&self, block: usize, row: usize) -> Option<Line> {
+        let pick = |matrix: ArrayView2<'_, f32>, rows: &[usize]| matrix.select(Axis(0), rows).mapv(f64::from);
+        let own = pick(self.atoms, &[2 * block, 2 * block + 1]);
+        let others: Vec<usize> =
+            self.used[row].iter().filter(|&&other| other != block).flat_map(|&other| [2 * other, 2 * other + 1]).collect();
+        let beside = pick(self.atoms, &others);
+        // What the other blocks leave of a row: `v − (v Oᵀ)(O Oᵀ)⁻¹ O`.
+        let factor = if others.is_empty() { None } else { Some(beside.dot(&beside.t()).cholesky(Side::Lower).ok()?) };
+        let weights = |v: &Array2<f64>| factor.as_ref().map(|factor| factor.solve_mat(&beside.dot(&v.t())));
+        let left = |v: &Array2<f64>| weights(v).map_or(v.clone(), |weights| v - &weights.t().dot(&beside));
+        // `L`, `L Σ` and `L Σ Lᵀ`.
+        let free = left(&own);
+        let solve = inverse(&free.dot(&own.t()))?;
+        let code = solve.dot(&free);
+        let mut spread = self.covariance.select(Axis(0), &[2 * block, 2 * block + 1]);
+        if let Some(weights) = weights(&own) {
+            spread -= &weights.t().dot(&self.covariance.select(Axis(0), &others));
+        }
+        let spread = solve.dot(&spread);
+        let precision = inverse(&spread.dot(&code.t()))?;
+
+        let x = (&self.rows.row(row) - &self.mean).mapv(f64::from).insert_axis(Axis(0));
+        let z = x.dot(&code.t());
+        let length = z.dot(&z.t())[[0, 0]].sqrt();
+        let direction = &z / length;
+        let pull = direction.dot(&precision);
+        Some(Line {
+            direction: [direction[[0, 0]], direction[[0, 1]]],
+            length,
+            rate: 0.5 * pull.dot(&direction.t())[[0, 0]],
+            here: left(&x).remove_axis(Axis(0)),
+            step: left(&pull.dot(&spread)).remove_axis(Axis(0)),
+        })
+    }
+
+    /// The lengths, in increasing order, at which some unused block explains more than this one. `here` and `step` are the
+    /// products of a [`Line`] with all atoms.
+    fn lost(
+        &self,
+        block: usize,
+        used: &[usize],
+        length: f64,
+        here: ArrayView1<'_, f64>,
+        step: ArrayView1<'_, f64>,
+    ) -> Vec<(f64, f64)> {
+        // What a block explains at length `t` is `a t² + 2 h t + c`.
+        let explained = |block: usize| {
+            let (mut a, mut h, mut c) = (0.0, 0.0, 0.0);
+            for atom in 2 * block..2 * block + 2 {
+                let start = here[atom] - length * step[atom];
+                a += step[atom] * step[atom];
+                h += start * step[atom];
+                c += start * start;
+            }
+            (a, h, c)
+        };
+        let own = explained(block);
+        let mut lost = Vec::new();
+        for other in (0..self.atoms.nrows() / 2).filter(|other| !used.contains(other)) {
+            let rival = explained(other);
+            let (a, h, c) = (own.0 - rival.0, own.1 - rival.1, own.2 - rival.2);
+            let square = h * h - a * c;
+            let q = -(h + square.max(0.0).sqrt().copysign(h));
+            let mut roots = [q / a, c / q].map(|root| if square > 0.0 && root > 0.0 { root } else { 0.0 });
+            roots.sort_by(f64::total_cmp);
+            let edges = [0.0, roots[0], roots[1], f64::INFINITY];
+            for (from, to) in edges.into_iter().zip(edges.into_iter().skip(1)).filter(|(from, to)| from < to) {
+                let t = if to.is_finite() { 0.5 * (from + to) } else { 2.0 * from + 1.0 };
+                if (a * t + 2.0 * h) * t + c < 0.0 {
+                    lost.push((from, to));
+                }
+            }
+        }
+        lost.sort_by(|left, right| left.0.total_cmp(&right.0));
+        lost
+    }
+}
+
+/// The logarithm of the chance that a length lies beyond `from` and outside the intervals of `lost`, when its square is
+/// exponential with this rate.
+fn log_chance(lost: &[(f64, f64)], from: f64, rate: f64) -> f64 {
+    let mut at = from;
+    let mut first = None;
+    let mut sum = 0.0;
+    for &(start, end) in lost.iter().chain(&[(f64::INFINITY, f64::INFINITY)]) {
+        if start > at {
+            let first = *first.get_or_insert(at);
+            let beyond = |t: f64| (-rate * (t * t - first * first)).exp();
+            sum += beyond(at) - beyond(start);
+        }
+        at = at.max(end);
+    }
+    sum.ln() - rate * first.map_or(0.0, |first: f64| first * first)
+}
+
+/// The inverse of a matrix of two rows and columns.
+fn inverse(m: &Array2<f64>) -> Option<Array2<f64>> {
+    let determinant = m[[0, 0]] * m[[1, 1]] - m[[0, 1]] * m[[1, 0]];
+    (determinant > 0.0).then(|| array![[m[[1, 1]], -m[[0, 1]]], [-m[[1, 0]], m[[0, 0]]]] / determinant)
 }
 
 #[cfg(test)]

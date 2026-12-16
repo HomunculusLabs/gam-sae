@@ -50,14 +50,20 @@ class Dictionary:
         """``decode(encode(X))``."""
         return self.decode(self.encode(X))
 
-    def points(self, X: ArrayLike, codes: Codes, block: int) -> NDArray[np.float64]:
-        """The coordinates ``(n, 2)`` of one block of two atoms, ready for :func:`shape_of`.
+    def shapes(
+        self, X: ArrayLike, *, false_positive_rate: float = 0.01, seed: int = 0
+    ) -> dict[int, _rust.Shape]:
+        """What the codes of each block of two atoms trace: a ring, a line, or nothing.
 
-        ``codes`` are ``encode(X)``. A block is only used on rows where its coordinates are
-        large, so they leave the centre empty and look like a ring even on noise. Here each
-        is shortened by what it needed to win its row, which takes that effect out.
+        See :func:`shape_of`. A block is only used on rows where its codes are large, which
+        alone would look like a ring. That effect is taken out first. On structureless
+        activations, a share ``false_positive_rate`` of the blocks is given a shape. Blocks
+        that fewer than 12 rows use are left out.
         """
-        return _rust.unselected_codes(X, self.mean, self.decoder, *codes, block)
+        shapes = _rust.block_shapes(
+            X, self.mean, self.decoder, *self.encode(X), false_positive_rate, seed
+        )
+        return {block: shape for block, shape in enumerate(shapes) if shape is not None}
 
     def save(self, path: str | Path) -> None:
         """Write the model as a NumPy ``.npz`` archive."""
