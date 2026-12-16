@@ -4,19 +4,16 @@
 //! `Z ~ N(0, I_d)`, taken after the pre-MLP norm, with `W h₀ + b` absorbed into the biases and `W L` into the readers.
 //! It is a declared intervention: nothing here claims natural activations are Gaussian.
 //!
-//! [`intervention_shard`] is the record side of the same experiments: typed changes applied in one
-//! patched forward pass, the responses read back, and the held-out split they fall on.
+//! [`kl_rounding`] bounds what rounding alone can do to a measured KL divergence.
 
 pub mod subspace;
 pub mod reader_gram;
 pub mod context;
 pub mod raw_block;
-pub mod reuse;
 pub mod state_blocks;
 pub mod compose;
 pub mod compile;
 pub mod hermite;
 pub mod interaction;
 pub mod tiles;
-pub mod intervention_shard;
-pub mod steer_plan;
+pub mod kl_rounding;

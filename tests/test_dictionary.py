@@ -1,69 +1,81 @@
-"""The Python surface of the sparse dictionary."""
+"""The block dictionary on data that a block dictionary made."""
 
-from __future__ import annotations
-
-import pickle
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 import gam_sae
 
-BLOCKS, WIDTH = 16, 24
 
-
-def _rows(count: int, seed: int) -> np.ndarray:
-    """Each row is one planted direction plus a fifth of the next one."""
-    atoms = np.linalg.qr(np.random.default_rng(0).standard_normal((WIDTH, WIDTH)))[0][:BLOCKS]
-    rng = np.random.default_rng(seed)
-    first = rng.integers(BLOCKS, size=count)
-    scale = rng.uniform(0.7, 1.1, size=(count, 1))
-    return (scale * (atoms[first] + 0.2 * atoms[(first + 1) % BLOCKS])).astype(np.float32)
+@pytest.fixture(scope="module")
+def planted() -> tuple[np.ndarray, np.ndarray]:
+    """Four orthogonal planes in eight dimensions; each row lies in one, off a mean."""
+    rng = np.random.default_rng(0)
+    frame, _ = np.linalg.qr(rng.standard_normal((8, 8)))
+    plane = rng.integers(4, size=600)
+    angle = rng.uniform(0, 2 * np.pi, 600)
+    X = np.zeros((600, 8))
+    X[np.arange(600), 2 * plane] = np.cos(angle)
+    X[np.arange(600), 2 * plane + 1] = np.sin(angle)
+    return (X @ frame + 3.0).astype(np.float32), frame
 
 
 @pytest.fixture(scope="module")
-def dictionary() -> gam_sae.Dictionary:
-    return gam_sae.fit_dictionary(_rows(640, 1), BLOCKS, active=2)
+def model(planted: tuple[np.ndarray, np.ndarray]) -> gam_sae.Dictionary:
+    return gam_sae.fit_dictionary(planted[0], 8, active=2)
 
 
-def test_held_out_rows_are_explained_as_well_as_by_pca(dictionary: gam_sae.Dictionary) -> None:
-    train, test = _rows(640, 1), _rows(200, 2)
-    mean = train.mean(axis=0)
-    basis = np.linalg.svd(train - mean, full_matrices=False)[2][:BLOCKS]
-    centred = test - test.mean(axis=0)
-    left = (test - mean) - (test - mean) @ basis.T @ basis
-    pca = 1.0 - (left**2).sum() / (centred**2).sum()
-    explained = dictionary.explained_variance(test)
-    assert explained > 0.99
-    assert explained >= pca - 1.0e-4
+def test_recovers_the_planted_planes(
+    planted: tuple[np.ndarray, np.ndarray], model: gam_sae.Dictionary
+) -> None:
+    _, frame = planted
+    assert model.explained_variance > 0.98
+    true = [frame[2 * i : 2 * i + 2] for i in range(4)]
+    fitted = [model.decoder[2 * i : 2 * i + 2] for i in range(4)]
+    overlap = np.array([[np.square(t @ f.T).sum() / 2 for f in fitted] for t in true])
+    assert sorted(overlap.argmax(1)) == [0, 1, 2, 3]
+    assert overlap.max(1).min() > 0.98
 
 
-def test_codes_rebuild_the_rows_and_give_the_reported_error(dictionary: gam_sae.Dictionary) -> None:
-    test = _rows(200, 2)
-    support, values = dictionary.encode(test)
-    assert support.shape == (200, 2)
-    assert values.shape == (200, 2, 1)
-    left = test - dictionary.reconstruct(support, values)
-    explained = 1.0 - (left**2).sum() / ((test - test.mean(axis=0)) ** 2).sum()
-    assert explained == pytest.approx(dictionary.explained_variance(test), abs=1.0e-5)
+def test_codes_rebuild_the_rows(
+    planted: tuple[np.ndarray, np.ndarray], model: gam_sae.Dictionary
+) -> None:
+    X, _ = planted
+    codes = model.encode(X)
+    assert codes.blocks.shape == (600, 1) and codes.values.shape == (600, 1, 2)
+    by_hand = model.mean + np.einsum(
+        "nkb,nkbp->np", codes.values, model.decoder.reshape(4, 2, 8)[codes.blocks]
+    )
+    np.testing.assert_allclose(model.decode(codes), by_hand, atol=1e-5)
+    np.testing.assert_allclose(model.reconstruct(X), X, atol=0.3)
 
 
-def test_a_dictionary_survives_pickle(dictionary: gam_sae.Dictionary) -> None:
-    again = pickle.loads(pickle.dumps(dictionary))
-    assert (again.active, again.block_size) == (2, 1)
-    np.testing.assert_array_equal(again.atoms, dictionary.atoms)
-    np.testing.assert_array_equal(again.mean, dictionary.mean)
+def test_a_block_of_circle_codes_is_a_ring_and_a_gaussian_is_not(
+    planted: tuple[np.ndarray, np.ndarray], model: gam_sae.Dictionary
+) -> None:
+    codes = model.encode(planted[0])
+    ring = gam_sae.shape_of(codes.values[codes.blocks == 0])
+    assert ring.name == "circle" and ring.is_ring
+    assert ring.ring_weight > 0.9 > ring.control_ring_weight
+    assert not gam_sae.shape_of(np.random.default_rng(0).standard_normal((200, 2))).is_ring
 
 
-def test_blocks_are_orthonormal_and_other_atoms_are_refused() -> None:
-    fitted = gam_sae.fit_dictionary(_rows(640, 1), BLOCKS // 2, active=1, block_size=2)
-    blocks = fitted.atoms.reshape(-1, 2, WIDTH)
-    products = blocks @ blocks.transpose(0, 2, 1)
-    np.testing.assert_allclose(products, np.broadcast_to(np.eye(2), products.shape), atol=1.0e-5)
-    with pytest.raises(ValueError, match="not orthonormal"):
-        gam_sae.Dictionary(fitted.mean, 2.0 * fitted.atoms, active=1, block_size=2)
+def test_save_and_load(
+    planted: tuple[np.ndarray, np.ndarray], model: gam_sae.Dictionary, tmp_path: Path
+) -> None:
+    model.save(tmp_path / "model")
+    loaded = gam_sae.Dictionary.load(tmp_path / "model")
+    np.testing.assert_array_equal(loaded.reconstruct(planted[0]), model.reconstruct(planted[0]))
+    assert loaded.active == 2
 
 
-def test_codes_that_name_no_block_are_refused(dictionary: gam_sae.Dictionary) -> None:
-    with pytest.raises(ValueError, match="there is no block 16"):
-        dictionary.reconstruct(np.array([[16]], dtype=np.uint32), np.ones((1, 1, 1)))
+def test_codes_that_name_no_block_are_refused(model: gam_sae.Dictionary) -> None:
+    blocks, values = np.array([[4]], dtype=np.uint32), np.ones((1, 1, 2), dtype=np.float32)
+    with pytest.raises(ValueError, match="no block 4"):
+        model.decode(gam_sae.Codes(blocks, values))
+
+
+def test_a_budget_that_splits_a_block_is_refused(planted: tuple[np.ndarray, np.ndarray]) -> None:
+    with pytest.raises(ValueError, match="block"):
+        gam_sae.fit_dictionary(planted[0], 8, active=3)
