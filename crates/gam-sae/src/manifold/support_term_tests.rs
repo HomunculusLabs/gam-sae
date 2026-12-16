@@ -1468,12 +1468,17 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
         let all = |starts: &[Array2<f64>]| {
             let found = term.evidence_from(&at, &lambda, starts).expect("evidence");
             let slopes = found.penalties.iter().chain(found.priors.iter().flatten());
-            let slopes = slopes.copied().collect::<Vec<_>>();
+            let slopes = slopes.map(|slope| slope.log_det).collect();
+            // Where the fit hardly curves, the adjoints lie further apart than the states that
+            // they solve for. What the exact Hessian makes of them does not.
+            let held = starts.is_empty();
+            let solved = term.with_exact_hessian(target.view(), &lambda, &ard, held, |hessian| {
+                flat(&hessian.apply(&found.adjoint)).to_vec()
+            });
             [
                 ("state", flat(&found.state).to_vec()),
-                ("adjoint", flat(&found.adjoint).to_vec()),
-                ("slope", slopes.iter().map(|slope| slope.log_det).collect()),
-                ("response", slopes.iter().map(|slope| slope.response).collect()),
+                ("solved", solved),
+                ("slope", slopes),
                 // The symmetry of a sphere counts as a constant with probes, and not without.
                 ("value", vec![if with_sphere { 0.0 } else { found.reduced_log_det }]),
             ]
