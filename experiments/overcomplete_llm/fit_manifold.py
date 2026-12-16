@@ -1,7 +1,8 @@
-"""Fit curves to activations of GPT-2 small and say how much of held-out rows they explain.
+"""Fit curves to harvested activations and say how much of held-out rows they explain.
 
-The fit runs in the leading principal components of the training rows, because its memory
-grows with the square of `atoms * columns`: 64 circles on 32 columns need about 1 GB, 128 on 64 columns about 15 GB.
+`--acts-dir` is what `harvest_residual_stream.py` wrote. The fit runs on the CPU, in the
+leading principal components of the training rows, because its memory grows with the square of
+`atoms * columns`: 64 circles on 32 columns need about 1 GB, 128 on 64 columns about 15 GB.
 The saved basis turns a point of an atom back into an activation:
 `mean + basis @ model.steer(...)`.
 """
@@ -14,11 +15,11 @@ from pathlib import Path
 
 import gam_sae
 import numpy as np
-from gpt2 import activations, sequences
 
 
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--acts-dir", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--rows", type=int, default=4000)
     ap.add_argument("--columns", type=int, default=16)
@@ -30,10 +31,11 @@ def parse_args() -> argparse.Namespace:
     return ap.parse_args()
 
 
-def spread(split: str, rows: int) -> np.ndarray:
-    """`rows` rows taken evenly from 256 sequences, so that they come from many articles."""
-    found = activations(sequences(split, 256)).double().numpy()
-    return found[np.linspace(0, len(found) - 1, min(rows, len(found))).astype(int)]
+def spread(path: Path, rows: int) -> np.ndarray:
+    """`rows` rows taken evenly from the file, so that they come from many documents."""
+    stored = np.load(path, mmap_mode="r")
+    index = np.linspace(0, len(stored) - 1, min(rows, len(stored))).astype(int)
+    return np.asarray(stored[index], dtype=np.float64)
 
 
 def explained(x: np.ndarray, fitted: np.ndarray, mean: np.ndarray) -> float:
@@ -44,7 +46,8 @@ def main() -> None:
     args = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    train, held_out = spread("train", args.rows), spread("test", args.rows)
+    train = spread(args.acts_dir / "train.npy", args.rows)
+    held_out = spread(args.acts_dir / "eval.npy", args.rows)
 
     mean = train.mean(0)
     _, _, directions = np.linalg.svd(train - mean, full_matrices=False)
