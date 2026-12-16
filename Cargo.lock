@@ -3244,7 +3244,7 @@ dependencies = [
 [[package]]
 name = "gam"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "clap",
  "csv",
@@ -3284,7 +3284,7 @@ dependencies = [
 [[package]]
 name = "gam-config"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "gam-gpu",
  "gam-inference",
@@ -3299,7 +3299,7 @@ dependencies = [
 [[package]]
 name = "gam-custom-family"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "faer",
  "gam-identifiability",
@@ -3319,7 +3319,7 @@ dependencies = [
 [[package]]
 name = "gam-data"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "arrow",
  "csv",
@@ -3335,7 +3335,7 @@ dependencies = [
 [[package]]
 name = "gam-event-history"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "faer",
  "gam-custom-family",
@@ -3361,7 +3361,7 @@ dependencies = [
 [[package]]
 name = "gam-geometry"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "faer",
  "gam-linalg",
@@ -3375,7 +3375,7 @@ dependencies = [
 [[package]]
 name = "gam-gpu"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "cudarc",
  "faer",
@@ -3397,7 +3397,7 @@ dependencies = [
 [[package]]
 name = "gam-identifiability"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "cudarc",
  "faer",
@@ -3416,7 +3416,7 @@ dependencies = [
 [[package]]
 name = "gam-inference"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "cudarc",
  "faer",
@@ -3444,7 +3444,7 @@ dependencies = [
 [[package]]
 name = "gam-linalg"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "dyn-stack",
  "faer",
@@ -3462,7 +3462,7 @@ dependencies = [
 [[package]]
 name = "gam-linalg-test-support"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "faer",
  "gam-linalg",
@@ -3473,7 +3473,7 @@ dependencies = [
 [[package]]
 name = "gam-math"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "bumpalo",
  "libm",
@@ -3484,7 +3484,7 @@ dependencies = [
 [[package]]
 name = "gam-model-api"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "gam-linalg",
  "gam-problem",
@@ -3499,7 +3499,7 @@ dependencies = [
 [[package]]
 name = "gam-model-kernels"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "gam-linalg",
  "gam-math",
@@ -3517,7 +3517,7 @@ dependencies = [
 [[package]]
 name = "gam-models"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "cudarc",
  "faer",
@@ -3554,7 +3554,7 @@ dependencies = [
 [[package]]
 name = "gam-predict"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "faer",
  "gam-config",
@@ -3580,7 +3580,7 @@ dependencies = [
 [[package]]
 name = "gam-problem"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "faer",
  "gam-geometry",
@@ -3597,7 +3597,7 @@ dependencies = [
 [[package]]
 name = "gam-report"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "serde_json",
 ]
@@ -3621,7 +3621,7 @@ dependencies = [
 [[package]]
 name = "gam-row-macros"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3631,7 +3631,7 @@ dependencies = [
 [[package]]
 name = "gam-runtime"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "libc",
  "log",
@@ -3717,7 +3717,7 @@ dependencies = [
 [[package]]
 name = "gam-solve"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "cudarc",
  "dyn-stack",
@@ -3743,7 +3743,7 @@ dependencies = [
 [[package]]
 name = "gam-spec"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "ndarray 0.17.2",
  "serde",
@@ -3752,7 +3752,7 @@ dependencies = [
 [[package]]
 name = "gam-terms"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "cudarc",
  "faer",
@@ -3781,7 +3781,7 @@ dependencies = [
 [[package]]
 name = "gam-test-support"
 version = "0.3.157"
-source = "git+https://github.com/SauersML/gam.git?rev=a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99#a2c7251b5b17d7a5eeb9fd59d71527e65fa55a99"
+source = "git+https://github.com/SauersML/gam.git?rev=d9d9f9f6e5f993d19752c88655bcb48934915aa5#d9d9f9f6e5f993d19752c88655bcb48934915aa5"
 dependencies = [
  "csv",
  "faer",
