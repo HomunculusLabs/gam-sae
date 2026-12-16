@@ -123,13 +123,13 @@ fn the_error_never_rises_and_is_the_error_of_the_returned_model() {
     let (_, rows) = planted(3000, 24, 40, 2, 3, 0.3);
     let config = config(60, 2, 3);
     let (mean, _) = moments(&rows.view()).unwrap();
-    let mut state = State::new(&rows.view(), &config, mean);
-    let errors = state.settle(&rows.view(), &config).unwrap();
-    for pair in errors.windows(2) {
-        assert!(pair[1] <= pair[0] * (1.0 + 1.0e-6), "{pair:?}");
+    let mut state = State::new(&rows.view(), mean, 120, 6, 0);
+    state.code(&rows.view()).unwrap();
+    for _ in 0..30 {
+        let gain = state.turn(&rows.view(), config.tolerance).unwrap();
+        assert!(gain >= -1.0e-6 * state.error, "{gain}");
     }
     let fitted = fit(&rows.view(), &config).unwrap();
-    assert!(fitted.error <= errors[errors.len() - 1]);
     let rebuilt = fitted.dictionary.reconstruct(&fitted.codes);
     let error: f64 = (&rows - &rebuilt)
         .iter()

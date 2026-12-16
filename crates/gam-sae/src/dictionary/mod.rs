@@ -16,13 +16,16 @@
 //! 2. put the atoms at the least-squares solution for these codes;
 //! 3. give a block that no row uses to rows that are explained badly.
 //!
-//! None of these can raise the error. Once a turn no longer lowers it by more than the
-//! stated share, the fit exchanges blocks that others could almost replace for
-//! directions that hold much of the unexplained part, and settles again. It ends when
-//! an exchange no longer pays, and takes that last one back.
+//! A turn cannot raise the error, but turns alone get stuck: two atoms share a feature
+//! while another has none, or a block holds halves of two features. So the fit starts
+//! with single atoms. Once a turn no longer lowers the error by more than the stated
+//! share, it exchanges atoms that others could almost replace for directions that would
+//! explain more, as long as the error then falls below what it was. Last, it makes
+//! blocks of atoms that the same rows use, and takes turns with these.
 
 mod decoder;
 mod fit;
+mod group;
 mod pursuit;
 #[cfg(test)]
 mod tests;

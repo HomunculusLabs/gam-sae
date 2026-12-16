@@ -1,4 +1,5 @@
 use super::decoder::{Uses, update};
+use super::group::group;
 use super::{Codes, Dictionary, batch_rows, code_rows, moments, multiply_transposed};
 use crate::rows::Rows;
 use gam_linalg::utils::{splitmix64, splitmix64_hash};
@@ -50,7 +51,8 @@ impl DictionaryConfig {
                 "active must be 1 to {blocks}, the number of blocks; got {active}"
             ));
         }
-        if blocks.saturating_mul(block_size) > rows || blocks >= u32::MAX as usize {
+        let atoms = blocks.saturating_mul(block_size);
+        if atoms > rows || atoms >= u32::MAX as usize {
             return Err(format!(
                 "{blocks} blocks of {block_size} atoms need at least as many rows; got {rows}"
             ));
@@ -89,25 +91,28 @@ impl DictionaryFit {
 pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit, String> {
     config.check(rows.len(), rows.width())?;
     let (mean, total) = moments(rows)?;
-    let mut state = State::new(rows, config, mean);
-    let mut passes = state.settle(rows, config)?.len();
+    let b = config.block_size;
+    let mut state = State::new(rows, mean, config.blocks * b, config.active * b, config.seed);
+    state.settle(rows, config.tolerance)?;
     loop {
-        let mut other = state.clone();
-        if !other.exchange(rows, splitmix64_hash(config.seed ^ passes as u64)) {
+        let target = (1.0 - config.tolerance) * state.error;
+        let mut trial = state.clone();
+        if !trial.exchange(rows) || !trial.reaches(target, rows, config.tolerance)? {
+            state.passes = trial.passes;
             break;
         }
-        passes += other.settle(rows, config)?.len();
-        if other.error >= (1.0 - config.tolerance) * state.error {
-            break;
-        }
-        state = other;
+        state = trial;
     }
+    if b > 1 {
+        state.group(rows, b);
+    }
+    state.settle(rows, config.tolerance)?;
     Ok(DictionaryFit {
         error: state.error,
         dictionary: state.dictionary,
         codes: state.codes,
         total,
-        passes,
+        passes: state.passes,
     })
 }
 
@@ -118,107 +123,150 @@ pub(super) struct State {
     codes: Codes,
     /// Squared error of each row, and their sum.
     losses: Vec<f64>,
-    error: f64,
+    pub(super) error: f64,
     /// What each block explains beyond the runner-up, summed over the rows that picked it.
     margins: Vec<f64>,
+    /// `Σ c xᵀ` over the centred rows.
+    cross: Array2<f64>,
+    /// Coding passes so far.
+    passes: usize,
+    seed: u64,
 }
 
 impl State {
-    /// Blocks from rows. Nothing is explained yet, so every block is free and a row's
-    /// error is its squared length.
-    pub(super) fn new(rows: &impl Rows, config: &DictionaryConfig, mean: Array1<f32>) -> Self {
-        let (blocks, b) = (config.blocks, config.block_size);
+    /// Single atoms from rows. Nothing is explained yet, so every atom is free and a
+    /// row's error is its squared length.
+    pub(super) fn new(
+        rows: &impl Rows,
+        mean: Array1<f32>,
+        atoms: usize,
+        active: usize,
+        seed: u64,
+    ) -> Self {
         let dictionary = Dictionary {
             mean,
-            atoms: Array2::zeros((blocks * b, rows.width())),
-            block_size: b,
-            active: config.active,
+            atoms: Array2::zeros((atoms, rows.width())),
+            block_size: 1,
+            active,
         };
         let losses = lengths(rows, &dictionary);
         let mut state = Self {
             dictionary,
-            codes: Codes::empty(rows.len(), config.active, b),
+            codes: Codes::empty(rows.len(), active, 1),
             error: losses.iter().sum(),
             losses,
-            margins: vec![0.0; blocks],
+            margins: vec![0.0; atoms],
+            cross: Array2::zeros((atoms, rows.width())),
+            passes: 0,
+            seed,
         };
-        let atoms = state.dictionary.atoms.clone();
-        state.fill(rows, atoms, config.seed);
+        state.fill(rows);
         state
     }
 
-    /// Alternate until one turn no longer lowers the error by more than the stated
-    /// share. Returns the error after each coding pass; it never rises.
-    pub(super) fn settle(
-        &mut self,
-        rows: &impl Rows,
-        config: &DictionaryConfig,
-    ) -> Result<Vec<f64>, String> {
-        let (blocks, b) = (config.blocks, config.block_size);
-        let mut errors: Vec<f64> = Vec::new();
-        loop {
-            let mut cross = Array2::<f64>::zeros((blocks * b, rows.width()));
-            self.margins.fill(0.0);
-            code_rows(
-                rows,
-                &self.dictionary,
-                &mut self.codes,
-                &mut self.losses,
-                &mut self.margins,
-                Some(&mut cross),
-            );
-            self.error = self.losses.iter().sum();
-            if !self.error.is_finite() {
-                return Err("the error is not finite".to_string());
-            }
-            log::info!("dictionary pass: squared error {}", self.error);
-            let gain = errors.last().map(|last| last - self.error);
-            errors.push(self.error);
-            let enough = config.tolerance * self.error;
-            if gain.is_some_and(|gain| gain <= enough) || self.error <= 0.0 {
-                return Ok(errors);
-            }
-            let uses = Uses::of(self.codes.support.view(), blocks);
-            let atoms = &mut self.dictionary.atoms;
-            update(
-                atoms,
-                self.codes.support.view(),
-                self.codes.values.view(),
-                &uses,
-                &cross,
-                enough,
-            );
-            for (block, mut atoms) in atoms.axis_chunks_iter_mut(Axis(0), b).enumerate() {
-                if uses.block(block).is_empty() {
-                    atoms.fill(0.0);
-                }
-            }
-            let atoms = atoms.clone();
-            let turn = errors.len() as u64;
-            self.fill(rows, atoms, splitmix64_hash(config.seed ^ turn));
+    /// Code the rows with the atoms as they are.
+    pub(super) fn code(&mut self, rows: &impl Rows) -> Result<(), String> {
+        self.margins.fill(0.0);
+        self.cross.fill(0.0);
+        code_rows(
+            rows,
+            &self.dictionary,
+            &mut self.codes,
+            &mut self.losses,
+            &mut self.margins,
+            Some(&mut self.cross),
+        );
+        self.passes += 1;
+        self.error = self.losses.iter().sum();
+        if !self.error.is_finite() {
+            return Err("the error is not finite".to_string());
         }
+        log::info!("pass {}: squared error {}", self.passes, self.error);
+        Ok(())
     }
 
-    /// Give up blocks that the runner-up could almost replace, for directions that
-    /// would explain more. The error can rise at first. Says whether any block was
-    /// exchanged.
-    fn exchange(&mut self, rows: &impl Rows, seed: u64) -> bool {
-        let (b, width) = (self.dictionary.block_size, rows.width());
+    /// Fit the atoms to the codes, put unused blocks to work, and code the rows again.
+    /// Returns by how much the error fell; it cannot rise.
+    pub(super) fn turn(&mut self, rows: &impl Rows, tolerance: f64) -> Result<f64, String> {
+        let b = self.dictionary.block_size;
+        let uses = Uses::of(self.codes.support.view(), self.margins.len());
+        update(
+            &mut self.dictionary.atoms,
+            self.codes.support.view(),
+            self.codes.values.view(),
+            &uses,
+            &self.cross,
+            tolerance * self.error,
+        );
+        let blocks = self.dictionary.atoms.axis_chunks_iter_mut(Axis(0), b);
+        for (block, mut atoms) in blocks.enumerate() {
+            if uses.block(block).is_empty() {
+                atoms.fill(0.0);
+            }
+        }
+        let before = self.error;
+        self.fill(rows);
+        self.code(rows)?;
+        Ok(before - self.error)
+    }
+
+    /// Take turns until one lowers the error by no more than the share `tolerance`.
+    pub(super) fn settle(&mut self, rows: &impl Rows, tolerance: f64) -> Result<(), String> {
+        self.code(rows)?;
+        while self.turn(rows, tolerance)? > tolerance * self.error {}
+        Ok(())
+    }
+
+    /// Take turns until the error is below `target`, or until it is clear that it will
+    /// not get there: gains that go on to fall as they just did have a finite sum.
+    fn reaches(&mut self, target: f64, rows: &impl Rows, tolerance: f64) -> Result<bool, String> {
+        self.code(rows)?;
+        let mut last = 0.0;
+        while self.error >= target {
+            let gain = self.turn(rows, tolerance)?;
+            let left = if gain < last {
+                gain * gain / (last - gain)
+            } else {
+                f64::INFINITY
+            };
+            if gain <= tolerance * self.error || self.error - left >= target {
+                break;
+            }
+            last = gain;
+        }
+        Ok(self.error < target)
+    }
+
+    /// Make blocks of `b` of the single atoms that go together.
+    fn group(&mut self, rows: &impl Rows, b: usize) {
+        let atoms = self.margins.len();
+        let order = group(&self.codes, atoms, b);
+        self.dictionary.atoms = self.dictionary.atoms.select(Axis(0), &order);
+        self.dictionary.block_size = b;
+        self.dictionary.active /= b;
+        self.codes = Codes::empty(rows.len(), self.dictionary.active, b);
+        self.margins = vec![0.0; atoms / b];
+        self.fill(rows);
+    }
+
+    /// Give up single atoms that the runner-up could almost replace for directions that
+    /// would explain more. Says whether any atom was exchanged.
+    fn exchange(&mut self, rows: &impl Rows) -> bool {
+        let seed = splitmix64(&mut self.seed);
         let from = draw(&self.losses, self.margins.len(), seed);
-        let mut directions = Array2::<f32>::zeros((from.len(), width));
+        let mut directions = Array2::<f32>::zeros((from.len(), rows.width()));
         for (&row, mut direction) in from.iter().zip(directions.outer_iter_mut()) {
-            self.residual(rows, row, direction.view_mut().insert_axis(Axis(0)));
+            self.without_least(rows, row, direction.view_mut().insert_axis(Axis(0)));
             let length = direction.dot(&direction).sqrt();
             direction /= length.max(f32::MIN_POSITIVE);
         }
         let mut gains = self.gains(rows, directions.view());
-        let mut blocks: Vec<usize> = (0..self.margins.len()).collect();
-        blocks.sort_by(|&i, &j| self.margins[i].total_cmp(&self.margins[j]));
-        let before = self.dictionary.atoms.clone();
+        let mut weakest: Vec<usize> = (0..self.margins.len()).collect();
+        weakest.sort_by(|&i, &j| self.margins[i].total_cmp(&self.margins[j]));
         let mut exchanged = false;
-        for block in blocks {
+        for atom in weakest {
             let best = (0..gains.len()).max_by(|&i, &j| gains[i].total_cmp(&gains[j]));
-            let Some(best) = best.filter(|&best| gains[best] > self.margins[block]) else {
+            let Some(best) = best.filter(|&best| gains[best] > self.margins[atom]) else {
                 break;
             };
             // A direction like this one would mostly explain the same rows.
@@ -230,21 +278,14 @@ impl State {
                     *gain -= taken * f64::from(other.dot(&direction)).powi(2);
                 });
             gains[best] = 0.0;
-            let mut atoms = self
-                .dictionary
-                .atoms
-                .slice_mut(s![block * b..(block + 1) * b, ..]);
-            atoms.fill(0.0);
-            atoms.row_mut(0).assign(&direction);
+            self.dictionary.atoms.row_mut(atom).assign(&direction);
             exchanged = true;
-        }
-        if exchanged {
-            self.fill(rows, before, splitmix64_hash(seed));
         }
         exchanged
     }
 
-    /// What each direction would explain if every row had a free slot for it.
+    /// What each direction would explain beyond the smallest pick of a row, summed over
+    /// the rows that would give that pick up for it.
     fn gains(&self, rows: &impl Rows, directions: ArrayView2<'_, f32>) -> Vec<f64> {
         let n = rows.len();
         let mut gains = vec![0.0; directions.nrows()];
@@ -254,34 +295,57 @@ impl State {
         for start in (0..n).step_by(batch) {
             let size = batch.min(n - start);
             let mut part = part.slice_mut(s![..size, ..]);
-            self.residual(rows, start, part.view_mut());
+            self.without_least(rows, start, part.view_mut());
             let mut along = along.slice_mut(s![..size, ..]);
             multiply_transposed(along.view_mut(), part.view(), directions);
-            for row in along.outer_iter() {
-                for (gain, &value) in gains.iter_mut().zip(row) {
-                    *gain += f64::from(value) * f64::from(value);
-                }
-            }
+            let least: Vec<f32> = (start..start + size).map(|row| self.least(row).1).collect();
+            gains
+                .par_chunks_mut(256)
+                .zip(along.axis_chunks_iter(Axis(1), 256))
+                .for_each(|(gains, along)| {
+                    for (row, least) in along.outer_iter().zip(&least) {
+                        for (gain, &value) in gains.iter_mut().zip(row) {
+                            *gain += f64::from((value * value - least * least).max(0.0));
+                        }
+                    }
+                });
         }
         gains
     }
 
-    /// What the codes leave unexplained of the rows from `start`.
-    fn residual(&self, rows: &impl Rows, start: usize, mut out: ArrayViewMut2<'_, f32>) {
+    /// The slot with the smallest code of a row, and that code.
+    fn least(&self, row: usize) -> (usize, f32) {
+        let codes = self.codes.values.row(row).into_iter().copied().enumerate();
+        codes
+            .min_by(|x, y| x.1.abs().total_cmp(&y.1.abs()))
+            .expect("a row has at least one slot")
+    }
+
+    /// What the rows from `start` would leave unexplained without their smallest pick.
+    fn without_least(&self, rows: &impl Rows, start: usize, mut out: ArrayViewMut2<'_, f32>) {
         rows.read(start, out.view_mut());
         out -= &self.dictionary.mean;
         let atoms = self.dictionary.atoms.view();
         out.outer_iter_mut()
             .into_par_iter()
             .enumerate()
-            .for_each(|(row, out)| self.codes.add_to(start + row, atoms, -1.0, out));
+            .for_each(|(index, mut out)| {
+                let row = start + index;
+                self.codes.add_to(row, atoms, -1.0, out.view_mut());
+                let (slot, code) = self.least(row);
+                if code != 0.0 {
+                    let atom = self.codes.support[[row, slot]] as usize;
+                    out.scaled_add(code, &atoms.row(atom));
+                }
+            });
     }
 
     /// Make every block orthonormal. A row of zeros, or one that the block's earlier
-    /// atoms already span, is replaced by what the codes leave unexplained of a data row
-    /// with the atoms `before`.
-    fn fill(&mut self, rows: &impl Rows, before: Array2<f32>, seed: u64) {
+    /// atoms already span, is replaced by the unexplained part of a data row.
+    fn fill(&mut self, rows: &impl Rows) {
+        let seed = splitmix64(&mut self.seed);
         let b = self.dictionary.block_size;
+        let before = self.dictionary.atoms.clone();
         let vacant: Vec<usize> = self
             .dictionary
             .atoms
