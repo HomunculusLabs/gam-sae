@@ -41,17 +41,26 @@ fn fit_sparse(
     })
 }
 
-/// Atom `atom`'s fitted coordinates, one row each. Every row holds every atom here.
-fn coordinates(fit: &SaeSupportSparseFit, atom: usize) -> Array2<f64> {
+/// The rows that use atom `atom`, and its fitted coordinates there.
+fn coordinates(fit: &SaeSupportSparseFit, atom: usize) -> (Vec<usize>, Array2<f64>) {
     let assignment = &fit.outer.term.assignment;
-    let d = assignment.atom_coord_dim(atom);
-    Array2::from_shape_fn((assignment.n_obs(), d), |(row, axis)| {
-        assignment.coords_for_slot(row, atom)[axis]
-    })
+    let (rows, slots): (Vec<usize>, Vec<usize>) = (0..assignment.n_obs())
+        .filter_map(|row| {
+            let support = assignment.support_indices(row);
+            support.iter().position(|&own| own as usize == atom).map(|slot| (row, slot))
+        })
+        .unzip();
+    let shape = (rows.len(), assignment.atom_coord_dim(atom));
+    let coords = Array2::from_shape_fn(shape, |(index, axis)| {
+        assignment.coords_for_slot(rows[index], slots[index])[axis]
+    });
+    (rows, coords)
 }
 
+/// How well the phases of the rows that use an atom match the planted ones.
 fn phase_r2(fit: &SaeSupportSparseFit, atom: usize, theta: &Array1<f64>) -> f64 {
-    circular_recovery_r2(&coordinates(fit, atom).column(0).to_owned(), theta)
+    let (rows, coords) = coordinates(fit, atom);
+    circular_recovery_r2(&coords.column(0).to_owned(), &theta.select(ndarray::Axis(0), &rows))
 }
 
 /// Collects every case's failure, so one run reports them all, and times each case.
@@ -62,6 +71,8 @@ struct Cases {
 
 impl Default for Cases {
     fn default() -> Self {
+        // `RUST_LOG=debug` shows the steps of every search. Another test may have started it.
+        env_logger::builder().is_test(true).try_init().ok();
         Self {
             failed: Vec::new(),
             since: std::time::Instant::now(),
@@ -214,7 +225,9 @@ fn support_term_separates_the_two_whitened_circles() {
 }
 
 /// Two circles of independent phase, one per column parity. Neither can stand in for the
-/// other, so each atom must hold one circle and its own phase.
+/// other, so each atom must hold one circle and its own phase, in over nine tenths of the
+/// rows. Constants can move from one atom to the other. So one of the curves may pass
+/// through zero, and a row whose point lies there does not need that atom.
 #[test]
 fn support_term_recovers_two_independent_circles() {
     let mut cases = Cases::default();
@@ -236,9 +249,13 @@ fn support_term_recovers_two_independent_circles() {
                     let r2 = |atom: usize, circle: usize| phase_r2(&fit, atom, &phases[circle]);
                     let matched =
                         r2(0, 0).min(r2(1, 1)).max(r2(0, 1).min(r2(1, 0)));
+                    let share = |atom: usize| coordinates(&fit, atom).0.len() as f64 / n as f64;
+                    let share = share(0).min(share(1));
                     (
-                        ev > 0.95 && matched > 0.9,
-                        format!("ev={ev:.4} worse phase_r2={matched:.4}"),
+                        ev > 0.95 && matched > 0.9 && share > 0.9,
+                        format!(
+                            "ev={ev:.4} worse phase_r2={matched:.4} smaller share of rows={share:.3}"
+                        ),
                     )
                 }),
             );
@@ -283,7 +300,7 @@ fn support_term_recovers_a_planted_sphere() {
                     let ev = global_ev(z.view(), fit.fitted.view());
                     // The nuclear norm of the cross moment is the mean cosine between the
                     // planted and fitted directions after the best rotation or reflection.
-                    let cross = coordinates(&fit, 0).t().dot(&directions) / n as f64;
+                    let cross = coordinates(&fit, 0).1.t().dot(&directions) / n as f64;
                     let (squares, _) = cross
                         .t()
                         .dot(&cross)
@@ -464,7 +481,7 @@ fn support_term_keeps_the_scale_of_an_arc() {
             &format!("arc seed={seed}"),
             fit(arc.view(), "euclidean", 1, 1, seed).map(|fit| {
                 let ev = global_ev(arc.view(), fit.fitted.view());
-                let coords = coordinates(&fit, 0);
+                let (_, coords) = coordinates(&fit, 0);
                 let rms = coords.std_axis(ndarray::Axis(0), 0.0)[0];
                 let decoder = fit.outer.term.atoms[0].decoder_coefficients();
                 let largest = decoder.iter().fold(0.0_f64, |top, value| top.max(value.abs()));

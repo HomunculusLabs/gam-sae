@@ -490,7 +490,7 @@ impl SaeSupportOuterObjective {
         let (lambda_smooth, ard_precisions) = self.split(rho)?;
         let log_precision = rho[rho.len() - 1];
         let target = self.enter_noise_units(log_precision);
-        let fixed_point = self.term.solve_fixed_point(
+        let mut fixed_point = self.term.solve_fixed_point(
             target.view(),
             &lambda_smooth,
             &ard_precisions,
@@ -534,7 +534,7 @@ impl SaeSupportOuterObjective {
         // criterion's values only at its statistical resolution
         // `1/(2n)`, and on a small target it reads every accepted BFGS step as no
         // resolved descent.
-        let displacement = &fixed_point.newton_displacement;
+        let displacement = &evidence.left;
         let logdet_move = evidence.state.t.dot(&displacement.coordinates)
             + evidence.state.beta.dot(&displacement.decoder);
         let inner_residual = InnerResidualCharge {
@@ -613,6 +613,7 @@ impl SaeSupportOuterObjective {
         if !cost.is_finite() || gradient.iter().any(|value| !value.is_finite()) {
             return Err("support LAML produced a non-finite value or gradient".to_string());
         }
+        fixed_point.newton_displacement = evidence.left;
         Ok(SupportOuterEvaluation {
             cost,
             components,

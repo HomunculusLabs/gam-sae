@@ -53,6 +53,8 @@ pub(crate) struct SupportEvidence {
     /// `−A⁻¹∂g` when something moves the objective's gradient by `∂g`, and `log|H|` moves with
     /// it by `−⟨adjoint, ∂g⟩`.
     pub(crate) adjoint: SaeArrowVector,
+    /// The exact Newton step that is left at this state.
+    pub(crate) left: SaeSupportNewtonDisplacement,
 }
 
 /// How one row moves `log|H|`.
@@ -207,6 +209,8 @@ impl SaeSupportSparseTerm {
         let hessian = ExactHessian::new(at)?;
         let (_, factor) = hessian.damp(least_shift(), 0.0)?;
         let adjoint = factor.solve(&state)?;
+        let gradient = at.gradient();
+        let left = factor.solve(&gradient)?;
         for (slope, (basis, _)) in penalties.iter_mut().zip(&at.atoms) {
             let own = outputs * basis.start..outputs * basis.end;
             let force = at.roughness.slice(s![own.clone()]);
@@ -228,6 +232,11 @@ impl SaeSupportSparseTerm {
             priors,
             adjoint,
             state,
+            left: SaeSupportNewtonDisplacement {
+                decrement_sq: sae_inner(&gradient, &left),
+                coordinates: left.t,
+                decoder: left.beta,
+            },
         })
     }
 

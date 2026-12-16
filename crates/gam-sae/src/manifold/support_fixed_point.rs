@@ -20,9 +20,9 @@ pub struct SaeSupportFixedPointReport {
     pub newton_displacement: SaeSupportNewtonDisplacement,
 }
 
-/// The step `Δ` that is left at the returned state, which would move it to `θ − Δ`. It is the
-/// exact Newton step `A⁻¹g` wherever the objective follows its quadratic model that far, and
-/// otherwise the longest damped step the model still describes.
+/// The last step `Δ` a solve looked at, which moves its state to `θ − Δ`. It is the exact Newton
+/// step `A⁻¹g` wherever the objective follows its quadratic model that far, and otherwise the
+/// longest damped step the model still describes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SaeSupportNewtonDisplacement {
     /// `gᵀΔ`. The model promises half of it as a decrease.
@@ -69,10 +69,9 @@ struct Damping {
 }
 
 impl SaeSupportSparseTerm {
-    /// Minimize the penalized objective from the current state. A state is returned when the
-    /// Newton step left there is within `tolerance` of the iterate's scale, or when no step
-    /// promises a decrease the objective can show. The caller reads how much is left off the
-    /// report.
+    /// Minimize the penalized objective from the current state. The solve ends with a Newton
+    /// step within `tolerance` of the iterate's scale, which is still taken, or when no step
+    /// promises a decrease the objective can show. So the report's step bounds what is left.
     ///
     /// The loop ends: every round lowers the objective by more than its rounding, or halves the
     /// last step.
@@ -123,7 +122,7 @@ impl SaeSupportSparseTerm {
             );
             return Ok(SaeSupportFixedPointReport {
                 iterations,
-                objective,
+                objective: self.objective(&problem)?,
                 newton_displacement,
             });
         }
@@ -226,8 +225,8 @@ impl SaeSupportSparseTerm {
         self.penalized_objective(problem.target, problem.lambda_smooth, problem.ard_precisions)
     }
 
-    /// Take one step on coordinates and decoders together, or return the step that is left when
-    /// none is worth taking. In that case the state is as it was found.
+    /// Take one step on coordinates and decoders together, and return it if it was the last. A
+    /// last step that is longer than the tolerance is not taken: no decrease shows along it.
     fn newton_round(
         &mut self,
         problem: &Problem<'_>,
@@ -249,7 +248,7 @@ impl SaeSupportSparseTerm {
         let mut growth = 2.0;
         // Whether the Hessian itself has been tried, and whether it then failed to curve up.
         let (mut undamped, mut falls) = (false, false);
-        let step = loop {
+        let (step, short) = loop {
             let (shift, factor) = hessian.damp(wanted, 0.5 * damping.enough)?;
             if shift > wanted {
                 damping.enough = shift;
@@ -300,7 +299,7 @@ impl SaeSupportSparseTerm {
                 }
             }
             if undamped {
-                break step;
+                break (step, exact && length <= bound);
             }
             // The damping may hide a decrease along a direction that barely curves.
             wanted = least_shift();
@@ -315,7 +314,9 @@ impl SaeSupportSparseTerm {
             damping.unmeasured = f64::INFINITY;
             return Ok(None);
         }
-        self.move_from(&state, &step, 0.0)?;
+        // The objective cannot tell a short step, but the evidence's log determinant moves with it
+        // to first order. An exact Newton step leaves only its square.
+        self.move_from(&state, &step, if short { -1.0 } else { 0.0 })?;
         Ok(Some(SaeSupportNewtonDisplacement {
             decrement_sq: sae_inner(&gradient, &step),
             coordinates: step.t,
