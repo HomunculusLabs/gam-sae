@@ -12,10 +12,10 @@
 
 use super::{BandedEnergy, KnownBlock, KnownGatedBlock, ResponseError, pair_covariance, signed_sum};
 use gam_linalg::roundoff::accumulation_growth;
-use gam_math::gaussian_activation::{
+use crate::gaussian_activation::{
     GaussianActivation, PreactivationPair, gaussian_smoothing_derivatives, pair_kernel,
 };
-use gam_math::gaussian_gated::silu_derivatives;
+use crate::gaussian_gated::silu_derivatives;
 use gam_math::probability::{normal_cdf, normal_pdf, standard_normal_quantile};
 use gam_math::roundoff::{UNIT_ROUNDOFF, inflated};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, array, s};
@@ -584,7 +584,7 @@ fn a_rounding_scale_frame_defect_is_projected_and_a_stretched_frame_is_refused()
     assert!(
         matches!(
             refusal,
-            Err(gam_math::gaussian_activation::GaussianActivationError::CovarianceOutsideCauchySchwarz { .. })
+            Err(crate::gaussian_activation::GaussianActivationError::CovarianceOutsideCauchySchwarz { .. })
         ),
         "without a stated rounding the overshooting law must be refused, got {refusal:?}",
     );

@@ -741,6 +741,30 @@ impl SaeSupportSparseTerm {
     }
 }
 
+/// Standard error of the mean of `samples`, taken as independent draws of one
+/// estimator: the sample standard deviation over `√m`. `None` below two samples,
+/// where the spread measures nothing.
+///
+/// This is the only error bar a Hutchinson estimate of a SIGNED operator has.
+/// `Var(zᵀCz) = 2‖C_off‖²_F` for Rademacher `z`, and nothing bounds that relative
+/// to `tr C` once `C` has eigenvalues of both signs, as `log S` does for an SPD `S`
+/// with eigenvalues on both sides of one. `C = [[ε, L], [L, ε]]` with `ε = 1e-3`,
+/// `L = 1` and 16 probes has relative standard error 250, against the `√(2/m) ≈
+/// 0.354` that holds only for a positive semidefinite `C` (#2933 F28).
+pub(crate) fn hutchinson_standard_error(samples: &[f64]) -> Option<f64> {
+    let m = samples.len();
+    if m < 2 {
+        return None;
+    }
+    let mean = samples.iter().sum::<f64>() / m as f64;
+    let variance = samples
+        .iter()
+        .map(|sample| (sample - mean) * (sample - mean))
+        .sum::<f64>()
+        / (m as f64 - 1.0);
+    Some((variance / m as f64).sqrt())
+}
+
 #[cfg(test)]
 #[path = "support_term_tests.rs"]
 mod tests;

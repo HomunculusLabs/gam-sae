@@ -6,7 +6,6 @@ use super::{
     BirthMdlPrescreen, BirthPriorityInconclusive, BirthProposalPriority, birth_proposal_priority,
     scalar_rate_bits,
 };
-use gam_math::special::log2_binomial_coefficient;
 
 /// The finite priority of a firing candidate with a positive noise floor.
 fn priority_bits(p: &BirthMdlPrescreen) -> f64 {
@@ -25,13 +24,6 @@ fn primitives_match_mdl_reference() {
     assert!(close(scalar_rate_bits(1.0, 1.0), 0.0, 1e-12));
     assert!(scalar_rate_bits(1.0, 0.0).is_infinite());
     assert!(close(scalar_rate_bits(0.0, 0.5), 0.0, 1e-12));
-    // selection bits = log2 C(G, k)
-    assert!(close(log2_binomial_coefficient(4096, 1), 12.0, 1e-9));
-    assert!(close(log2_binomial_coefficient(32, 4), 15.13410540, 1e-6));
-    assert!(close(log2_binomial_coefficient(10, 0), 0.0, 1e-12));
-    assert!(close(log2_binomial_coefficient(0, 3), 0.0, 1e-12));
-    // k capped at G
-    assert!(close(log2_binomial_coefficient(4, 9), log2_binomial_coefficient(4, 4), 1e-12));
 }
 
 /// #2233 closed-form birth pre-screen: hand-computed crossover on a planted

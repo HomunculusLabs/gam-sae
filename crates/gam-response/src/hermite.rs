@@ -42,7 +42,7 @@ use super::subspace::{
 };
 use gam_linalg::faer_ndarray::fast_ab;
 use gam_linalg::roundoff::accumulation_growth;
-use gam_math::gaussian_activation::{
+use crate::gaussian_activation::{
     GaussianActivation, GaussianActivationError, PreactivationPair, gaussian_hermite_coefficients,
     pair_kernel,
 };

@@ -4,8 +4,8 @@
 use std::cell::RefCell;
 
 use crate::value_error;
-use gam::linalg::randomized_eigen::{deflated_trace, psd_top_eigenpairs_by_subspace_iteration};
 use gam_response::kl_rounding::{self, LogitFormat};
+use gam_sae::randomized_eigen::{deflated_trace, psd_top_eigenpairs_by_subspace_iteration};
 use ndarray::ArrayView2;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
 use pyo3::prelude::*;

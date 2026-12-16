@@ -142,7 +142,7 @@ pub(crate) use gam_solve::arrow_schur::{
 // (value + ρ-gradient one functional), plus its per-outer-solve frozen state.
 pub(crate) use gam_solve::arrow_schur::{
     RationalLogdetDerivativeBundle, SurrogateLaneConfig, SurrogateLaneState,
-    hutchinson_reduced_schur_inverse_trace, hutchinson_standard_error,
+    hutchinson_reduced_schur_inverse_trace,
     matrix_free_arrow_evidence_log_det_surrogate,
 };
 

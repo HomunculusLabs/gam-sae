@@ -2,7 +2,7 @@
 //! helpers for `SaeManifoldTerm`, split out of `construction.rs` to keep that
 //! file under the 10k-line ban gate.
 use super::*;
-use gam_math::constrained_partition::{
+use crate::constrained_partition::{
     bingham_sphere_log_partition_and_second_moments,
     normal_interval_log_mass_and_log_precision_score,
 };
