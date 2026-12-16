@@ -13,6 +13,8 @@ that circle into pieces. This repository has two fits that keep such a feature w
 | `fit_dictionary` | a sum of a few blocks, each a small subspace with free coordinates | many features on many tokens; blocks of one atom are the usual TopK dictionary |
 | `fit_manifold` | a sum of points on a few curves or surfaces: circles, spheres, tori, lines, patches | reading the coordinate of a feature and moving along it |
 
+`gam_sae.shape_of` tells whether the codes of a block of two atoms trace a ring.
+
 A fit is returned only when it met its stopping rule. Otherwise it raises
 `gam_sae.ConvergenceError`.
 
