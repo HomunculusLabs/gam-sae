@@ -21,7 +21,8 @@
 //! with single atoms. Once a turn no longer lowers the error by more than the stated
 //! share, it exchanges atoms that others could almost replace for directions that would
 //! explain more, as long as the error then falls below what it was. Last, it makes
-//! blocks of atoms that the same rows use, and takes turns with these.
+//! blocks of atoms that the same rows use, and takes turns with these. Making blocks is
+//! the one step that can raise the error, since a row must then use whole blocks.
 
 mod decoder;
 mod fit;
