@@ -1,7 +1,7 @@
 use faer::Side as FaerSide;
 use gam::linalg::faer_ndarray::{FaerCholesky, fast_ata, fast_atb};
 use gam::solver::rho_optimizer::OuterProblem;
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::manifold::sae_pca_seed_initial_coords;
 use gam_sae::manifold::{AssignmentMode, PeriodicHarmonicEvaluator, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldOuterObjective, SaeManifoldRho, SaeManifoldTerm};
 use ndarray::{Array1, Array2, ArrayView2};

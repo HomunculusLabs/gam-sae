@@ -16,7 +16,7 @@
 use super::*;
 use crate::subspace::{KnownBlock, pair_moments};
 use gam_linalg::roundoff::accumulation_growth as gamma;
-use gam_math::gaussian_activation::{
+use crate::gaussian_activation::{
     GaussianActivation, GaussianActivationError, PreactivationPair, gaussian_hermite_coefficients,
     gaussian_smoothing_derivatives,
 };

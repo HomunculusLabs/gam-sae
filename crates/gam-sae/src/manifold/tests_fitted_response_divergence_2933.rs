@@ -31,7 +31,7 @@ use super::tests_fitted_response_frames_2933::rademacher_quadratic_form_variance
 use super::*;
 use crate::basis::{AmbientSphereHarmonicEvaluator, TorusHarmonicEvaluator};
 use crate::manifold::arrow_solver::{SaeArrowVector, SaeLocalRowVar};
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2, ArrayView2, array};
 use std::sync::Arc;
 

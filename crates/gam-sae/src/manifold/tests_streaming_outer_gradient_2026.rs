@@ -31,7 +31,7 @@ use crate::manifold::tests_dense_solver_oracles::DeflatedArrowSolver;
 use crate::assignment::{AssignmentMode, SaeAssignment};
 use approx::assert_abs_diff_eq;
 use gam_solve::rho_optimizer::{FixedPointCoordinateCertificate, OuterObjective};
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2};
 
 use super::tests::{

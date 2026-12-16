@@ -6,8 +6,8 @@
 
 use super::{TorchLayoutError, UnabsorbedBlock, UnabsorbedGatedBlock};
 use crate::context::{ContextBlocks, ContextDeclaredLaw};
-use gam_math::gaussian_activation::{GaussianActivation, GaussianActivationError};
-use gam_math::gaussian_gated::silu_derivatives;
+use crate::gaussian_activation::{GaussianActivation, GaussianActivationError};
+use crate::gaussian_gated::silu_derivatives;
 use ndarray::{Array1, Array2, ArrayD, array};
 use std::collections::BTreeMap;
 

@@ -18,7 +18,7 @@
 use crate::assignment::{AssignmentMode, SaeAssignment};
 use crate::manifold::{SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
 use gam_solve::inference::residual_factor::{ResidualFactorInput, StructuredResidualModel};
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2, Array3};
 
 // Deterministic standard-normal draws (Box–Muller over an LCG) so the fixture —

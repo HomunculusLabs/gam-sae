@@ -11,7 +11,7 @@
 use super::tests::{TestPeriodicEvaluator, periodic_basis};
 use crate::assignment::{AssignmentMode, SaeAssignment};
 use crate::manifold::{SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array2, array};
 use std::sync::Arc;
 

@@ -1167,7 +1167,7 @@ fn joint_encode_damped_step(
 
 /// The latent manifold `atom`'s coordinates live on: the chart the fit retracts on,
 /// and the one [`latent_chart_axis_periods`] reads its wrap periods from.
-fn atom_latent_manifold(atom: &SaeManifoldAtom) -> gam_terms::latent::LatentManifold {
+fn atom_latent_manifold(atom: &SaeManifoldAtom) -> crate::latent_manifold::LatentManifold {
     atom.basis_kind().latent_manifold(atom.latent_dim())
 }
 
@@ -1197,7 +1197,7 @@ fn joint_encode_riemannian_value_grad_hess(
     metric_factor: Option<ArrayView2<'_, f64>>,
 ) -> Result<JointEncodeJet, String> {
     let ambient = joint_encode_value_grad_hess(atoms, coords, x, amplitudes, metric_factor)?;
-    let manifolds: Vec<gam_terms::latent::LatentManifold> =
+    let manifolds: Vec<crate::latent_manifold::LatentManifold> =
         atoms.iter().map(atom_latent_manifold).collect();
     if manifolds.iter().all(|manifold| manifold.is_euclidean()) {
         return Ok(ambient);
@@ -2142,12 +2142,7 @@ fn latent_ard_axis_period(atom: &SaeManifoldAtom, axis: usize) -> Option<f64> {
 
 fn latent_chart_axis_periods(atom: &SaeManifoldAtom) -> Vec<Option<f64>> {
     let dim = atom.latent_dim();
-    let manifold = atom.basis_kind().latent_manifold(dim);
-    if manifold.is_euclidean() {
-        vec![None; dim]
-    } else {
-        manifold.axis_periods()
-    }
+    atom.basis_kind().latent_manifold(dim).axis_periods(dim)
 }
 
 /// Configuration for [`EncodeAtlas`] construction and online encode. All fields

@@ -331,9 +331,9 @@ pub(crate) fn ard_axis_prior_tiny_energy_is_resolved() {
 /// embedded sphere=non-periodic (smooth retraction, no cut).
 #[test]
 pub(crate) fn axis_periods_map_each_topology() {
-    assert_eq!(LatentManifold::Euclidean.axis_periods(), vec![None]);
+    assert_eq!(LatentManifold::Euclidean.axis_periods(2), vec![None, None]);
     assert_eq!(
-        LatentManifold::Circle { period: 1.0 }.axis_periods(),
+        LatentManifold::Circle { period: 1.0 }.axis_periods(1),
         vec![Some(1.0)]
     );
     // Torus (Product of Circles), each axis periodic.
@@ -341,7 +341,7 @@ pub(crate) fn axis_periods_map_each_topology() {
         LatentManifold::Circle { period: 1.0 },
         LatentManifold::Circle { period: 1.0 },
     ]);
-    assert_eq!(torus.axis_periods(), vec![Some(1.0), Some(1.0)]);
+    assert_eq!(torus.axis_periods(2), vec![Some(1.0), Some(1.0)]);
     // Sphere lat/lon chart: lat is an Interval (non-periodic), lon a Circle.
     let sphere_chart = LatentManifold::Product(vec![
         LatentManifold::Interval { lo: -1.0, hi: 1.0 },
@@ -350,12 +350,12 @@ pub(crate) fn axis_periods_map_each_topology() {
         },
     ]);
     assert_eq!(
-        sphere_chart.axis_periods(),
+        sphere_chart.axis_periods(2),
         vec![None, Some(std::f64::consts::TAU)]
     );
     // Embedded sphere: smooth retraction, reported non-periodic per axis.
     assert_eq!(
-        LatentManifold::Sphere { dim: 3 }.axis_periods(),
+        LatentManifold::Sphere { dim: 3 }.axis_periods(3),
         vec![None, None, None]
     );
 }

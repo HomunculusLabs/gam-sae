@@ -7,7 +7,7 @@ use super::{PairChaosTable, PairRowScratch, chaos_operations, chaos_orders, chao
 use crate::hermite::HermiteColumns;
 use crate::subspace::KnownBlock;
 use gam_linalg::roundoff::accumulation_growth;
-use gam_math::gaussian_activation::{GaussianActivation, PairKernel, PreactivationPair, pair_kernel};
+use crate::gaussian_activation::{GaussianActivation, PairKernel, PreactivationPair, pair_kernel};
 use gam_math::paired_timing::{SpeedGate, paired_interleaved};
 use ndarray::{Array1, Array2};
 use rand::rngs::StdRng;

@@ -36,7 +36,7 @@ use crate::manifold::{
     SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm,
 };
 use gam_problem::{MetricProvenance, RowMetric};
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2, Array3};
 use std::sync::Arc;
 

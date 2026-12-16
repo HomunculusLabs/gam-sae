@@ -30,7 +30,7 @@ use gam_sae::manifold::{
     SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm, sae_pca_seed_initial_coords,
 };
 use gam_terms::dictionary::{LinearDictionaryConfig, fit_linear_dictionary};
-use gam_terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use ndarray::{Array2, ArrayView2, array, s};
 use std::sync::Arc;
 

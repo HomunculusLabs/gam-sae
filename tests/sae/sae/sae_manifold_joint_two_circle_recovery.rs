@@ -21,7 +21,7 @@
 //! failure, not a coordinate-recovery one — mirroring the inline torus oracle
 //! `ordered_beta_bernoulli_k2_periodic_torus_recovers_signal_with_lsq_init`).
 
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::manifold::{AssignmentMode, PeriodicHarmonicEvaluator, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldTerm};
 use ndarray::{Array2, Array3, ArrayView2, s};
 use std::sync::Arc;

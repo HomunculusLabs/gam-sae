@@ -5,7 +5,7 @@
 //! Under the declared law the retained coordinates `s = Qᵀ Z` are `N(0, I_k)`, so training and held-out points are drawn
 //! from that law directly, which is data generation and not a finite difference, and each is read at `z = Q s`. The
 //! draws come from the repository's one owner: the SplitMix64 stream `gam_linalg::utils::splitmix64` seeded by the
-//! caller, transformed by inversion in `gam_math::probability::standard_normal_from_uniform_bits`. The stream continues
+//! caller, transformed by inversion in [`standard_normal_from_uniform_bits`]. The stream continues
 //! from the training draws into the held-out draws, and the seed is recorded; a re-derivation on another platform holds
 //! only to its libm rounding, so a consumer reads the recorded compile rather than re-deriving the draws.
 //!
@@ -84,7 +84,7 @@ use faer::Side;
 use gam_linalg::faer_ndarray::{FaerCholesky, FaerEigh, fast_ab, fast_abt, fast_atb};
 use gam_linalg::roundoff::{accumulation_growth, symmetric_spectrum_rounding_band};
 use gam_linalg::utils::splitmix64;
-use gam_math::probability::{normal_cdf, standard_normal_from_uniform_bits};
+use gam_math::probability::{normal_cdf, standard_normal_quantile};
 use gam_problem::EstimationError;
 use gam_solve::gaussian_reml_multi_penalty::{GaussianRemlMultiPenaltyProblem, GaussianRemlMultiPenaltyRhoPlacement};
 use gam_terms::basis::{
@@ -899,7 +899,24 @@ fn dense_design(built: &BasisBuildResult) -> Result<Array2<f64>, CompileError> {
     }
 }
 
-/// `rows × columns` standard normal draws from the repository's one owner, continuing the stream `state`.
+/// One standard normal draw from one 64-bit stream word: [`standard_normal_quantile`]
+/// of `u = (b + ½)·2⁻⁵²`, where `b` is the word's top 52 bits.
+///
+/// The caller owns the stream, normally `gam_linalg::utils::splitmix64`, whose one state
+/// continues across calls.
+/// Every `b + ½` with `b < 2⁵²` is representable, so `u` lies in `[2⁻⁵³, 1 − 2⁻⁵³]`
+/// exactly and the quantile never refuses it. Keeping 53 bits would round
+/// `b = 2⁵³ − 1` up to `u = 1`.
+///
+/// Portability: the stream is bit-portable, but the quantile's tail branches evaluate
+/// `ln` through the platform libm. Recomputing a draw on another platform therefore
+/// matches only to libm rounding, so consumers record the draws they use and never
+/// re-derive them.
+pub fn standard_normal_from_uniform_bits(word: u64) -> Result<f64, String> {
+    standard_normal_quantile(((word >> 12) as f64 + 0.5) * f64::EPSILON)
+}
+
+/// `rows × columns` standard normal draws, continuing the stream `state`.
 fn standard_normal_draws(state: &mut u64, rows: usize, columns: usize) -> Result<Array2<f64>, CompileError> {
     let mut draws = Array2::<f64>::zeros((rows, columns));
     for slot in draws.iter_mut() {
