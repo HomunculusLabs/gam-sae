@@ -13,20 +13,23 @@ that circle into pieces. This repository has two fits that keep such a feature w
 | `fit_dictionary` | a sum of a few blocks, each a small subspace with free coordinates | many features on many tokens; blocks of one atom are the usual TopK dictionary |
 | `fit_manifold` | a sum of points on a few curves or surfaces: circles, spheres, tori, lines, patches | reading the coordinate of a feature and moving along it |
 
-`gam_sae.shape_of` tells whether the codes of a block of two atoms trace a ring.
-
 A fit is returned only when it met its stopping rule. Otherwise it raises
 `gam_sae.ConvergenceError`.
 
+Start with `fit_dictionary`. `fit_manifold` needs more atoms than the activations have
+columns, and it is slow. On circles that share a small space it can run for an hour and
+fail, or stop at a poor fit, so check `explained_variance`.
+
 ## Example
 
-[`examples/quickstart.py`](examples/quickstart.py) runs in seconds on a CPU. It plants six
-circles in five dimensions, finds them, and turns one point by three hours:
+[`examples/quickstart.py`](examples/quickstart.py) runs in under a second on a CPU. It
+plants six circles in eight dimensions, finds them, and turns one point by three hours:
 
 ```python
-sae = gam_sae.fit_manifold(activations, 6, active=1, shape="circle")
-atoms, turns = sae.encode(activations)
-moved = activations[row] + sae.steer(atom, turns[row], turns[row] + 1 / 8)[0]
+sae = gam_sae.fit_dictionary(activations, 12, active=2)  # blocks of two atoms
+codes = sae.encode(activations)
+turned = codes.values[row] @ rotation
+moved = activations[row] + sae.decode(gam_sae.Codes(codes.blocks[row], turned)) - sae.reconstruct(activations[row])
 ```
 
 With PyTorch, `gam_sae.torch` reads the activations of any module, runs the model on

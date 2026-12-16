@@ -95,7 +95,8 @@ class OutputFisher(NamedTuple):
     """How strongly the output distribution reacts to a small change of each activation."""
 
     factors: NDArray[np.float32]
-    """``(n, p, rank)``. A small change ``d`` of row ``i`` costs ``|factors[i].T @ d|^2 / 2`` nats."""
+    """``(n, p, rank)``. A small change ``d`` of row ``i`` costs
+    ``|factors[i].T @ d|^2 / 2`` nats."""
     missed: NDArray[np.float32]
     """``(n,)`` estimated trace of the metric that the factors leave out."""
 
