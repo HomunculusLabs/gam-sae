@@ -2,7 +2,6 @@
 
 pub mod atlas_nerve;
 pub mod atom_lens;
-pub mod atom_shape_race;
 pub mod steering;
 
 #[cfg(test)]
