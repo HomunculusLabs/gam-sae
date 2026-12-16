@@ -672,6 +672,7 @@ fn trace(
     let (n, b) = points.dim();
     let q = map.nrows() - 1;
     let floor = f64::EPSILON * moments.variances[0];
+    let mut turned = false;
     loop {
         if q > 1 {
             // A rotation of `u` leaves these laws as they are, so let its axes be those of the shape, longest first.
@@ -683,12 +684,15 @@ fn trace(
             map.slice_mut(s![1.., ..])
                 .assign(&turn.slice(s![.., ..;-1]).t().dot(&columns));
         }
-        let spacing: Vec<f64> = map
+        let mut spacing: Vec<f64> = map
             .rows()
             .into_iter()
             .skip(1)
             .map(|axis| (noise / axis.dot(&axis)).sqrt().min(1.0))
             .collect();
+        if turned || law == Law::Sphere {
+            spacing.fill(spacing[0]);
+        }
         let (nodes, log_weights, coarse) = law.nodes(&spacing, n);
         let mut last = f64::NEG_INFINITY;
         let mut share;
@@ -762,14 +766,18 @@ fn trace(
                 path.clear();
             }
         }
-        // Done when the nodes are as close as the final noise asks for, or as close as the sample allows.
-        let longest = map
+        // Done when the nodes are as close along every axis as the final noise asks for, or as close as the sample allows.
+        let loose = map
             .rows()
             .into_iter()
             .skip(1)
-            .map(|axis| axis.dot(&axis))
-            .fold(0.0, f64::max);
-        if (noise / longest).sqrt() > 0.7 * spacing[0] || coarse {
+            .zip(&spacing)
+            .position(|(axis, step)| (noise / axis.dot(&axis)).sqrt() <= 0.7 * step);
+        // The few nodes across a flat disc look like clusters. If the fit has turned it so that they lie along its length,
+        // the nodes have to be close in every direction.
+        let turns = !turned && loose.is_some_and(|axis| axis > 0);
+        turned |= turns;
+        if loose.is_none() || (coarse && !turns) {
             let squares: f64 = map.slice(s![1.., ..]).iter().map(|v| v * v).sum();
             let candidate = Candidate {
                 kind: law.kind(q),
