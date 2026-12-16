@@ -91,7 +91,7 @@ class Shape:
         """How much better the best shape describes a point than the best shapeless cloud, in nats."""
     @property
     def p_value(self) -> float:
-        """The share of Gaussian clouds of the same covariance that look at least as shaped."""
+        """How often Gaussian clouds of the same covariance look at least as shaped."""
 
 def shape_of(
     points: ArrayLike, *, false_positive_rate: float = 0.01, seed: int = 0

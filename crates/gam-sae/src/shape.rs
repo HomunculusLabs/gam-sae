@@ -96,7 +96,8 @@ pub struct Shape {
     /// How much better the best shape describes a point than the best shapeless cloud does, in nats per point. 0 when it
     /// does not.
     pub gain: f64,
-    /// The share of Gaussian clouds of the same covariance, the points included, that look at least as shaped.
+    /// How often Gaussian clouds of the same covariance look at least as shaped: one in as many as were drawn until the
+    /// first did, or until the false positive rate was reached (Besag and Clifford 1991).
     pub p_value: f64,
 }
 
@@ -124,25 +125,29 @@ pub fn shape_of(
     let cloud = Moments::of(points)?;
     let (best, margin) = compare(points, 0.0)?;
     let draws = (1.0 / false_positive_rate).ceil() as usize - 1;
-    let mut as_shaped = if margin > 0.0 { 0 } else { draws };
+    // The number of the first comparison cloud that looks at least as shaped. The others cannot change the verdict.
+    let mut rival = (margin <= 0.0).then_some(1);
     if margin > 0.0 && margin < BEYOND_CHANCE + (draws as f64).ln_1p() {
         let factor = cloud
             .covariance
             .cholesky(Side::Lower)
             .map_err(|error| format!("covariance of the points: {error}"))?
             .lower_triangular();
-        let margins = (0..draws)
+        rival = (0..draws)
             .into_par_iter()
-            .map(|draw| {
+            .find_map_first(|draw| {
                 // Hashed twice: states a fixed step apart would give every cloud the same numbers, shifted.
                 let mut state = splitmix64_hash(seed ^ splitmix64_hash(draw as u64));
-                let normal = gaussian(n, b, &mut state)?;
-                Ok(compare(normal.dot(&factor.t()).view(), margin)?.1)
+                let other = gaussian(n, b, &mut state)
+                    .and_then(|normal| compare(normal.dot(&factor.t()).view(), margin));
+                match other {
+                    Ok((_, other)) => (other >= margin).then_some(Ok(draw + 1)),
+                    Err(error) => Some(Err(error)),
+                }
             })
-            .collect::<Result<Vec<f64>, String>>()?;
-        as_shaped = margins.iter().filter(|&&other| other >= margin).count();
+            .transpose()?;
     }
-    let named = as_shaped == 0;
+    let named = rival.is_none();
     Ok(Shape {
         kind: if named { best.kind } else { ShapeKind::None },
         count: if named { best.count } else { 1 },
@@ -154,7 +159,7 @@ pub fn shape_of(
             (cloud.covariance.diag().sum() / b as f64).sqrt()
         },
         gain: margin.max(0.0) / n as f64,
-        p_value: (as_shaped + 1) as f64 / (draws + 1) as f64,
+        p_value: 1.0 / rival.unwrap_or(draws + 1) as f64,
     })
 }
 
