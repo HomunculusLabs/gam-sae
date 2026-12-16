@@ -3,7 +3,7 @@
 
 use crate::value_error;
 use gam::linalg::randomized_eigen::{deflated_trace, psd_top_eigenpairs_by_subspace_iteration};
-use gam_sae::inference::intervention_shard::{LogitFormat, kl_measurement_floor};
+use gam_response::kl_rounding::{self, LogitFormat};
 use ndarray::ArrayView2;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
 use pyo3::prelude::*;
@@ -69,5 +69,5 @@ pub(crate) fn kl_rounding_band(
     max_change: f64,
 ) -> PyResult<f64> {
     let format = logit_format.parse::<LogitFormat>().map_err(value_error)?;
-    Ok(kl_measurement_floor(format, vocab_size, max_abs, max_change, 0.0).measurement_band_nats)
+    Ok(kl_rounding::kl_rounding_band(format, vocab_size, max_abs, max_change))
 }

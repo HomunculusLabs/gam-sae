@@ -16,7 +16,6 @@ gam-identifiability.workspace = true
 gam-linalg.workspace = true
 gam-math.workspace = true
 gam-problem.workspace = true
-gam-response.workspace = true
 gam-runtime.workspace = true
 gam-solve.workspace = true
 gam-terms.workspace = true

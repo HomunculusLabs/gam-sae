@@ -13,7 +13,7 @@
 //!   residual, `x_first = x_in + attn_l + y_first`, so the attention write `attn_l` is read off and its size reported:
 //!   it is what a surgery that removes attention throws away.
 //! * `compose`  the declared-law composition. The law is `h = h₀ + L Z`, `Z ~ N(0, I_k)`, at the first MLP's post-norm
-//!   input (`h₀`, `L` from `finite_response_teacher_2946 declare` on `h_first`). The stream entering block `l + 1` is
+//!   input (`h₀`, `L` from `finite_response_teacher declare` on `h_first`). The stream entering block `l + 1` is
 //!   `x = r̄ + y`, `y = MLP_l(h)`, with the rest of the stream `r = x_first − y_first` held at its row mean `r̄`. The
 //!   second MLP reads `LN_{l+1}(x)`; the declared second stage is a SURGERY that freezes that norm's scale at the mean
 //!   stream
@@ -56,16 +56,16 @@
 //!   same `g` through a perturbed frame and must miss; `bottom:q` is the blind frame.
 //!
 //! ```text
-//! cargo run --profile test -p gam-sae-cli --example finite_response_compose_2946 -- check --pair PAIR --rows R --out OUT
-//! cargo run --profile test -p gam-sae-cli --example finite_response_compose_2946 -- compose --pair PAIR --law LAW \
+//! cargo run --profile test -p gam-response --example finite_response_compose -- check --pair PAIR --rows R --out OUT
+//! cargo run --profile test -p gam-response --example finite_response_compose -- compose --pair PAIR --law LAW \
 //!     --frames top:8,top:64,readers:8,readers:64 --points 4 --draws 65536 --chunk 4096 --pairs 4096 --seed S --out OUT
-//! cargo run --profile test -p gam-sae-cli --example finite_response_compose_2946 -- blocks --pair PAIR --maps 16 --seed S --out OUT
-//! cargo run --profile test -p gam-sae-cli --example finite_response_compose_2946 -- a3-draw --pair PAIR --law LAW \
+//! cargo run --profile test -p gam-response --example finite_response_compose -- blocks --pair PAIR --maps 16 --seed S --out OUT
+//! cargo run --profile test -p gam-response --example finite_response_compose -- a3-draw --pair PAIR --law LAW \
 //!     --block first --frames top:8,top:64,readers:8,top:512 --rows 8192 --points 4 --point-draws 2048 --seed S --out DRAW
 //! python export_block.py execute --model M --revision R --layer L --inputs DRAW/h.npy --batch B --out DRAW/executed.npy
-//! cargo run --profile test -p gam-sae-cli --example finite_response_compose_2946 -- a3 --pair PAIR --law LAW --draw DRAW \
+//! cargo run --profile test -p gam-response --example finite_response_compose -- a3 --pair PAIR --law LAW --draw DRAW \
 //!     --executed DRAW/executed.npy --out OUT
-//! cargo run --profile test -p gam-sae-cli --example finite_response_compose_2946 -- a7 --pair PAIR --law LAW --draw DRAW \
+//! cargo run --profile test -p gam-response --example finite_response_compose -- a7 --pair PAIR --law LAW --draw DRAW \
 //!     --executed DRAW/executed.npy --frames top:2,top:4,bottom:2 --training-draws 4000 --holdout-draws 4000 --seed S \
 //!     --out OUT
 //! ```
@@ -76,13 +76,13 @@ use gam::linalg::roundoff::factor_singular_band;
 use gam::utils::splitmix64;
 use gam_math::gaussian_activation::{GaussianActivation, gaussian_smoothing_derivatives};
 use gam_math::probability::{standard_normal_from_uniform_bits, standard_normal_quantile};
-use gam_sae::response::compile::{
+use gam_response::compile::{
     CompileDesign, CompiledResponse, FunctionRepresentation, compile_retained_response,
 };
-use gam_sae::response::compose::{compose_affine_stage, gaussian_closure_response};
-use gam_sae::response::raw_block::UnabsorbedBlock;
-use gam_sae::response::state_blocks::StateBlocks;
-use gam_sae::response::subspace::KnownBlock;
+use gam_response::compose::{compose_affine_stage, gaussian_closure_response};
+use gam_response::raw_block::UnabsorbedBlock;
+use gam_response::state_blocks::StateBlocks;
+use gam_response::subspace::KnownBlock;
 use ndarray::{Array1, Array2, ArrayD, ArrayView1, ArrayView2, Axis, Zip, s};
 use npyz::{NpyFile, Order, WriterBuilder};
 use rayon::prelude::*;
@@ -123,7 +123,7 @@ enum Stage {
     Compose {
         #[arg(long)]
         pair: PathBuf,
-        /// `finite_response_teacher_2946 declare` output on the pair's `h_first` rows.
+        /// `finite_response_teacher declare` output on the pair's `h_first` rows.
         #[arg(long)]
         law: PathBuf,
         /// Retained frames, comma separated: `top:q` (the leading `q` coordinates of `Z`), `bottom:q` (the `q`
@@ -152,7 +152,7 @@ enum Stage {
     A3Draw {
         #[arg(long)]
         pair: PathBuf,
-        /// `finite_response_teacher_2946 declare` output on that block's post-norm rows.
+        /// `finite_response_teacher declare` output on that block's post-norm rows.
         #[arg(long)]
         law: PathBuf,
         /// `first` or `second`.
@@ -316,7 +316,7 @@ fn main() -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            println!("[finite_response_compose_2946] error: {error}");
+            println!("[finite_response_compose] error: {error}");
             ExitCode::FAILURE
         }
     }
@@ -741,7 +741,7 @@ fn mean_with_se(samples: &[f64]) -> (f64, f64) {
 /// The declared law's principal variances `λ_j = ‖L e_j‖²`, in the declared (descending) order of the columns of `L`,
 /// and the band on `√λ_j` below which a coordinate is not resolved from zero.
 ///
-/// `finite_response_teacher_2946 declare` takes `L` from the thin SVD of the centred rows scaled by `1/√(n − 1)`, so
+/// `finite_response_teacher declare` takes `L` from the thin SVD of the centred rows scaled by `1/√(n − 1)`, so
 /// `√λ_j` is a singular value of that factor. Two errors sit in it. The harvested rows are torch's float32 outputs,
 /// each entry within `u₃₂` of its value, which moves every singular value by at most `u₃₂‖X‖_F/√(n − 1)` (Weyl, the
 /// centring being a projector), with `‖X‖_F² = n‖h₀‖² + (n − 1)·tr Σ̂` over the stored rows. That is the final rounding

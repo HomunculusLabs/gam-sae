@@ -32,7 +32,7 @@
 //! * `analytic` (A6, the gated Qwen3 MLP) the declared law absorbed into the
 //!   SwiGLU block, gate readers `W_gate L` and biases `W_gate h0`, up readers
 //!   `W_up L` and biases `W_up h0`, writers `W_down`, by
-//!   `gam_sae::response::raw_block::UnabsorbedGatedBlock::absorb` into a
+//!   `gam_response::raw_block::UnabsorbedGatedBlock::absorb` into a
 //!   `KnownGatedBlock`, and its Stein gated mean `g = F̄_P` on the draws of each
 //!   principal frame. By R2, `E|F(Z) - g(PZ)|^2 = E(P) + E|F̄_P - g|^2`, so the
 //!   row-paired `D = |F(Z) - g(PZ)|^2 - |F(Z) - F(Z')|^2 / 2` has
@@ -42,22 +42,22 @@
 //!   control. The dense receipt (A3) is fr-commutant's runner.
 //!
 //! ```text
-//! cargo run --release -p gam-sae-cli --example finite_response_teacher_2946 -- declare --harvest H --rank K --out LAW
-//! cargo run --release -p gam-sae-cli --example finite_response_teacher_2946 -- draw --law LAW --rows N --seed S \
+//! cargo run --release -p gam-response --example finite_response_teacher -- declare --harvest H --rank K --out LAW
+//! cargo run --release -p gam-response --example finite_response_teacher -- draw --law LAW --rows N --seed S \
 //!     --principal top8:8 --principal all:K [--frame NAME:Q.npy] --out DRAW
 //! python export_block.py execute --model M --layer L --inputs DRAW/h.npy --batch B --out DRAW/executed.npy
-//! cargo run --release -p gam-sae-cli --example finite_response_teacher_2946 -- forward --harvest H --draw DRAW \
+//! cargo run --release -p gam-response --example finite_response_teacher -- forward --harvest H --draw DRAW \
 //!     --executed DRAW/executed.npy --rows R --out DRAW/forward.json
-//! cargo run --release -p gam-sae-cli --example finite_response_teacher_2946 -- mc --draw DRAW \
+//! cargo run --release -p gam-response --example finite_response_teacher -- mc --draw DRAW \
 //!     --executed DRAW/executed.npy --out DRAW/receipt.json
-//! cargo run --release -p gam-sae-cli --example finite_response_teacher_2946 -- analytic --harvest H --law LAW \
+//! cargo run --release -p gam-response --example finite_response_teacher -- analytic --harvest H --law LAW \
 //!     --draw DRAW --executed DRAW/executed.npy --rows N --out DRAW/analytic.json
 //! ```
 
 use clap::{Parser, Subcommand};
 use gam::faer_ndarray::{FaerSvd, fast_atb};
 use gam_math::special::logistic;
-use gam_sae::response::raw_block::UnabsorbedGatedBlock;
+use gam_response::raw_block::UnabsorbedGatedBlock;
 use ndarray::{Array1, Array2, ArrayD, ArrayView2, Axis, IxDyn, s};
 use npyz::{NpyFile, Order, WriterBuilder};
 use rand::{SeedableRng, rngs::StdRng};
@@ -183,7 +183,7 @@ fn main() -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            println!("[finite_response_teacher_2946] error: {error}");
+            println!("[finite_response_teacher] error: {error}");
             ExitCode::FAILURE
         }
     }
