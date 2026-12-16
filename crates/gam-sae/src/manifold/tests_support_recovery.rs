@@ -55,21 +55,33 @@ fn phase_r2(fit: &SaeSupportSparseFit, atom: usize, theta: &Array1<f64>) -> f64 
     circular_recovery_r2(&coordinates(fit, atom).column(0).to_owned(), theta)
 }
 
-/// Collects every case's failure, so one run reports them all.
-#[derive(Default)]
-struct Cases(Vec<String>);
+/// Collects every case's failure, so one run reports them all, and times each case.
+struct Cases {
+    failed: Vec<String>,
+    since: std::time::Instant,
+}
+
+impl Default for Cases {
+    fn default() -> Self {
+        Self {
+            failed: Vec::new(),
+            since: std::time::Instant::now(),
+        }
+    }
+}
 
 impl Cases {
     fn check(&mut self, case: &str, outcome: Result<(bool, String), String>) {
         let (passed, detail) = outcome.unwrap_or_else(|error| (false, format!("refused: {error}")));
-        eprintln!("RECOVERY {case}: {detail}");
+        eprintln!("RECOVERY {case}: {detail} [{:.1} s]", self.since.elapsed().as_secs_f64());
+        self.since = std::time::Instant::now();
         if !passed {
-            self.0.push(format!("{case}: {detail}"));
+            self.failed.push(format!("{case}: {detail}"));
         }
     }
 
     fn finish(self) {
-        assert!(self.0.is_empty(), "not recovered:\n{}", self.0.join("\n"));
+        assert!(self.failed.is_empty(), "not recovered:\n{}", self.failed.join("\n"));
     }
 }
 
@@ -344,6 +356,78 @@ fn support_term_recovers_the_circle_and_torus_fixtures() {
                 fit(z.view(), basis, dim, k, seed).map(|fit| {
                     let ev = global_ev(z.view(), fit.fitted.view());
                     (ev > bar, format!("ev={ev:.4}"))
+                }),
+            );
+        }
+    }
+    cases.finish();
+}
+
+/// More circles than columns, one in each row, on random planes that meet at any angle. Every
+/// circle must own one atom: over nine tenths of its rows, at the planted angles.
+#[test]
+fn support_term_recovers_more_circles_than_columns() {
+    let mut cases = Cases::default();
+    for (n, p, k) in [(400, 4, 5), (600, 5, 6)] {
+        for seed in SEEDS {
+            let normal = |stream: usize, index: usize| {
+                let (radius, turn) = (uniform(index, 2 * stream), uniform(index, 2 * stream + 1));
+                (-2.0 * (1.0 - radius).ln()).sqrt() * (TAU * turn).cos()
+            };
+            let planes = (0..k)
+                .map(|circle| {
+                    let axis = |side: usize| {
+                        Array1::from_shape_fn(p, |column| {
+                            normal(100 + 10 * seed as usize + side, circle * p + column)
+                        })
+                    };
+                    let (mut u, mut v) = (axis(0), axis(1));
+                    let length = u.dot(&u).sqrt();
+                    u /= length;
+                    let overlap = u.dot(&v);
+                    v.scaled_add(-overlap, &u);
+                    let length = v.dot(&v).sqrt();
+                    v /= length;
+                    [u, v]
+                })
+                .collect::<Vec<_>>();
+            let circle = (0..n)
+                .map(|row| (uniform(row, 60 + seed as usize) * k as f64) as usize)
+                .collect::<Vec<_>>();
+            let theta = Array1::from_shape_fn(n, |row| TAU * uniform(row, 80 + seed as usize));
+            let target = Array2::from_shape_fn((n, p), |(row, column)| {
+                let [u, v] = &planes[circle[row]];
+                theta[row].cos() * u[column]
+                    + theta[row].sin() * v[column]
+                    + 0.02 * normal(200 + seed as usize, row * p + column)
+            });
+            cases.check(
+                &format!("one of {k} circles in {p} columns seed={seed}"),
+                fit_sparse(target.view(), "periodic", 1, k, 1, seed).map(|fit| {
+                    let ev = global_ev(target.view(), fit.fitted.view());
+                    let assignment = &fit.outer.term.assignment;
+                    let atom_of = |row: usize| assignment.support_indices(row)[0];
+                    let (mut share, mut phase) = (1.0_f64, 1.0_f64);
+                    for planted in 0..k {
+                        let rows = (0..n).filter(|&row| circle[row] == planted).collect::<Vec<_>>();
+                        let count = |atom: u32| rows.iter().filter(|&&row| atom_of(row) == atom).count();
+                        let atom = (0..k as u32).max_by_key(|&atom| count(atom)).unwrap_or(0);
+                        share = share.min(count(atom) as f64 / rows.len() as f64);
+                        let own = rows
+                            .iter()
+                            .copied()
+                            .filter(|&row| atom_of(row) == atom)
+                            .collect::<Vec<_>>();
+                        let coords = Array1::from_shape_fn(own.len(), |index| {
+                            assignment.coords_for_slot(own[index], 0)[0]
+                        });
+                        let turns = Array1::from_shape_fn(own.len(), |index| theta[own[index]]);
+                        phase = phase.min(circular_recovery_r2(&coords, &turns));
+                    }
+                    (
+                        ev > 0.95 && share > 0.9 && phase > 0.9,
+                        format!("ev={ev:.4} smallest share={share:.3} phase R2={phase:.3}"),
+                    )
                 }),
             );
         }

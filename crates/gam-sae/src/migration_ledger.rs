@@ -136,18 +136,6 @@ pub struct MoveEvidence {
 }
 
 impl MoveEvidence {
-    /// Evidence for a move priced by a state-objective difference (the tiered
-    /// co-fit currency); the REML delta is unscored and no rank is charged at
-    /// this granularity.
-    #[must_use]
-    pub(crate) fn from_dl_bits(dl_bits: f64) -> Self {
-        Self {
-            reml_delta: f64::NAN,
-            rank_charge: 0.0,
-            dl_bits: Some(dl_bits),
-            e_process_bits: None,
-        }
-    }
 
     /// Evidence for a structure-search move whose e-process banked `log_e` nats.
     /// It lands in `e_process_bits`, NOT in `dl_bits`: the gate measured a
@@ -632,7 +620,7 @@ mod ledger_tests {
             BirthSeed::LinearAtom,
             2,
             None,
-            MoveEvidence::from_dl_bits(5.0),
+            MoveEvidence::from_log_e(5.0),
             f64::NAN,
         );
         assert_eq!(ledger.n_admitted, 2);

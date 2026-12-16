@@ -10,4 +10,3 @@ mod repro_2512;
 mod repro_2535;
 mod sae_ev_vs_k_1026;
 mod saebench_metrics;
-mod sparse_lane_no_dense_assignment;

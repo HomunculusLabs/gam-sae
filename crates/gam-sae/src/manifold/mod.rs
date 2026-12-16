@@ -187,7 +187,6 @@ mod construction_padded_blocks;
 mod construction_reconstruction;
 mod coordinate_fidelity;
 mod cross_fit;
-pub(crate) mod radial_shell;
 mod crosscoder_drift;
 mod crosscoder_fit;
 mod curl;
@@ -336,7 +335,7 @@ mod tests_ard_constrained_partition_2933;
 #[cfg(test)]
 mod tests_interval_active_bound_3438;
 #[cfg(test)]
-mod tests_half_line_before_4077;
+mod tests_half_line_channels_4077;
 #[cfg(test)]
 mod tests_topk_ard_active_slots_2933;
 #[cfg(test)]

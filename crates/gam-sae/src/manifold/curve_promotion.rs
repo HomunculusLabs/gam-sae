@@ -5,10 +5,7 @@
 //! Every other curved producer in this crate discovers curvature from a
 //! *residual*: the structured-residual birth path
 //! ([`crate::structure_harvest`]) mines the reconstruction residual `R = x − x̂`
-//! for factor directions, and the tiered curved refinement
-//! ([`crate::tiered::fit_tiered`]) fits charts to the Tier-1 linear peel's
-//! residual. Both share a sufficient statistic that is a function
-//! ONLY of the linear residual.
+//! for factor directions, a statistic that is a function ONLY of the linear residual.
 //!
 //! There is an exact impossibility result for that statistic. Two linear atoms
 //! `u, v` reconstruct a centered ring `x = r·cosθ·u + r·sinθ·v` **exactly** — a

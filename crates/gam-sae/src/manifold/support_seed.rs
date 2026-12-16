@@ -2,16 +2,17 @@
 //!
 //! The dense seed's `K×N×D` PCA tensor and `N×K` routing matrix are not valid
 //! representations when only `s = top_k` atoms exist in each row's local
-//! problem. This module consumes the typed front-door admission and constructs
-//! [`SaeAssignmentState`] directly with an `O(s)` row-local score window and
-//! heterogeneous, unpadded coordinate blocks.
+//! problem. This module consumes the typed front-door admission, routes the rows by
+//! a sparse dictionary fit ([`crate::dictionary`]) and constructs
+//! [`SaeAssignmentState`] directly with heterogeneous, unpadded coordinate blocks.
 
 use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
+use crate::dictionary::{DictionaryConfig, EMPTY};
 use crate::front_door::{SaeFitAdmission, SaeFitLane};
 use faer::Side;
 use gam_linalg::faer_ndarray::{FaerEigh, fast_ata, fast_atb};
 use gam_linalg::utils::splitmix64_hash;
-use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, Axis, s};
+use ndarray::{Array1, Array2, Array3, ArrayView2, Axis, s};
 use rayon::prelude::*;
 use std::f64::consts::TAU;
 
@@ -53,46 +54,6 @@ pub struct SaeSupportTermSeedRequest {
 pub struct SaeSupportTermSeedReport {
     pub term: super::SaeSupportSparseTerm,
     pub atom_plans: Vec<super::SaeAtomBuildPlan>,
-}
-
-#[derive(Clone, Copy)]
-struct RankedAtom {
-    atom: usize,
-    score: f64,
-}
-
-/// A seeded random projection of one row, over at most eight columns so that routing cost
-/// does not grow with the output width. The columns are distinct and the weights real, so no
-/// projection cancels identically.
-fn projection(row: ArrayView1<'_, f64>, atom: usize, axis: usize, random_state: u64) -> f64 {
-    let width = row.len();
-    let key = random_state
-        ^ (atom as u64).wrapping_mul(0xd6e8_feb8_6659_fd93)
-        ^ (axis as u64).wrapping_mul(0xa5a3_564e_27f8_864d);
-    let first = splitmix64_hash(key) as usize % width;
-    (0..width.min(8))
-        .map(|sample| {
-            let hash = splitmix64_hash(key ^ (sample as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            let unit = (hash >> 11) as f64 / (1_u64 << 53) as f64;
-            (2.0 * unit - 1.0) * row[(first + sample) % width]
-        })
-        .sum()
-}
-
-/// The axis offset of the second projection of a pair.
-const SECOND_PROJECTION: usize = usize::MAX / 2;
-
-fn score(row: ArrayView1<'_, f64>, atom: usize, random_state: u64) -> f64 {
-    projection(row, atom, 0, random_state).hypot(projection(
-        row,
-        atom,
-        SECOND_PROJECTION,
-        random_state,
-    ))
-}
-
-fn better(lhs: RankedAtom, rhs: RankedAtom) -> bool {
-    lhs.score > rhs.score || (lhs.score == rhs.score && lhs.atom < rhs.atom)
 }
 
 /// Chart-sample count the atom planner is seeded with: the flat-basis kinds
@@ -249,22 +210,29 @@ fn solve_resolved(gram: &Array2<f64>, rhs: &Array2<f64>) -> Result<Array2<f64>, 
     Ok(vectors.dot(&modes))
 }
 
+/// The columns of an atom's embedded coordinates: cosine and sine of a periodic axis, the
+/// coordinate itself of any other.
+fn embedded_width(spec: &SaeAssignmentAtomSpec) -> usize {
+    let periods = spec.manifold.axis_periods();
+    (0..spec.latent_dim)
+        .map(|axis| 1 + usize::from(periods.get(axis).copied().flatten().is_some()))
+        .sum()
+}
+
 /// One atom's start coordinates on the rows that selected it, one row each, taken on what the
 /// atoms before it leave of those rows; what this atom explains is then removed from them.
 ///
-/// From random projections of the rows, it alternates between the least-squares linear image
-/// of the embedded coordinates (cosine and sine of a periodic axis, the coordinate itself of
-/// any other) and the coordinates the rows' codes in that image give, while the image explains
-/// more. In a sum of independent circles a plane that mixes them has codes of varying radius,
-/// so reading the angle strengthens whichever circle leads, and the plane settles on that one.
-/// Neither the units nor the offset of the target moves a start.
+/// From `codes`, one row each, it alternates between the least-squares linear image of the
+/// embedded coordinates ([`embedded_width`]) and the coordinates the rows' codes in that image
+/// give, while the image explains more. Where circles share all their rows, any plane in their
+/// span fits as well as theirs. In a plane that mixes them the codes' radius varies, so reading
+/// the angle strengthens whichever circle leads, and the plane settles on that one.
 fn start_coordinates(
     residual: &mut Array2<f64>,
     rows: &[usize],
-    atom: usize,
+    codes: ArrayView2<'_, f64>,
     kind: &SaeAtomBasisKind,
     spec: &SaeAssignmentAtomSpec,
-    random_state: u64,
 ) -> Result<Array2<f64>, String> {
     if rows.is_empty() {
         return Ok(Array2::zeros((0, spec.latent_dim)));
@@ -273,10 +241,7 @@ fn start_coordinates(
     let periods = (0..spec.latent_dim)
         .map(|axis| axis_periods.get(axis).copied().flatten())
         .collect::<Vec<_>>();
-    let width = periods
-        .iter()
-        .map(|period| 1 + usize::from(period.is_some()))
-        .sum::<usize>();
+    let width = embedded_width(spec);
     let read = |codes: &Array2<f64>| {
         let mut coords = Array2::<f64>::zeros((rows.len(), spec.latent_dim));
         let mut column = 0;
@@ -328,8 +293,16 @@ fn start_coordinates(
     let mut own = residual.select(Axis(0), rows);
     let mean = own.sum_axis(Axis(0)) / rows.len() as f64;
     own -= &mean;
+    // The codes along their principal axes, strongest first; an atom that needs more columns
+    // than the block had starts from the same ones again.
+    let (_, axes) = codes
+        .t()
+        .dot(&codes)
+        .eigh(Side::Lower)
+        .map_err(|error| format!("support seed codes: {error}"))?;
+    let along = codes.dot(&axes);
     let mut coords = read(&Array2::from_shape_fn((rows.len(), width), |(row, column)| {
-        projection(own.row(row), atom, column + 1, random_state)
+        along[[row, along.ncols() - 1 - column % along.ncols()]]
     }));
     let mut best: Option<(f64, Array2<f64>, Array2<f64>)> = None;
     loop {
@@ -356,6 +329,77 @@ fn start_coordinates(
         left -= &fitted.row(index);
     }
     Ok(coords)
+}
+
+/// Which atoms each row starts with, and its codes on them.
+struct Routes {
+    /// `N × support_k`, distinct in each row.
+    support: Array2<u32>,
+    /// `N × (support_k · block_size)`.
+    values: Array2<f64>,
+    block_size: usize,
+}
+
+/// Start each atom from one block of a sparse dictionary of subspaces, wide enough for the
+/// atoms' embedded coordinates: a curved atom lies in the span of its linear image, and the
+/// dictionary fit finds which rows share one. The rows are scaled to unit variance, so the
+/// units of the target do not change what it finds.
+///
+/// A row that fewer atoms explain exactly takes the least used ones for the rest.
+fn route(
+    request: &SaeSupportSeedRequest<'_>,
+    atom_specs: &[SaeAssignmentAtomSpec],
+) -> Result<Routes, String> {
+    let (n_obs, output_dim) = request.target.dim();
+    let k_atoms = atom_specs.len();
+    let mean = request.target.sum_axis(Axis(0)) / n_obs as f64;
+    let centred = &request.target - &mean;
+    let energy = centred.iter().map(|value| value * value).sum::<f64>();
+    let scale = (energy / centred.len() as f64).sqrt();
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err(format!(
+            "build_sae_support_seed: the target must be finite and vary between rows; its \
+             standard deviation is {scale}"
+        ));
+    }
+    let rows = centred.mapv(|value| (value / scale) as f32);
+    let blocks = k_atoms.min(n_obs);
+    let widest = atom_specs.iter().map(embedded_width).max().unwrap_or(1);
+    let block_size = widest.min(output_dim).min(n_obs / blocks);
+    let fit = crate::dictionary::fit(
+        &rows.view(),
+        &DictionaryConfig {
+            seed: request.random_state,
+            ..DictionaryConfig::new(blocks, block_size, request.support_k.min(blocks))
+        },
+    )?;
+    let mut uses = vec![0usize; k_atoms];
+    for &block in fit.codes.support.iter().filter(|&&block| block != EMPTY) {
+        uses[block as usize] += 1;
+    }
+    let mut support = Array2::from_elem((n_obs, request.support_k), EMPTY);
+    let mut values = Array2::zeros((n_obs, request.support_k * block_size));
+    support.slice_mut(s![.., ..fit.codes.support.ncols()]).assign(&fit.codes.support);
+    values
+        .slice_mut(s![.., ..fit.codes.values.ncols()])
+        .assign(&fit.codes.values.mapv(f64::from));
+    for mut support in support.outer_iter_mut() {
+        for slot in 0..support.len() {
+            if support[slot] == EMPTY {
+                let atom = (0..k_atoms)
+                    .filter(|&atom| !support.iter().any(|&taken| taken == atom as u32))
+                    .min_by_key(|&atom| uses[atom])
+                    .ok_or("build_sae_support_seed: support_k exceeds the number of atoms")?;
+                support[slot] = atom as u32;
+                uses[atom] += 1;
+            }
+        }
+    }
+    Ok(Routes {
+        support,
+        values,
+        block_size,
+    })
 }
 
 /// Construct the canonical TopK cold start without allocating a
@@ -412,69 +456,32 @@ pub fn build_sae_support_seed(
         ));
     }
 
-    let mut means = vec![0.0; output_dim];
-    for row in request.target.rows() {
-        for column in 0..output_dim {
-            if !row[column].is_finite() {
-                return Err("build_sae_support_seed: target contains a non-finite value".into());
-            }
-            means[column] += row[column];
-        }
-    }
-    for mean in &mut means {
-        *mean /= n_obs as f64;
-    }
-
-    // `n_obs * k_atoms` scores are the seed's cost: 3.0e9 calls at 250k rows and K=12148,
-    // 725 s when it ran serially.
-    let (mut indices, gates): (Vec<Vec<u32>>, Vec<Vec<f64>>) = (0..n_obs)
-        .into_par_iter()
-        .map(|row| -> (Vec<u32>, Vec<f64>) {
-            let centered = Array1::from_shape_fn(output_dim, |column| {
-                request.target[[row, column]] - means[column]
-            });
-            let mut selected: Vec<RankedAtom> = Vec::with_capacity(request.support_k);
-            for atom in 0..k_atoms {
-                let candidate = RankedAtom {
-                    atom,
-                    score: score(centered.view(), atom, request.random_state),
-                };
-                if selected.len() < request.support_k {
-                    selected.push(candidate);
-                    continue;
-                }
-                let mut worst = 0;
-                for slot in 1..selected.len() {
-                    if better(selected[worst], selected[slot]) {
-                        worst = slot;
-                    }
-                }
-                if better(candidate, selected[worst]) {
-                    selected[worst] = candidate;
-                }
-            }
-            selected
-                .into_iter()
-                .map(|entry| (entry.atom as u32, entry.score))
-                .unzip()
-        })
-        .unzip();
+    let supports = route(&request, &atom_specs)?;
     let mut atom_rows = vec![Vec::<usize>::new(); k_atoms];
-    for (row, support) in indices.iter().enumerate() {
-        for &atom in support {
+    let mut atom_codes = vec![Vec::<f64>::new(); k_atoms];
+    for (row, support) in supports.support.outer_iter().enumerate() {
+        let codes = supports.values.row(row);
+        for (&atom, codes) in support.iter().zip(codes.exact_chunks(supports.block_size)) {
             atom_rows[atom as usize].push(row);
+            atom_codes[atom as usize].extend(codes);
         }
     }
+    let mut indices = supports
+        .support
+        .outer_iter()
+        .map(|support| support.to_vec())
+        .collect::<Vec<_>>();
     let mut residual = request.target.to_owned();
     let starts = (0..k_atoms)
         .map(|atom| {
+            let shape = (atom_rows[atom].len(), supports.block_size);
             start_coordinates(
                 &mut residual,
                 &atom_rows[atom],
-                atom,
+                ArrayView2::from_shape(shape, &atom_codes[atom])
+                    .map_err(|error| error.to_string())?,
                 &atom_kinds[atom],
                 &atom_specs[atom],
-                request.random_state,
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -526,7 +533,7 @@ pub fn build_sae_support_seed(
         request.support_k,
         atom_specs,
         indices,
-        gates,
+        vec![vec![1.0; request.support_k]; n_obs],
         coords,
     )?;
     Ok(SaeSupportSeedReport {

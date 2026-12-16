@@ -36,7 +36,32 @@ jobs:
           restore-keys: rust-
       - name: Check every target
         run: cargo check --locked --workspace --all-targets
-      - name: Test the response calculus and the bindings
+      - name: Test the response calculus
+        run: cargo test --locked -p gam-response
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: python-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: python-
+      - name: Install the package, torch and pytest
         run: |
-          cargo test --locked -p gam-response
-          cargo test --locked -p gam-sae-pyffi --no-default-features --lib
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install . pytest
+      - name: Test the installed package
+        run: pytest -q

@@ -761,6 +761,7 @@ pub fn matched_dl(
 /// the shorter code (curvature pays in bits); negative ⇒ the flat atom is cheaper
 /// (the honest "curvature does not pay here" verdict). Refuses two reports of
 /// different score kinds.
+#[cfg(test)]
 pub(crate) fn matched_dl_delta(flat: &MatchedDl, chart: &MatchedDl) -> Result<f64, String> {
     description_length_delta(
         ScoredBits {

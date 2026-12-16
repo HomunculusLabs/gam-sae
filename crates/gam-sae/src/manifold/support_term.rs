@@ -3314,10 +3314,13 @@ impl SaeSupportSparseTerm {
             format!("SaeSupportSparseTerm::slot_second_jet: atom {atom_index} has no evaluator")
         })?;
         let (_, jet) = evaluator.evaluate(coordinates)?;
-        for basis in 0..atom.basis_size() {
-            let outward = jet.slice(ndarray::s![0, basis, ..]).dot(&coordinates.row(0));
-            let mut block = second.slice_mut(ndarray::s![0, basis, .., ..]);
-            let along = tangent.dot(&block).dot(&tangent) - &tangent * outward;
+        let point = coordinates.row(0);
+        for (mut block, jet) in second
+            .index_axis_mut(ndarray::Axis(0), 0)
+            .outer_iter_mut()
+            .zip(jet.index_axis(ndarray::Axis(0), 0).outer_iter())
+        {
+            let along = tangent.dot(&block).dot(&tangent) - &tangent * jet.dot(&point);
             block.assign(&along);
         }
         Ok(Some(second))

@@ -1418,8 +1418,7 @@ impl SaeManifoldTerm {
         Ok(())
     }
 
-    /// #2023 C4 — install a Tier-0 shared mean μ (the manifold analogue of
-    /// [`crate::tiered::Tier0Mean`]). Once set, `Self::try_fitted_with_rho` adds
+    /// #2023 C4 — install a Tier-0 shared mean μ. Once set, `Self::try_fitted_with_rho` adds
     /// μ back to the assembled per-atom reconstruction, so the atoms only ever
     /// need to explain the DE-MEANED target `Z − μ`. Pass a length-`p` vector;
     /// mismatched length is rejected. Passing the column-mean of the fit target
