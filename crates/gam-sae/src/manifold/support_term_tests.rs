@@ -694,7 +694,13 @@ fn fixed_point_leaves_a_saddle_only_the_coupling_shows_2576() {
             .expect("curvature")
     };
     let planted = falling(&term).expect("the planted state curves down");
-    assert!(planted.curvature < -1.0, "{:.3e}", planted.curvature);
+    // A unit slope with `t = y`, which adds `n` to its square of one in the metric.
+    let curvature = (1.0 - rows as f64) / (1.0 + rows as f64);
+    assert!(
+        (planted.curvature - curvature).abs() < 1.0e-6,
+        "{:.9e} must be {curvature:.9e}",
+        planted.curvature
+    );
     let saddle_objective = term
         .penalized_objective(target.view(), &lambda, &ard)
         .expect("saddle objective");

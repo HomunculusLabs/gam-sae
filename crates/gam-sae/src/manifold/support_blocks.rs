@@ -21,7 +21,8 @@ use rayon::prelude::*;
 /// success after which it ends. More of them only take longer.
 const SEARCHES: u64 = 8;
 
-/// Widths of the unused rows' codes that [`users`] starts from, each half the one before.
+/// Widths of the unused rows' codes that [`users`] starts from and [`emptiest`] looks at, each
+/// half the one before.
 const WIDTHS: i32 = 4;
 
 /// The rows that start on each atom.
@@ -93,7 +94,7 @@ pub(super) fn route(
     };
     for (atom, picks) in picks.iter().enumerate() {
         let sizes = picks.iter().map(|&(row, slot)| size(row, slot)).collect::<Vec<_>>();
-        for (&(row, slot), used) in picks.iter().zip(users(&sizes, block_size)) {
+        for (&(row, slot), used) in picks.iter().zip(users(&sizes, block_size).1) {
             if used || strongest[row] == slot {
                 routes.rows[atom].push(row);
                 routes.codes[atom].extend(code(row, slot));
@@ -174,52 +175,66 @@ fn first_blocks(rows: &Array2<f64>, config: &DictionaryConfig) -> Result<Array2<
 }
 
 /// The `width` orthonormal directions `W` of whitened rows `x` in which the most rows have next
-/// to nothing: those that raise the mean of `exp(−½|Wᵀx|²)` most.
+/// to nothing: those that raise the mean of `exp(−c|Wᵀx|²/2)` most.
 ///
 /// This is a convex function of `|Wᵀx|²`, so it grows at least as much as its tangent when the
-/// rows, weighted by their own terms, are given the directions in which they vary least. One
-/// direction is looked for first and then widened. It ends within one shape, while two
-/// directions looked for together can stay in one shape each.
+/// rows, weighted by their own terms, are given the directions in which they vary least. A step
+/// that gains less than the share `tolerance` is the last.
 ///
-/// A step that gains less than the share `tolerance` is the last.
+/// One direction is looked for first and then widened. It ends within one shape, while two
+/// directions looked for together can stay in one shape each. A large `c` sets the right second
+/// direction further apart from the others, but a search that starts with it sees few rows. So
+/// each search goes on from one `c` to the next. Of all ends, the one counts whose codes are
+/// described best by two variances rather than one ([`users`]).
 fn emptiest(
     white: &Array2<f64>,
     width: usize,
     tolerance: f64,
     seed: u64,
 ) -> Result<Array2<f64>, String> {
-    let n = white.nrows();
+    let lowest = |weights: &Array1<f64>, count: usize| -> Result<Array2<f64>, String> {
+        let roots = weights.mapv(f64::sqrt).insert_axis(Axis(1));
+        let (_, axes) = eigen(&fast_ata(&(white * &roots)))?;
+        Ok(axes.slice(s![.., ..count]).to_owned())
+    };
+    let rise = |mut directions: Array2<f64>, c: f64| -> Result<_, String> {
+        let mut reached = 0.0_f64;
+        loop {
+            let codes = white.dot(&directions);
+            let weights = codes.map_axis(Axis(1), |code| (-0.5 * c * code.dot(&code)).exp());
+            let value = weights.sum();
+            if !(value > reached * (1.0 + tolerance)) {
+                return Ok((directions, weights));
+            }
+            reached = value;
+            directions = lowest(&weights, directions.ncols())?;
+        }
+    };
     let ends = (0..SEARCHES)
         .into_par_iter()
-        .map(|search| -> Result<(f64, Array2<f64>), String> {
+        .map(|search| -> Result<Vec<(f64, Array2<f64>)>, String> {
             let hash = splitmix64_hash(seed ^ splitmix64_hash(search));
-            let row = white.row((hash % n as u64) as usize);
+            let row = white.row((hash % white.nrows() as u64) as usize);
             let length = row.dot(&row).sqrt();
-            let mut directions = row.to_owned().insert_axis(Axis(1));
+            let mut one = row.to_owned().insert_axis(Axis(1));
             if length > 0.0 {
-                directions /= length;
+                one /= length;
             }
-            let mut reached = 0.0_f64;
-            loop {
-                let terms = white
-                    .dot(&directions)
-                    .map_axis(Axis(1), |codes| (-0.5 * codes.dot(&codes)).exp());
-                let value = terms.sum() / n as f64;
-                let mut wide = directions.ncols();
-                if value > reached * (1.0 + tolerance) {
-                    reached = value;
-                } else if wide == width {
-                    return Ok((value, directions));
-                } else {
-                    (wide, reached) = (width, 0.0);
-                }
-                let weights = terms.mapv(f64::sqrt).insert_axis(Axis(1));
-                let (_, axes) = eigen(&fast_ata(&(white * &weights)))?;
-                directions = axes.slice(s![.., ..wide]).to_owned();
-            }
+            (0..WIDTHS)
+                .map(|quarterings| {
+                    let c = 4_f64.powi(quarterings);
+                    let (directions, weights) = rise(one.clone(), c)?;
+                    one = directions;
+                    let (wide, _) = rise(lowest(&weights, width)?, c)?;
+                    let codes = white.dot(&wide);
+                    let sizes = codes.map_axis(Axis(1), |code| code.dot(&code)).to_vec();
+                    Ok((users(&sizes, width).0, wide))
+                })
+                .collect()
         })
         .collect::<Result<Vec<_>, String>>()?;
     ends.into_iter()
+        .flatten()
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, directions)| directions)
         .ok_or_else(|| "support seed: no search for a block was asked for".to_string())
@@ -238,21 +253,22 @@ fn image(rows: &Array2<f64>, codes: &Array2<f64>) -> Result<Array2<f32>, String>
     Ok(spanned.mapv(|value| value as f32))
 }
 
-/// Which rows use a block, from the squared lengths of their `width` codes in it.
+/// Which rows use a block, from the squared lengths of their `width` codes in it, and how much
+/// likelier the codes are if some do not.
 ///
 /// The codes are normal with one variance in the rows that use the block, and with a smaller one,
 /// of noise and of what other blocks leak, in the rest. The likeliest variances and share are
 /// found by expectation maximization. All rows use the block if one variance is as good, by the
 /// Bayesian information criterion.
-fn users(sizes: &[f64], width: usize) -> Vec<bool> {
+fn users(sizes: &[f64], width: usize) -> (f64, Vec<bool>) {
     let (n, width) = (sizes.len() as f64, width as f64);
     let whole = sizes.iter().sum::<f64>() / (n * width);
     if !(whole > 0.0) {
-        return vec![true; sizes.len()];
+        return (0.0, vec![true; sizes.len()]);
     }
     let log_density = |size: f64, variance: f64| -0.5 * (size / variance + width * variance.ln());
-    let alone = sizes.iter().map(|&size| log_density(size, whole)).sum::<f64>();
-    let mut best = (alone + n.ln(), vec![true; sizes.len()]);
+    let alone = n.ln() + sizes.iter().map(|&size| log_density(size, whole)).sum::<f64>();
+    let mut best = (0.0, vec![true; sizes.len()]);
     for halvings in 1..=WIDTHS {
         let (mut unused, mut used) = (whole * 0.25_f64.powi(halvings), whole);
         let mut share = 0.5_f64;
@@ -272,8 +288,8 @@ fn users(sizes: &[f64], width: usize) -> Vec<bool> {
                 uses.push(with >= without);
             }
             if !(likelihood - last > f64::EPSILON.sqrt() * n) {
-                if likelihood > best.0 {
-                    best = (likelihood, uses);
+                if likelihood - alone > best.0 {
+                    best = (likelihood - alone, uses);
                 }
                 break;
             }
@@ -284,7 +300,7 @@ fn users(sizes: &[f64], width: usize) -> Vec<bool> {
             used = ((whole * n * width - energy) / (width * (n - count))).max(floor);
         }
     }
-    best.1
+    best
 }
 
 /// The eigenvalues of a symmetric matrix, ascending, and its eigenvectors in columns.
@@ -412,7 +428,7 @@ mod tests {
     /// four directions explain all rows equally well.
     #[test]
     fn a_row_starts_only_on_the_circles_it_holds() {
-        for seed in 0..3 {
+        for seed in 0..10 {
             let mut random = Uniform(seed);
             let held = (0..600)
                 .map(|row| match row % 10 {
@@ -462,10 +478,10 @@ mod tests {
         };
         let (quiet, loud) = (sizes(300, 1.0e-4), sizes(100, 1.0));
         let both = [quiet.as_slice(), loud.as_slice()].concat();
-        let used = users(&both, 2);
+        let (gain, used) = users(&both, 2);
         let wrong = used.iter().enumerate().filter(|&(row, &used)| used != (row >= 300)).count();
-        assert!(wrong <= 4, "{wrong} of 400 rows are wrong");
-        assert!(users(&loud, 2).iter().all(|&used| used), "one variance is enough");
-        assert!(users(&[0.0; 5], 2).iter().all(|&used| used));
+        assert!(gain > 0.0 && wrong <= 4, "{wrong} of 400 rows are wrong");
+        assert!(users(&loud, 2).1.iter().all(|&used| used), "one variance is enough");
+        assert!(users(&[0.0; 5], 2).1.iter().all(|&used| used));
     }
 }
