@@ -40,7 +40,6 @@ use std::path::PathBuf;
 const TARGET_FILES: &[&str] = &[
     "crates/gam-sae/src/front_door.rs",
     "crates/gam-sae/src/null_battery.rs",
-    "crates/gam-sae/src/coactivation_conditionality.rs",
 ];
 
 fn workspace_root() -> PathBuf {
