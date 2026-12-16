@@ -1,0 +1,9 @@
+target/
+__pycache__/
+*.so
+*.pyd
+*.egg-info/
+.venv/
+bench/results*.json
+bench/artifacts/
+bench/runtime/

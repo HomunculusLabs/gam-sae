@@ -1,0 +1,32 @@
+[package]
+name = "gam-sae-cli"
+description = "Command-line fits of the gam-sae crates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gam-sae"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.1", features = ["derive"] }
+gam-sae.workspace = true
+ndarray = { version = "0.17.2", features = ["serde", "rayon"] }
+npyz = { version = "0.9.1", features = ["half"] }
+serde_json = "1.0.149"
+
+[dev-dependencies]
+gam.workspace = true
+gam-math.workspace = true
+rand = "0.10.1"
+rand_distr = "0.6.0"
+rayon = "1.12.0"
+statrs = "0.19.0"
+tempfile = "3.27.0"
+
+[lints.rust]
+warnings = "deny"

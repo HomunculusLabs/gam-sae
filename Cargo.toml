@@ -1,0 +1,52 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/SauersML/gam-sae"
+publish = false
+
+# Every gam crate comes from one commit of the gam repository. Change the
+# revision on all of these lines together.
+[workspace.dependencies]
+gam = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-build-identity = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-geometry = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-gpu = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-identifiability = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-linalg = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-linalg-test-support = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-math = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-model-api = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-predict = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-problem = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-runtime = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-solve = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-terms = { git = "https://github.com/SauersML/gam.git", rev = "18b0e09240cc0fb6b232b95b76842aad89cfa80e" }
+gam-response = { path = "crates/gam-response" }
+gam-sae = { path = "crates/gam-sae" }
+# The same sources gam pins, so the two resolve to one crate.
+opt = { version = "=0.9.0", git = "https://github.com/SauersML/opt.git", rev = "fe6034d91ff8f02f7303da635ed3f133f6943fe9" }
+cudarc = { version = "0.19.8", default-features = false, features = ["std", "driver", "runtime", "nvrtc", "cublas", "cublaslt", "cusparse", "cusolver", "cusolvermg", "curand", "nvtx", "cupti", "fallback-dynamic-loading", "cuda-12000"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Tests run full fits: the workspace crates are optimized as well as the
+# dependencies. One codegen unit lets ndarray's element access inline into the
+# per-row assembly loops of gam-sae.
+[profile.test]
+debug = "line-tables-only"
+opt-level = 2
+codegen-units = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

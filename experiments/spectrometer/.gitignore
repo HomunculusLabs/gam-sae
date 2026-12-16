@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.npy
+*.pyc
+smoke_tmp.py
+*.sbatch

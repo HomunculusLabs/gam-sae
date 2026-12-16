@@ -1,0 +1,73 @@
+[package]
+name = "gam-sae"
+description = "Sparse-autoencoder latent-manifold terms on the gam penalized-likelihood engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+faer = "0.24.4"
+gam-geometry.workspace = true
+gam-gpu.workspace = true
+gam-identifiability.workspace = true
+gam-linalg.workspace = true
+gam-math.workspace = true
+gam-problem.workspace = true
+gam-response.workspace = true
+gam-runtime.workspace = true
+gam-solve.workspace = true
+gam-terms.workspace = true
+log = "0.4.29"
+memmap2 = "0.9.10"
+ndarray = { version = "0.17.2", features = ["serde", "rayon"] }
+opt.workspace = true
+rand = "0.10.1"
+rayon = "1.12.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149", features = ["float_roundtrip"] }
+statrs = "0.19.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cudarc.workspace = true
+
+[dev-dependencies]
+approx = "0.5.1"
+criterion = "0.8"
+env_logger = "0.11"
+gam.workspace = true
+gam-linalg-test-support.workspace = true
+qd = "0.8.0"
+tempfile = "3.27.0"
+
+[[test]]
+name = "sae"
+path = "../../tests/sae/main.rs"
+
+[[example]]
+name = "sae_perf_harness"
+path = "../../examples/sae_perf_harness.rs"
+
+[[example]]
+name = "full_color_fit_1017"
+path = "../../examples/full_color_fit_1017.rs"
+
+[[bench]]
+name = "sae_arrow_schur_bench"
+path = "../../bench/cargo_benches/sae_arrow_schur_bench.rs"
+harness = false
+
+[[bench]]
+name = "sae_decoder_refresh_scaling"
+path = "../../bench/cargo_benches/sae_decoder_refresh_scaling.rs"
+harness = false
+
+[[bench]]
+name = "sparse_dict_router_topk"
+path = "../../bench/cargo_benches/sparse_dict_router_topk.rs"
+harness = false
+
+[lints.rust]
+warnings = "deny"

@@ -1,0 +1,26 @@
+[package]
+name = "gam-response"
+description = "Exact finite-response calculus and intervention records for known network blocks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+faer = "0.24.4"
+gam-linalg.workspace = true
+gam-math.workspace = true
+gam-problem.workspace = true
+gam-runtime.workspace = true
+gam-solve.workspace = true
+gam-terms.workspace = true
+ndarray = { version = "0.17.2", features = ["serde", "rayon"] }
+rayon = "1.12.0"
+
+[dev-dependencies]
+rand = "0.10.1"
+
+[lints.rust]
+warnings = "deny"
