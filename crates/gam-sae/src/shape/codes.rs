@@ -52,8 +52,13 @@ pub fn block_shapes(
                 let redrawn: Vec<[f64; 2]> = codes
                     .iter()
                     .map(|code| {
-                        let sign = if splitmix64(state) >> 63 == 0 { 1.0 } else { -1.0 };
-                        let uniform = ((splitmix64(state) >> 11) as f64 + 0.5) / (1_u64 << 53) as f64;
+                        let sign = if splitmix64(state) >> 63 == 0 {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        let uniform =
+                            ((splitmix64(state) >> 11) as f64 + 0.5) / (1_u64 << 53) as f64;
                         code.of(-uniform.ln()).map(|value| sign * value)
                     })
                     .collect();
@@ -89,15 +94,25 @@ fn without_selection(
 ) -> Result<Vec<Vec<Code>>, String> {
     let (n, slots, size) = values.dim();
     if size != 2 {
-        return Err(format!("shapes are defined for blocks of two atoms; these have {size}"));
+        return Err(format!(
+            "shapes are defined for blocks of two atoms; these have {size}"
+        ));
     }
     let (count, width) = atoms.dim();
-    if blocks.dim() != (n, slots) || rows.dim() != (n, width) || mean.len() != width || count % 2 != 0 {
+    if blocks.dim() != (n, slots)
+        || rows.dim() != (n, width)
+        || mean.len() != width
+        || count % 2 != 0
+    {
         return Err("rows, atoms and codes do not belong together".to_string());
     }
     let mut picked = vec![Vec::with_capacity(slots); n];
     for ((row, slot), &block) in blocks.indexed_iter() {
-        if values.slice(s![row, slot, ..]).iter().any(|&value| value != 0.0) {
+        if values
+            .slice(s![row, slot, ..])
+            .iter()
+            .any(|&value| value != 0.0)
+        {
             if block as usize >= count / 2 {
                 return Err(format!("there is no block {block}"));
             }
@@ -119,7 +134,10 @@ fn without_selection(
         spread.zip_mut_with(&table, |sum, &part| *sum += f64::from(part) / n as f64);
     }
     multiply_transposed(table.view_mut(), atoms, atoms);
-    let selection = Selection { products: table, spread: spread.mapv(|value| value as f32) };
+    let selection = Selection {
+        products: table,
+        spread: spread.mapv(|value| value as f32),
+    };
     let mut codes: Vec<Vec<Code>> = (0..count / 2).map(|_| Vec::new()).collect();
     for start in (0..n).step_by(batch) {
         let reach = reach(start);
@@ -158,13 +176,26 @@ type Directions = HashMap<Vec<usize>, Rc<[Direction; 2]>>;
 impl Selection {
     /// The codes of a row, whose blocks are listed in the order they were picked.
     fn codes(&self, picked: &[usize], reach: &[f32]) -> Option<Vec<(usize, Code)>> {
-        let atoms: Vec<usize> = picked.iter().flat_map(|&block| [2 * block, 2 * block + 1]).collect();
+        let atoms: Vec<usize> = picked
+            .iter()
+            .flat_map(|&block| [2 * block, 2 * block + 1])
+            .collect();
         let size = atoms.len();
         let among = |table: &Array2<f32>| {
-            Array2::from_shape_fn((size, size), |(i, j)| f64::from(table[[atoms[i], atoms[j]]]))
+            Array2::from_shape_fn((size, size), |(i, j)| {
+                f64::from(table[[atoms[i], atoms[j]]])
+            })
         };
-        let solve = among(&self.products).cholesky(Side::Lower).ok()?.solve_mat(&Array2::eye(size));
-        let code = solve.dot(&atoms.iter().map(|&atom| f64::from(reach[atom])).collect::<Array1<f64>>());
+        let solve = among(&self.products)
+            .cholesky(Side::Lower)
+            .ok()?
+            .solve_mat(&Array2::eye(size));
+        let code = solve.dot(
+            &atoms
+                .iter()
+                .map(|&atom| f64::from(reach[atom]))
+                .collect::<Array1<f64>>(),
+        );
         let covariance = solve.dot(&among(&self.spread)).dot(&solve);
         let mut directions = Directions::new();
         let codes = picked.iter().enumerate().filter_map(|(slot, &block)| {
@@ -178,18 +209,30 @@ impl Selection {
             // The reach of `Σ Lᵀ (L Σ Lᵀ)⁻¹ axis`, by which the row changes for one unit of length.
             let mut step = vec![0.0; reach.len()];
             for (index, &atom) in atoms.iter().enumerate() {
-                let weight = solve[[index, 2 * slot]] * pull[0] + solve[[index, 2 * slot + 1]] * pull[1];
+                let weight =
+                    solve[[index, 2 * slot]] * pull[0] + solve[[index, 2 * slot + 1]] * pull[1];
                 add(&mut step, weight as f32, self.spread.row(atom).to_slice()?);
             }
             let mut start = reach.to_vec();
             add(&mut start, -length as f32, &step);
-            let high = self.end(&mut directions, picked, &start, &step, length, f64::INFINITY);
+            let high = self.end(
+                &mut directions,
+                picked,
+                &start,
+                &step,
+                length,
+                f64::INFINITY,
+            );
             step.iter_mut().for_each(|value| *value = -*value);
             let low = self.end(&mut directions, picked, &start, &step, -length, 0.0);
             let below = rate * (length * length - low * low);
             let above = rate * (high * high - length * length);
             let excess = below - (-(-above).exp()).ln_1p() + (-(-below - above).exp()).ln_1p();
-            let code = Code { axis: [axis[0], axis[1]], rate, excess };
+            let code = Code {
+                axis: [axis[0], axis[1]],
+                rate,
+                excess,
+            };
             (excess > 0.0 && excess.is_finite()).then_some((block, code))
         });
         Some(codes.collect())
@@ -228,7 +271,11 @@ impl Selection {
                     let (a, h, c) = (own.0 - other.0, own.1 - other.1, own.2 - other.2);
                     // The root of `a t² + 2 h t + c` at which it falls. NaN if there is none.
                     let root = (h * h - a * c).sqrt();
-                    let t = if h >= 0.0 { -(h + root) / a } else { c / (root - h) };
+                    let t = if h >= 0.0 {
+                        -(h + root) / a
+                    } else {
+                        c / (root - h)
+                    };
                     if t > at && t < change.0 && !order[..=rank].contains(&rival) {
                         change = (t, Some((rank, rival)));
                     }
@@ -236,7 +283,9 @@ impl Selection {
                 let mut key = order[..rank].to_vec();
                 key.sort_unstable();
                 key.push(order[rank]);
-                let pair = directions.entry(key).or_insert_with(|| Rc::new(self.directions(order[rank], &basis)));
+                let pair = directions
+                    .entry(key)
+                    .or_insert_with(|| Rc::new(self.directions(order[rank], &basis)));
                 for direction in pair.iter() {
                     for left in [&mut start, &mut step] {
                         let amount = left[direction.atom] * direction.scale;
@@ -266,7 +315,11 @@ impl Selection {
                 add(&mut reach, -overlap, &earlier.reach);
             }
             let left = reach[atom];
-            let scale = if f64::from(left) > DEPENDENT * f64::from(length) { left.sqrt().recip() } else { 0.0 };
+            let scale = if f64::from(left) > DEPENDENT * f64::from(length) {
+                left.sqrt().recip()
+            } else {
+                0.0
+            };
             reach.iter_mut().for_each(|value| *value *= scale);
             Direction { atom, scale, reach }
         };
@@ -291,7 +344,8 @@ fn strongest(start: &[f32], step: &[f32], t: f32, taken: &[usize]) -> usize {
         left(2 * block).powi(2) + left(2 * block + 1).powi(2)
     };
     let free = (0..start.len() / 2).filter(|block| !taken.contains(block));
-    free.max_by(|&left, &right| energy(left).total_cmp(&energy(right))).unwrap_or(usize::MAX)
+    free.max_by(|&left, &right| energy(left).total_cmp(&energy(right)))
+        .unwrap_or(usize::MAX)
 }
 
 /// `sum += weight · values`.
@@ -304,7 +358,8 @@ fn add(sum: &mut [f32], weight: f32, values: &[f32]) {
 /// The inverse of a matrix of two rows and columns.
 fn inverse(m: &Array2<f64>) -> Option<Array2<f64>> {
     let determinant = m[[0, 0]] * m[[1, 1]] - m[[0, 1]] * m[[1, 0]];
-    (determinant > 0.0).then(|| array![[m[[1, 1]], -m[[0, 1]]], [-m[[1, 0]], m[[0, 0]]]] / determinant)
+    (determinant > 0.0)
+        .then(|| array![[m[[1, 1]], -m[[0, 1]]], [-m[[1, 0]], m[[0, 0]]]] / determinant)
 }
 
 #[cfg(test)]

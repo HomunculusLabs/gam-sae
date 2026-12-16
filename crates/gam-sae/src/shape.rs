@@ -38,7 +38,7 @@ use faer::Side;
 use gam_linalg::faer_ndarray::{FaerCholesky, FaerEigh};
 use gam_linalg::utils::{splitmix64, splitmix64_hash};
 use gam_math::probability::standard_normal_from_uniform_bits;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate, s};
+use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate, s};
 use rayon::prelude::*;
 use statrs::function::gamma::ln_gamma;
 use std::f64::consts::{PI, TAU};
@@ -114,9 +114,13 @@ pub fn shape_of(
         .cholesky(Side::Lower)
         .map_err(|error| format!("covariance of the points: {error}"))?
         .lower_triangular();
-    judge(points, draws, BEYOND_CHANCE + (draws as f64).ln_1p(), seed, |state| {
-        Ok(gaussian(n, b, state)?.dot(&factor.t()))
-    })
+    judge(
+        points,
+        draws,
+        BEYOND_CHANCE + (draws as f64).ln_1p(),
+        seed,
+        |state| Ok(gaussian(n, b, state)?.dot(&factor.t())),
+    )
 }
 
 /// Refuse what no shape can be fitted to.
@@ -782,7 +786,13 @@ fn e_step(
                     }
                 }
             }
-            (log_likelihood, certainty, Array1::from(counts), Array1::from(sums), members)
+            (
+                log_likelihood,
+                certainty,
+                Array1::from(counts),
+                Array1::from(sums),
+                members,
+            )
         })
         .collect();
     let mut all = Pass {
@@ -790,7 +800,10 @@ fn e_step(
         certainty: 0.0,
         counts: Array1::zeros(m),
         sums: Array2::zeros((0, width)),
-        members: parts.iter().flat_map(|part| part.4.iter().copied()).collect(),
+        members: parts
+            .iter()
+            .flat_map(|part| part.4.iter().copied())
+            .collect(),
     };
     let mut sums = Array1::<f64>::zeros(m * width);
     for (log_likelihood, certainty, counts, part, _) in &parts {
