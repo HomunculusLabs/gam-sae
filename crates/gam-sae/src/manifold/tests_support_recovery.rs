@@ -243,14 +243,14 @@ fn support_term_separates_the_two_whitened_circles() {
             let truth = fit_from(z.view(), &[first, second])?;
             let fitted = truth.term.reconstruct()?;
             let centered = &z - &z.mean_axis(ndarray::Axis(0)).ok_or("no rows")?;
-            planted = truth.criterion.value();
+            planted = truth.criterion;
             Ok((
                 true,
                 format!(
                     "one atom: ev={:.4} criterion={:.3}; started from the truth: ev={:.4} \
                      criterion={planted:.3} even-column energy={:.3?}",
                     global_ev(z.view(), one.fitted.view()),
-                    one.outer.criterion.value(),
+                    one.outer.criterion,
                     global_ev(centered.view(), fitted.view()),
                     even_energy(&truth.term),
                 ),
@@ -266,7 +266,7 @@ fn support_term_separates_the_two_whitened_circles() {
                     let most = even.iter().copied().fold(0.0, f64::max);
                     let least = even.iter().copied().fold(1.0, f64::min);
                     let apart = even.len() == 2 && most > 0.8 && least < 0.2;
-                    let criterion = fit.outer.criterion.value();
+                    let criterion = fit.outer.criterion;
                     (
                         apart && criterion < planted + 1.0,
                         format!(

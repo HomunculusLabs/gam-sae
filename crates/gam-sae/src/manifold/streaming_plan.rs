@@ -619,6 +619,49 @@ pub struct SaeTopKCurvedBudget {
     pub streaming_admitted: bool,
 }
 
+/// The memory a support-sparse fit of this shape needs, or a refusal if `budget_bytes` does not
+/// hold it. Its state is `O(N·k_active)` and its decoders `O(K·P)`, never `N×K`.
+pub(crate) fn admit_support_fit(
+    n_obs: usize,
+    output_dim: usize,
+    n_atoms: usize,
+    d_max: usize,
+    support_k: usize,
+    budget_bytes: usize,
+) -> Result<SaeTopKCurvedBudget, String> {
+    if n_obs == 0 || output_dim == 0 || d_max == 0 || support_k == 0 || support_k > n_atoms {
+        return Err(format!(
+            "a support-sparse fit needs rows, columns, latent dimensions and \
+             1 <= support_k <= K; got N={n_obs}, P={output_dim}, K={n_atoms}, d_max={d_max}, \
+             support_k={support_k}"
+        ));
+    }
+    let ledger = sae_topk_curved_budget_from_budget(
+        n_obs,
+        output_dim,
+        n_atoms,
+        d_max,
+        support_k,
+        budget_bytes,
+    );
+    if ledger.streaming_admitted {
+        return Ok(ledger);
+    }
+    Err(format!(
+        "topk manifold engine refused: the canonical support-sparse peak {} bytes \
+         (active state {} + row-local routing workspace {} + decoder {} + border workspace {}) \
+         exceeds the support budget {} bytes at N={n_obs}, P={output_dim}, K={n_atoms}, \
+         k_active={support_k}, d_max={d_max}. Reduce n_obs or support_k — a TOPK MANIFOLD \
+         request is never silently substituted with the linear sparse-code lane",
+        ledger.streaming_peak_bytes,
+        ledger.active_state_bytes,
+        ledger.routing_workspace_bytes,
+        ledger.decoder_bytes,
+        ledger.border_vector_bytes,
+        ledger.streaming_budget_bytes,
+    ))
+}
+
 /// Pure admission arithmetic for the overcomplete curved TopK lane. See the
 /// section comment and [`SaeTopKCurvedBudget`] field docs for every formula.
 pub(crate) fn sae_topk_curved_budget_from_budget(

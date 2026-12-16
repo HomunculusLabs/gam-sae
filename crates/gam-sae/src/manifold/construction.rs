@@ -5634,9 +5634,9 @@ impl SaeManifoldTerm {
             // the per-row log partition of that energy over the coordinate's actual
             // support (line, circle, interval or embedded sphere), paired with the
             // Laplace constant `−½·log 2π` per integrated dimension that `½·log|A|`
-            // leaves out (#2933 F24, F26). See `Self::ard_log_partition`.
+            // leaves out (#2933 F24, F26). See `ard_log_partition`.
             let supports = coord.effective_prior_supports();
-            let partition = Self::ard_log_partition(
+            let partition = super::construction_ard::ard_log_partition(
                 &supports,
                 &periods,
                 rho.log_ard[atom_idx].view(),

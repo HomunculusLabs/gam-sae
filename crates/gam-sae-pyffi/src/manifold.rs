@@ -144,7 +144,7 @@ pub(crate) fn fit_manifold(
             noise_precision: fit.outer.noise_precision,
             smoothing: fit.outer.lambda_smooth,
             explained_variance: fit.reconstruction_r2,
-            criterion: fit.outer.criterion.value(),
+            criterion: fit.outer.criterion,
             coordinate_errors: fit.coordinate_errors,
         },
         term: fit.outer.term,

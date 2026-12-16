@@ -27,19 +27,12 @@ fn noisy_ring_seed_3258() -> (SaeSupportSparseTerm, Array2<f64>) {
     let basis = vec!["periodic".to_string(); 8];
     let dims = vec![1usize; 8];
     let random_state = 0xC0FF_EE00_D15E_A5E5u64;
-    let d_max = sae_support_effective_atom_dims(&basis, &dims)
-        .expect("effective dims")
-        .into_iter()
-        .max()
-        .unwrap_or(1);
-    let admission = crate::front_door::admit_topk_manifold(n, 2, 8, d_max, 2).expect("admission");
     let seed = build_sae_support_seed(SaeSupportSeedRequest {
         target: target.view(),
         atom_basis: &basis,
         atom_dim: &dims,
         support_k: 2,
         random_state,
-        admission,
     })
     .expect("seed");
     let retained = seed.retained_atom_indices;

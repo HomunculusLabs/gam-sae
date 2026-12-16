@@ -2,12 +2,11 @@
 //!
 //! The dense seed's `K×N×D` PCA tensor and `N×K` routing matrix are not valid
 //! representations when only `s = top_k` atoms exist in each row's local
-//! problem. This module consumes the typed front-door admission, takes each row's atoms
+//! problem. This module takes each row's atoms
 //! from a sparse dictionary of blocks ([`super::support_blocks`]) and constructs
 //! [`SaeAssignmentState`] directly with heterogeneous, unpadded coordinate blocks.
 
 use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
-use crate::front_door::{SaeFitAdmission, SaeFitLane};
 use gam_linalg::faer_ndarray::{fast_ata, fast_atb};
 use gam_linalg::utils::splitmix64_hash;
 use gam_terms::latent::LatentManifold;
@@ -27,9 +26,6 @@ pub struct SaeSupportSeedRequest<'a> {
     pub atom_dim: &'a [usize],
     pub support_k: usize,
     pub random_state: u64,
-    /// The exact public-front-door decision. Consuming it here prevents a seed
-    /// builder from silently re-deciding or discarding the admitted lane.
-    pub admission: SaeFitAdmission,
 }
 
 pub struct SaeSupportSeedReport {
@@ -434,37 +430,8 @@ pub fn build_sae_support_seed(
             "build_sae_support_seed: K={k_atoms} exceeds the canonical u32 support-index range"
         ));
     }
-    let admission = request.admission;
-    if admission.lane != SaeFitLane::CurvedStreaming
-        || admission.n_obs != n_obs
-        || admission.output_dim != output_dim
-        || admission.n_atoms != k_atoms
-    {
-        return Err(format!(
-            "build_sae_support_seed: admission does not describe this overcomplete curved shape (lane={:?}, admitted N/P/K={}/{}/{}, requested N/P/K={n_obs}/{output_dim}/{k_atoms})",
-            admission.lane, admission.n_obs, admission.output_dim, admission.n_atoms
-        ));
-    }
-    let budget = admission.topk_budget.ok_or_else(|| {
-        "build_sae_support_seed: curved admission is missing its TopK memory ledger".to_string()
-    })?;
-    if budget.support_k != request.support_k || !budget.streaming_admitted {
-        return Err(format!(
-            "build_sae_support_seed: admission ledger mismatch (ledger s={}, requested s={}, streaming_admitted={})",
-            budget.support_k, request.support_k, budget.streaming_admitted
-        ));
-    }
-
     let (atom_kinds, effective_atom_dim, atom_specs) =
         resolve_support_atoms(request.atom_basis, request.atom_dim)?;
-    let d_max = effective_atom_dim.iter().copied().max().unwrap_or(1);
-    if d_max != budget.d_max {
-        return Err(format!(
-            "build_sae_support_seed: admission ledger d_max={} != effective chart d_max={d_max}",
-            budget.d_max
-        ));
-    }
-
     let width = atom_specs.iter().map(embedded_width).max().unwrap_or(1);
     let routes = route(request.target, k_atoms, width, request.support_k, request.random_state)?;
     // An atom that no row uses would only add a decoder that nothing determines.
@@ -696,12 +663,7 @@ pub fn build_sae_support_term_seed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::front_door::admit_support_manifold;
     use ndarray::array;
-
-    fn admitted(n: usize, p: usize, k: usize, d: usize, s: usize) -> SaeFitAdmission {
-        admit_support_manifold(n, p, k, d, s).expect("admitted")
-    }
 
     /// Two circles of independent phase in every row, drawn out in eight columns to half axes of
     /// 1.9 by 0.4 and 1.7 by 0.2. The plane of the two long axes varies more than either circle's
@@ -801,7 +763,6 @@ mod tests {
             // admission is charged at the EFFECTIVE chart width (the ambient
             // sphere is 3-wide), exactly as the front door computes it via
             // sae_support_effective_atom_dims.
-            admission: admitted(n, p, k, 3, 3),
         })
         .expect("sparse seed accepts the mixed portfolio");
         // Retention drops unrouted atoms; the term seed takes the RETAINED
@@ -853,7 +814,6 @@ mod tests {
                 atom_dim: &dims,
                 support_k: 3,
                 random_state: 19,
-                admission: admitted(2, 3, 4, 3, 3),
             })
             .expect("seed")
         };
@@ -875,22 +835,6 @@ mod tests {
                 .sum();
             assert_eq!(first.assignment.coords_row(row).len(), expected);
         }
-    }
-
-    #[test]
-    fn seed_refuses_discarded_admission() {
-        let target = array![[1.0, 2.0]];
-        let err = build_sae_support_seed(SaeSupportSeedRequest {
-            target: target.view(),
-            atom_basis: &["periodic".into()],
-            atom_dim: &[1],
-            support_k: 1,
-            random_state: 0,
-            admission: crate::front_door::admit_sae_fit(1, 2, 1).expect("dense"),
-        })
-        .err()
-        .expect("refused");
-        assert!(err.contains("admission does not describe"));
     }
 }
 

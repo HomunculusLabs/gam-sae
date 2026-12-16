@@ -27,7 +27,7 @@ use gam_terms::latent::CoordinatePriorSupport;
 /// * the transition scale `κ ~ (2π/P)²` comes out of the integral itself.
 ///
 /// This is the one owner of a compact coordinate's integral. The ARD prior's periodic
-/// normalizer calls it with `κ = α` ([`SaeManifoldTerm::ard_log_partition`]), and a posterior
+/// normalizer calls it with `κ = α` ([`ard_log_partition`]), and a posterior
 /// that integrates a periodic coordinate calls it with that coordinate's curvature.
 ///
 /// `η` is formed in log space, because `η` and `κ` can leave the float range while `log M`
@@ -78,7 +78,7 @@ pub(crate) fn circle_log_marginal_signed(kappa: f64, period: f64) -> (f64, f64) 
 }
 
 /// Per-row log partition of one atom's ARD coordinate prior and its
-/// log-precision derivatives (see [`SaeManifoldTerm::ard_log_partition`]).
+/// log-precision derivatives (see [`ard_log_partition`]).
 pub(crate) struct ArdLogPartition {
     /// One log partition per support factor, in axis order.
     pub(crate) per_factor: Vec<f64>,
@@ -86,119 +86,120 @@ pub(crate) struct ArdLogPartition {
     pub(crate) log_precision_gradient: Array1<f64>,
 }
 
-impl SaeManifoldTerm {
-    /// Per-row log partition of an atom's ARD coordinate prior over the
-    /// coordinate's actual support, with its log-precision derivatives.
-    ///
-    /// Each factor enters paired with the Laplace integration constant
-    /// `−½·log 2π` per integrated dimension, which `½·log|A|` leaves out
-    /// (#2933 F26):
-    ///
-    /// * a line axis: `−½ log α`, from the Gaussian `√(2π/α)`;
-    /// * a periodic axis: the von Mises partition `log P − η + log I0(η) − ½ log 2π`
-    ///   with `η = αP²/(2π)²`, where `P` is the PRIOR period `prior_periods` gives
-    ///   (a quotient atom's half-turned axis uses the half period, #2933 F25);
-    /// * an interval `[lo, hi]`: `−½ log α + log[Φ(hi√α) − Φ(lo√α)]`. The mass
-    ///   factor reaches one only as the interval covers the line. On `[−1, 1]` at
-    ///   `α = 1` the log-precision derivative is `−0.1456`, not the line's `−½`
-    ///   (#2933 F24).
-    /// * an embedded unit sphere `S^(d−1)` holding `d` axes: the Bingham partition
-    ///   of `Σ_a ½α_a x_a²` against the surface measure, less `((d−1)/2)·log 2π`,
-    ///   with `∂/∂log α_a = −½α_a·E[x_a²]`. Since `‖x‖ = 1`, adding one constant to
-    ///   every `α_a` leaves the normalized prior unchanged, and an isotropic
-    ///   precision carries no score. The three independent line normalizers this
-    ///   replaces scored `−1` per row at `α = 1` (#2933 F24).
-    pub(crate) fn ard_log_partition(
-        supports: &[CoordinatePriorSupport],
-        prior_periods: &[Option<f64>],
-        log_alpha: ndarray::ArrayView1<'_, f64>,
-        alpha: ndarray::ArrayView1<'_, f64>,
-    ) -> Result<ArdLogPartition, String> {
-        if prior_periods.len() != log_alpha.len() {
-            return Err(format!(
-                "ARD log partition: {} prior periods for {} ARD axes",
-                prior_periods.len(),
-                log_alpha.len()
-            ));
-        }
-        let mut per_factor = Vec::with_capacity(supports.len());
-        let mut log_precision_gradient = Array1::<f64>::zeros(log_alpha.len());
-        let mut axis = 0;
-        for support in supports {
-            let width = support.ambient_axes();
-            if axis + width > log_alpha.len() {
-                return Err(format!(
-                    "ARD log partition: support factors span more than the {} ARD axes",
-                    log_alpha.len()
-                ));
-            }
-            let periodic = matches!(support, CoordinatePriorSupport::Circle { .. });
-            if prior_periods[axis..axis + width].iter().any(|period| period.is_some() != periodic) {
-                return Err(format!(
-                    "ARD log partition: support {support:?} at axis {axis} disagrees with the \
-                     prior periods {:?}",
-                    &prior_periods[axis..axis + width]
-                ));
-            }
-            let log_partition = match *support {
-                CoordinatePriorSupport::Line => {
-                    log_precision_gradient[axis] = -0.5;
-                    -0.5 * log_alpha[axis]
-                }
-                CoordinatePriorSupport::Circle { .. } => {
-                    let Some(period) = prior_periods[axis] else {
-                        return Err(format!("ARD log partition: periodic axis {axis} has no prior period"));
-                    };
-                    // The partition over one period is the circle integral of the prior's
-                    // own energy `V = (α/k²)(1 − cos k·t)`, `Z(α) = M(α, P)`, which tends to
-                    // `½·log(2π/α)` as η → ∞ and is paired the way the line's `½·log 2π`
-                    // is. The constants are ρ-independent.
-                    let (log_volume, log_curvature_derivative) =
-                        circle_log_marginal(log_alpha[axis], period);
-                    log_precision_gradient[axis] = log_curvature_derivative;
-                    log_volume - 0.5 * std::f64::consts::TAU.ln()
-                }
-                CoordinatePriorSupport::Interval { lo, hi } => {
-                    let root = alpha[axis].sqrt();
-                    let (log_mass, score) =
-                        normal_interval_log_mass_and_log_precision_score(lo * root, hi * root)
-                            .map_err(|error| {
-                                format!(
-                                    "ARD interval log partition on [{lo}, {hi}] at precision {}: {error}",
-                                    alpha[axis]
-                                )
-                            })?;
-                    log_precision_gradient[axis] = -0.5 + score;
-                    -0.5 * log_alpha[axis] + log_mass
-                }
-                CoordinatePriorSupport::Sphere { dim } => {
-                    let lambda: Vec<f64> = (axis..axis + width).map(|a| 0.5 * alpha[a]).collect();
-                    let (log_z, second_moments) =
-                        bingham_sphere_log_partition_and_second_moments(&lambda)
-                            .map_err(|error| format!("ARD sphere log partition: {error}"))?;
-                    for (offset, (&energy_coefficient, &moment)) in
-                        lambda.iter().zip(second_moments.iter()).enumerate()
-                    {
-                        log_precision_gradient[axis + offset] = -energy_coefficient * moment;
-                    }
-                    log_z - 0.5 * (dim as f64 - 1.0) * std::f64::consts::TAU.ln()
-                }
-            };
-            per_factor.push(log_partition);
-            axis += width;
-        }
-        if axis != log_alpha.len() {
-            return Err(format!(
-                "ARD log partition: support factors span {axis} axes but the atom has {} ARD axes",
-                log_alpha.len()
-            ));
-        }
-        Ok(ArdLogPartition {
-            per_factor,
-            log_precision_gradient,
-        })
+/// Per-row log partition of an atom's ARD coordinate prior over the
+/// coordinate's actual support, with its log-precision derivatives.
+///
+/// Each factor enters paired with the Laplace integration constant
+/// `−½·log 2π` per integrated dimension, which `½·log|A|` leaves out
+/// (#2933 F26):
+///
+/// * a line axis: `−½ log α`, from the Gaussian `√(2π/α)`;
+/// * a periodic axis: the von Mises partition `log P − η + log I0(η) − ½ log 2π`
+///   with `η = αP²/(2π)²`, where `P` is the PRIOR period `prior_periods` gives
+///   (a quotient atom's half-turned axis uses the half period, #2933 F25);
+/// * an interval `[lo, hi]`: `−½ log α + log[Φ(hi√α) − Φ(lo√α)]`. The mass
+///   factor reaches one only as the interval covers the line. On `[−1, 1]` at
+///   `α = 1` the log-precision derivative is `−0.1456`, not the line's `−½`
+///   (#2933 F24).
+/// * an embedded unit sphere `S^(d−1)` holding `d` axes: the Bingham partition
+///   of `Σ_a ½α_a x_a²` against the surface measure, less `((d−1)/2)·log 2π`,
+///   with `∂/∂log α_a = −½α_a·E[x_a²]`. Since `‖x‖ = 1`, adding one constant to
+///   every `α_a` leaves the normalized prior unchanged, and an isotropic
+///   precision carries no score. The three independent line normalizers this
+///   replaces scored `−1` per row at `α = 1` (#2933 F24).
+pub(crate) fn ard_log_partition(
+    supports: &[CoordinatePriorSupport],
+    prior_periods: &[Option<f64>],
+    log_alpha: ndarray::ArrayView1<'_, f64>,
+    alpha: ndarray::ArrayView1<'_, f64>,
+) -> Result<ArdLogPartition, String> {
+    if prior_periods.len() != log_alpha.len() {
+        return Err(format!(
+            "ARD log partition: {} prior periods for {} ARD axes",
+            prior_periods.len(),
+            log_alpha.len()
+        ));
     }
+    let mut per_factor = Vec::with_capacity(supports.len());
+    let mut log_precision_gradient = Array1::<f64>::zeros(log_alpha.len());
+    let mut axis = 0;
+    for support in supports {
+        let width = support.ambient_axes();
+        if axis + width > log_alpha.len() {
+            return Err(format!(
+                "ARD log partition: support factors span more than the {} ARD axes",
+                log_alpha.len()
+            ));
+        }
+        let periodic = matches!(support, CoordinatePriorSupport::Circle { .. });
+        if prior_periods[axis..axis + width].iter().any(|period| period.is_some() != periodic) {
+            return Err(format!(
+                "ARD log partition: support {support:?} at axis {axis} disagrees with the \
+                 prior periods {:?}",
+                &prior_periods[axis..axis + width]
+            ));
+        }
+        let log_partition = match *support {
+            CoordinatePriorSupport::Line => {
+                log_precision_gradient[axis] = -0.5;
+                -0.5 * log_alpha[axis]
+            }
+            CoordinatePriorSupport::Circle { .. } => {
+                let Some(period) = prior_periods[axis] else {
+                    return Err(format!("ARD log partition: periodic axis {axis} has no prior period"));
+                };
+                // The partition over one period is the circle integral of the prior's
+                // own energy `V = (α/k²)(1 − cos k·t)`, `Z(α) = M(α, P)`, which tends to
+                // `½·log(2π/α)` as η → ∞ and is paired the way the line's `½·log 2π`
+                // is. The constants are ρ-independent.
+                let (log_volume, log_curvature_derivative) =
+                    circle_log_marginal(log_alpha[axis], period);
+                log_precision_gradient[axis] = log_curvature_derivative;
+                log_volume - 0.5 * std::f64::consts::TAU.ln()
+            }
+            CoordinatePriorSupport::Interval { lo, hi } => {
+                let root = alpha[axis].sqrt();
+                let (log_mass, score) =
+                    normal_interval_log_mass_and_log_precision_score(lo * root, hi * root)
+                        .map_err(|error| {
+                            format!(
+                                "ARD interval log partition on [{lo}, {hi}] at precision {}: {error}",
+                                alpha[axis]
+                            )
+                        })?;
+                log_precision_gradient[axis] = -0.5 + score;
+                -0.5 * log_alpha[axis] + log_mass
+            }
+            CoordinatePriorSupport::Sphere { dim } => {
+                let lambda: Vec<f64> = (axis..axis + width).map(|a| 0.5 * alpha[a]).collect();
+                let (log_z, second_moments) =
+                    bingham_sphere_log_partition_and_second_moments(&lambda)
+                        .map_err(|error| format!("ARD sphere log partition: {error}"))?;
+                for (offset, (&energy_coefficient, &moment)) in
+                    lambda.iter().zip(second_moments.iter()).enumerate()
+                {
+                    log_precision_gradient[axis + offset] = -energy_coefficient * moment;
+                }
+                log_z - 0.5 * (dim as f64 - 1.0) * std::f64::consts::TAU.ln()
+            }
+        };
+        per_factor.push(log_partition);
+        axis += width;
+    }
+    if axis != log_alpha.len() {
+        return Err(format!(
+            "ARD log partition: support factors span {axis} axes but the atom has {} ARD axes",
+            log_alpha.len()
+        ));
+    }
+    Ok(ArdLogPartition {
+        per_factor,
+        log_precision_gradient,
+    })
+}
 
+
+impl SaeManifoldTerm {
     /// Per-axis period of atom `atom`'s ARD coordinate prior: the kind's
     /// [`SaeAtomBasisKind::ard_axis_periods`] of the coordinate block's wrap
     /// periods, so a quotient atom's half-turned axis carries its deck-invariant
@@ -686,7 +687,7 @@ impl SaeManifoldTerm {
             let periods = self.ard_axis_periods(atom_idx);
             // The log partition over the coordinate's support; its derivative is
             // the normalizer channel of `∂ ard_value/∂log α`.
-            let partition = Self::ard_log_partition(
+            let partition = ard_log_partition(
                 &coord.effective_prior_supports(),
                 &periods,
                 rho.log_ard[atom_idx].view(),
@@ -1170,7 +1171,7 @@ mod tests {
             let log_alpha = Array1::from_vec(vec![log_alpha_value; 3]);
             let alpha = log_alpha.mapv(f64::exp);
             let partition =
-                SaeManifoldTerm::ard_log_partition(&supports, &periods, log_alpha.view(), alpha.view())
+                ard_log_partition(&supports, &periods, log_alpha.view(), alpha.view())
                     .expect("ARD log partition of a circle/line/circle atom");
             for (axis, period) in [(0, 1.0), (2, 0.5)] {
                 let (log_volume, score) = circle_log_marginal(log_alpha_value, period);
