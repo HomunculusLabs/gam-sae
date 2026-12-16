@@ -23,7 +23,7 @@ activations = np.einsum("ni,nip->np", circle, planes[feature]) + noise
 
 # Blocks of two atoms, one block for each row.
 sae = gam_sae.fit_dictionary(activations, 12, active=2)
-print(f"explained variance {sae.explained_variance:.3f} after {sae.epochs} epochs")
+print(f"explained variance {sae.explained_variance:.3f}")
 
 codes = sae.encode(activations)
 block = np.bincount(codes.blocks[feature == 0, 0]).argmax()
