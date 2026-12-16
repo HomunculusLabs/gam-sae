@@ -78,7 +78,11 @@ struct Together {
     products: Vec<f32>,
 }
 
-fn together(support: ArrayView2<'_, u32>, codes: ArrayView2<'_, f32>, uses: &Uses) -> Vec<Together> {
+fn together(
+    support: ArrayView2<'_, u32>,
+    codes: ArrayView2<'_, f32>,
+    uses: &Uses,
+) -> Vec<Together> {
     let (active, blocks) = (support.ncols(), uses.starts.len() - 1);
     let b = codes.ncols() / active;
     let table = || (vec![0.0f64; blocks * b * b], vec![false; blocks]);

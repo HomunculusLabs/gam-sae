@@ -123,7 +123,12 @@ fn open_shard(path: &Path) -> Result<(Shard, usize), String> {
     let shape: Vec<usize> = header
         .split_once('(')
         .and_then(|(_, rest)| rest.split_once(')'))
-        .map(|(shape, _)| shape.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+        .map(|(shape, _)| {
+            shape
+                .split(',')
+                .filter_map(|n| n.trim().parse().ok())
+                .collect()
+        })
         .unwrap_or_default();
     let [rows, cols] = shape[..] else {
         return Err(format!("the array must have two axes: {header}"));
@@ -195,16 +200,16 @@ mod tests {
     use std::io::Write;
 
     fn write_npy(path: &Path, kind: &str, rows: usize, cols: usize, data: &[u8]) {
-        let mut header = format!(
-            "{{'descr': '{kind}', 'fortran_order': False, 'shape': ({rows}, {cols}), }}"
-        );
+        let mut header =
+            format!("{{'descr': '{kind}', 'fortran_order': False, 'shape': ({rows}, {cols}), }}");
         while (10 + header.len() + 1) % 64 != 0 {
             header.push(' ');
         }
         header.push('\n');
         let mut file = File::create(path).unwrap();
         file.write_all(b"\x93NUMPY\x01\x00").unwrap();
-        file.write_all(&(header.len() as u16).to_le_bytes()).unwrap();
+        file.write_all(&(header.len() as u16).to_le_bytes())
+            .unwrap();
         file.write_all(header.as_bytes()).unwrap();
         file.write_all(data).unwrap();
     }
@@ -229,7 +234,10 @@ mod tests {
             .iter()
             .flat_map(|v| v.to_le_bytes())
             .collect();
-        let halves: Vec<u8> = [0x3c00u16, 0xc000].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let halves: Vec<u8> = [0x3c00u16, 0xc000]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
         write_npy(&first, "<f4", 2, 2, &singles);
         write_npy(&second, "<f2", 1, 2, &halves);
         let rows = NpyShards::open(&[&first, &second]).unwrap();

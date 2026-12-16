@@ -165,7 +165,9 @@ fn moments(rows: &impl Rows) -> Result<(Array1<f32>, f64), String> {
 /// no more than a quarter of this process's memory.
 fn gram(atoms: ArrayView2<'_, f32>, uses: usize) -> Gram<'_> {
     let count = atoms.nrows();
-    let bytes = (count as u64).saturating_mul(count as u64).saturating_mul(4);
+    let bytes = (count as u64)
+        .saturating_mul(count as u64)
+        .saturating_mul(4);
     let memory = gam_runtime::resource::process_memory_availability().capacity_bytes();
     if uses < count || bytes > memory / 4 {
         return Gram::Computed(atoms);
@@ -208,7 +210,11 @@ fn code_rows(
     mut cross: Option<&mut Array2<f64>>,
 ) {
     let (n, width) = (rows.len(), rows.width());
-    let (count, b, active) = (dictionary.atoms.nrows(), dictionary.block_size, dictionary.active);
+    let (count, b, active) = (
+        dictionary.atoms.nrows(),
+        dictionary.block_size,
+        dictionary.active,
+    );
     let gram = gram(dictionary.atoms.view(), n * active * b);
     let pursuit = Pursuit {
         gram: &gram,
