@@ -51,6 +51,16 @@ def test_codes_rebuild_the_rows(
     np.testing.assert_allclose(model.reconstruct(X), X, atol=0.3)
 
 
+def test_a_block_of_circle_codes_is_a_ring_and_a_gaussian_is_not(
+    planted: tuple[np.ndarray, np.ndarray], model: gam_sae.Dictionary
+) -> None:
+    codes = model.encode(planted[0])
+    ring = gam_sae.shape_of(codes.values[codes.blocks == 0])
+    assert ring.name == "circle" and ring.is_ring
+    assert ring.ring_weight > 0.9 > ring.control_ring_weight
+    assert not gam_sae.shape_of(np.random.default_rng(0).standard_normal((200, 2))).is_ring
+
+
 def test_save_and_load(
     planted: tuple[np.ndarray, np.ndarray], model: gam_sae.Dictionary, tmp_path: Path
 ) -> None:
