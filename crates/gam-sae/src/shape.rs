@@ -38,7 +38,7 @@
 
 use faer::Side;
 use gam_linalg::faer_ndarray::{FaerCholesky, FaerEigh};
-use gam_linalg::utils::splitmix64;
+use gam_linalg::utils::{splitmix64, splitmix64_hash};
 use gam_math::probability::standard_normal_from_uniform_bits;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3, Axis, concatenate, s};
 use rayon::prelude::*;
@@ -116,7 +116,8 @@ pub fn shape_of(points: ArrayView2<'_, f64>, false_positive_rate: f64, seed: u64
         let margins = (0..draws)
             .into_par_iter()
             .map(|draw| {
-                let mut state = seed.wrapping_add((draw as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                // Hashed twice: states a fixed step apart would give every cloud the same numbers, shifted.
+                let mut state = splitmix64_hash(seed ^ splitmix64_hash(draw as u64));
                 let normal = gaussian(n, b, &mut state)?;
                 Ok(compare(normal.dot(&factor.t()).view())?.1)
             })

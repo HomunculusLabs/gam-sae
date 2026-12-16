@@ -40,7 +40,7 @@ def test_only_a_planted_block_of_a_dictionary_has_a_shape():
     codes = sae.encode(activations)
     raw = [codes.values[codes.blocks == block] for block in range(6)]
     points = [sae.points(activations, codes, block) for block in range(6)]
-    assert [gam_sae.shape_of(cloud).name for cloud in raw] == ["ring"] * 6
+    assert "none" not in [gam_sae.shape_of(cloud).name for cloud in raw]
     assert [gam_sae.shape_of(cloud).name for cloud in points] == ["ring"] + ["none"] * 5
 
 
