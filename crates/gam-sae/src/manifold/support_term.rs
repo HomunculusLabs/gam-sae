@@ -34,18 +34,6 @@ pub use fixed_point::{SaeSupportFixedPointReport, SaeSupportNewtonDisplacement};
 /// smallest shapes the lane admits.
 const RECONSTRUCT_ROW_CHUNK: usize = 64;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SaeSupportCoordinateFixedPointReport {
-    pub iterations: usize,
-    pub objective: f64,
-    pub coordinate_l2: f64,
-    pub coordinate_max_abs: f64,
-    pub max_recurrence_change: f64,
-    /// True only after two complete frozen-decoder coordinate cycles recur at
-    /// the raw coordinate stationarity point.
-    pub recurred: bool,
-}
-
 /// Reusable storage for ONE active `(row, slot)` evaluation (#2575).
 ///
 /// Every read-only pass over the active set — reconstruct, the raw KKT
@@ -3036,12 +3024,8 @@ impl SaeSupportSparseTerm {
 
     /// Evaluate one active `(row, slot)` pair into caller-owned storage.
     ///
-    /// The allocating counterpart this replaces (`evaluate_active`) built six
-    /// fresh arrays per call and was called once per active pair per pass —
-    /// `n·support_k` times per sweep (#2575). The evaluation itself is
-    /// unchanged: it delegates to [`Self::fill_active_eval`], which is the one
-    /// place that reads the evaluator and folds the decoder, so the row solve
-    /// and every read-only pass now share a single producer.
+    /// It delegates to [`Self::fill_active_eval`], the one place that reads the evaluator and
+    /// folds the decoder.
     fn fill_active(
         &self,
         row: usize,
@@ -3111,51 +3095,28 @@ impl SaeSupportSparseTerm {
         Ok(())
     }
 
-    /// Direct active-row reconstruction. No K-wide gate or basis row exists.
-    /// Rows are independent reads of shared state, so they decode in parallel.
-    ///
-    /// #2575: the per-row decode used to allocate a fresh `(P,)` row and six
-    /// arrays per active pair, and the whole `(N, P)` result was collected as a
-    /// `Vec` of owned rows before being copied into the output. Each rayon
-    /// worker now carries ONE scratch and ONE row accumulator across all the
-    /// rows it takes, and writes into its own disjoint slice of the output.
+    /// The fit of every row. Rows are independent reads of shared state, so they decode in
+    /// parallel, with one scratch per task (#2575).
     pub fn reconstruct(&self) -> Result<Array2<f64>, String> {
         let mut fitted = Array2::<f64>::zeros((self.n_obs(), self.output_dim));
-        self.reconstruct_into(&mut fitted)?;
-        Ok(fitted)
-    }
-
-    /// [`Self::reconstruct`] into a caller-owned buffer. This exists because
-    /// `solve_fixed_point` maintains ONE fitted matrix across its cycles
-    /// instead of decoding all `n x top_k` active pairs from scratch several
-    /// times per cycle — profiled at 97% of all frames on the #2502 lane, the
-    /// full-matrix decode WAS the fit's runtime, and both sweeps already know
-    /// exactly which rows they changed.
-    fn reconstruct_into(&self, fitted: &mut Array2<f64>) -> Result<(), String> {
-        if fitted.dim() != (self.n_obs(), self.output_dim) {
-            return Err(format!(
-                "SaeSupportSparseTerm::reconstruct_into: buffer {:?} != ({}, {})",
-                fitted.dim(),
-                self.n_obs(),
-                self.output_dim
-            ));
-        }
-        let output_dim = self.output_dim;
         fitted
             .axis_chunks_iter_mut(ndarray::Axis(0), RECONSTRUCT_ROW_CHUNK)
             .into_par_iter()
             .enumerate()
             .try_for_each(|(chunk, mut block)| -> Result<(), String> {
                 let mut scratch = ActiveAtomScratch::default();
-                let mut row_fitted = Array1::<f64>::zeros(output_dim);
-                let base = chunk * RECONSTRUCT_ROW_CHUNK;
-                for local in 0..block.nrows() {
-                    self.reconstruct_row_into(base + local, &mut scratch, &mut row_fitted)?;
-                    block.row_mut(local).assign(&row_fitted);
+                let mut row_fitted = Array1::<f64>::zeros(self.output_dim);
+                for (local, mut row) in block.outer_iter_mut().enumerate() {
+                    self.reconstruct_row_into(
+                        chunk * RECONSTRUCT_ROW_CHUNK + local,
+                        &mut scratch,
+                        &mut row_fitted,
+                    )?;
+                    row.assign(&row_fitted);
                 }
                 Ok(())
             })?;
-        Ok(())
+        Ok(fitted)
     }
 
     /// Raw response residual `target - fitted`, deliberately before any
@@ -3534,27 +3495,14 @@ impl SaeSupportSparseTerm {
         Ok(gram)
     }
 
-    /// `fitted` is the CALLER's decoded matrix and must be exact for the
-    /// current state at entry; the sweep keeps it exact through every decoder
-    /// update (it already maintained an internal copy incrementally — the
-    /// per-cycle `reconstruct()` here existed only to seed it, and was the
-    /// profiled majority of the whole fit).
+    /// Solve each atom's decoder given all the others, one after another.
     fn decoder_sweep(
         &mut self,
         target: ArrayView2<'_, f64>,
         lambda_smooth: &[f64],
-        fitted: &mut Array2<f64>,
-    ) -> Result<f64, String> {
+    ) -> Result<(), String> {
         self.validate_smoothing(lambda_smooth)?;
-        if fitted.dim() != (self.n_obs(), self.output_dim) {
-            return Err(format!(
-                "SaeSupportSparseTerm::decoder_sweep: fitted {:?} != ({}, {})",
-                fitted.dim(),
-                self.n_obs(),
-                self.output_dim
-            ));
-        }
-        let mut max_change = 0.0_f64;
+        let mut fitted = self.reconstruct()?;
         let classes = self.decoder_conflict_colors();
         // Parallel width of this sweep is the SIZE of a colour class, not the atom
         // count: atoms in one class are row-disjoint and solved together, but the
@@ -3577,12 +3525,11 @@ impl SaeSupportSparseTerm {
             // Atoms in one class are row-disjoint: solve in parallel against
             // the shared `fitted` snapshot (each atom reads only its own rows),
             // then apply the disjoint updates.
-            let fitted_snapshot: &Array2<f64> = fitted;
-            let solved: Vec<(usize, Array2<f64>, Array2<f64>, f64)> = class
+            let fitted_snapshot = &fitted;
+            let solved: Vec<(usize, Array2<f64>, Array2<f64>)> = class
                 .par_iter()
                 .map(|&atom_idx| -> Result<_, String> {
                     let m = self.atoms[atom_idx].basis_size();
-                    let old_decoder = self.atoms[atom_idx].decoder_coefficients();
                     // G ALONE. The penalty is applied inside
                     // `solve_penalized_normal_equations`, which never forms
                     // `G + lambda*S` -- assembling that sum is what made a
@@ -3668,17 +3615,12 @@ impl SaeSupportSparseTerm {
                         &rhs,
                         "SaeSupportSparseTerm::decoder_sweep",
                     )?;
-                    let mut atom_change = 0.0_f64;
-                    for (new, old) in decoder.iter().zip(old_decoder.iter()) {
-                        atom_change = atom_change.max((new - old).abs());
-                    }
                     let mut deltas = phi_rows.dot(&decoder);
                     deltas -= &decoded_rows;
-                    Ok((atom_idx, decoder, deltas, atom_change))
+                    Ok((atom_idx, decoder, deltas))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            for (atom_idx, decoder, deltas, atom_change) in solved {
-                max_change = max_change.max(atom_change);
+            for (atom_idx, decoder, deltas) in solved {
                 self.atoms[atom_idx].set_decoder_coefficients(decoder)?;
                 for (index, &(row, _slot)) in self.atom_rows[atom_idx].iter().enumerate() {
                     // Whole-row add rather than a scalar loop over outputs. The
@@ -3692,26 +3634,17 @@ impl SaeSupportSparseTerm {
                 }
             }
         }
-        Ok(max_change)
+        Ok(())
     }
 
-    /// One direct active-row Gauss-Newton coordinate sweep with manifold-aware
-    /// backtracking. Exact row snapshots provide rollback; inverse retractions
-    /// are never assumed.
-    /// When `fitted` is given, rows whose coordinates moved are re-decoded
-    /// into it after the sweep, so it leaves exact for the new state. The
-    /// refresh is an exact recompute of exactly the changed rows — no
-    /// incremental drift enters from the coordinate side — and in the
-    /// converged tail, where the per-row KKT skip leaves most rows untouched,
-    /// it costs a small fraction of the full-matrix decode it replaces.
+    /// One step of every row's coordinates on fixed decoders. Returns whether any row moved.
     fn coordinate_sweep(
         &mut self,
         target: ArrayView2<'_, f64>,
         ard_precisions: &[Vec<f64>],
         trust_radius: f64,
         stationarity_tolerance: f64,
-        fitted: Option<&mut Array2<f64>>,
-    ) -> Result<f64, String> {
+    ) -> Result<bool, String> {
         self.validate_ard(ard_precisions)?;
         if !(trust_radius.is_finite() && trust_radius > 0.0) {
             return Err(format!(
@@ -3731,7 +3664,7 @@ impl SaeSupportSparseTerm {
         // working set is ~18 allocations sized by the row's support shape, which
         // is identical for almost every row on this lane, so a worker allocates
         // once and reuses across every row it takes.
-        let row_results: Vec<Result<f64, String>> = coords_rows
+        let moved: Vec<Result<bool, String>> = coords_rows
             .par_iter_mut()
             .enumerate()
             .map_init(RowSolveScratch::default, |scratch, (row, coords_row)| {
@@ -3747,45 +3680,9 @@ impl SaeSupportSparseTerm {
             })
             .collect();
         self.assignment.restore_coords(coords_rows)?;
-        let mut max_change = 0.0_f64;
-        let mut row_changes = Vec::with_capacity(row_results.len());
-        for row_result in row_results {
-            let change = row_result?;
-            max_change = max_change.max(change);
-            row_changes.push(change);
-        }
-        if let Some(fitted) = fitted {
-            if fitted.dim() != (self.n_obs(), self.output_dim) {
-                return Err(format!(
-                    "SaeSupportSparseTerm::coordinate_sweep: fitted {:?} != ({}, {})",
-                    fitted.dim(),
-                    self.n_obs(),
-                    self.output_dim
-                ));
-            }
-            let output_dim = self.output_dim;
-            fitted
-                .axis_chunks_iter_mut(ndarray::Axis(0), RECONSTRUCT_ROW_CHUNK)
-                .into_par_iter()
-                .enumerate()
-                .try_for_each(|(chunk, mut block)| -> Result<(), String> {
-                    let mut scratch = ActiveAtomScratch::default();
-                    let mut row_fitted = Array1::<f64>::zeros(output_dim);
-                    let base = chunk * RECONSTRUCT_ROW_CHUNK;
-                    for local in 0..block.nrows() {
-                        // A row that took no step (skipped at its KKT
-                        // threshold, or every trial was rejected) decodes to
-                        // exactly what the buffer already holds.
-                        if row_changes[base + local] == 0.0 {
-                            continue;
-                        }
-                        self.reconstruct_row_into(base + local, &mut scratch, &mut row_fitted)?;
-                        block.row_mut(local).assign(&row_fitted);
-                    }
-                    Ok(())
-                })?;
-        }
-        Ok(max_change)
+        moved
+            .into_iter()
+            .try_fold(false, |any, moved| Ok(any | moved?))
     }
 
     /// Per-slot offset ranges into a row's compact coordinate block.
@@ -3800,12 +3697,8 @@ impl SaeSupportSparseTerm {
     }
 
     /// Fill one active slot's basis row, jet, decoded image, and coordinate
-    /// Jacobian into caller-owned buffers — the allocation-free counterpart of
-    /// [`Self::evaluate_active`] for the parallel row solve. The profiled
-    /// inner-cycle cost (98.6% of every core in `__memset`) was these buffers
-    /// being freshly zero-allocated for every slot of every line-search trial
-    /// of every row; the basis itself goes through the trait's
-    /// [`SaeBasisEvaluator::evaluate_into`].
+    /// Jacobian into caller-owned buffers: allocating them for every trial of every row was
+    /// once most of a fit's time.
     fn fill_active_eval(
         &self,
         row: usize,
@@ -3955,7 +3848,7 @@ impl SaeSupportSparseTerm {
     /// caller-held coordinate block. Semantically the serial sweep's row iteration.
     /// The trust-region model is the row's exact Hessian where every slot's retraction
     /// adds the step and that Hessian is positive definite, and the Gauss-Newton
-    /// majorizer otherwise.
+    /// majorizer otherwise. Returns whether the row moved.
     ///
     /// Storage-wise: the Gauss-Newton path allocates nothing. The scratch is the CALLER's, held
     /// per rayon worker and reused across every row that worker takes (#2575).
@@ -3977,8 +3870,7 @@ impl SaeSupportSparseTerm {
         ard_precisions: &[Vec<f64>],
         trust_radius: f64,
         stationarity_tolerance: f64,
-    ) -> Result<f64, String> {
-        let mut max_change = 0.0_f64;
+    ) -> Result<bool, String> {
         let q = coords_row.len();
         let p = self.output_dim;
         scratch.fit(self, row, q, p);
@@ -4075,7 +3967,7 @@ impl SaeSupportSparseTerm {
         // certificate); an absolute threshold left every near-converged
         // row re-solving its trust region on every cycle.
         if raw_gradient_max <= stationarity_tolerance * row_objective_scale {
-            return Ok(0.0);
+            return Ok(false);
         }
         // #2576: the Gauss-Newton gram drops the residual's second-jet term and clamps the
         // signed periodic ARD curvature, so a row whose residual does not vanish contracts
@@ -4160,11 +4052,11 @@ impl SaeSupportSparseTerm {
         // no-direction case; any positive value remains a valid descent
         // certificate regardless of magnitude.
         if directional == 0.0 {
-            return Ok(0.0);
+            return Ok(false);
         }
         old_coords.clear();
         old_coords.extend_from_slice(coords_row);
-        let mut accepted = None;
+        let mut moved = false;
         let mut best_step = 0.0_f64;
         let mut best_objective_delta = f64::INFINITY;
         let evaluation_ops = 1usize + p + q + dims.iter().map(|&(m, _)| m * p).sum::<usize>();
@@ -4290,7 +4182,7 @@ impl SaeSupportSparseTerm {
                 && trial_gradient_max
                     < raw_gradient_max - (raw_gradient_band + trial_gradient_band);
             if resolved_decrease || resolved_gradient_tie {
-                accepted = Some(step);
+                moved = true;
                 break;
             }
             // Past this rung the step's whole first-order change `step·rhsᵀδ` is within
@@ -4301,33 +4193,17 @@ impl SaeSupportSparseTerm {
             }
             step *= 0.5;
         }
-        match accepted {
-            Some(step) => {
-                for value in delta.iter() {
-                    max_change = max_change.max((step * value).abs());
-                }
-            }
-            None => {
-                self.assignment
-                    .project_row_coords(row, old_coords, coords_row)?;
-                // The search stops only at the rung whose whole first-order change
-                // `step·rhsᵀδ` is within the objective's own round-off resolution, so no
-                // trial at any smaller step could certify a decrease. Measured on the #2502
-                // REML lane (row 228530): a real gradient (raw KKT 31) whose descent is
-                // unresolvable at f64. Taking no step leaves the row's KKT high, so the
-                // outer certificate honestly refuses to certify; erroring instead would
-                // discard a whole fitted model over one unmeasurable row.
-                log::trace!(
-                    "coordinate row {row}: line search unmeasurable \
-                     (rhs_dot_delta={directional:.3e}, delta_max={delta_max:.3e}, \
-                     objective resolution {objective_resolution:.3e}, best_step={best_step:.3e}, \
-                     best_objective_delta={best_objective_delta:.3e}, \
-                     raw KKT max={raw_gradient_max:.3e}); taking no step"
-                );
-                return Ok(max_change);
-            }
+        if !moved {
+            self.assignment
+                .project_row_coords(row, old_coords, coords_row)?;
+            log::trace!(
+                "coordinate row {row}: no step shows (rhs_dot_delta={directional:.3e}, \
+                 delta_max={delta_max:.3e}, objective resolution {objective_resolution:.3e}, \
+                 best_step={best_step:.3e}, best_objective_delta={best_objective_delta:.3e}, \
+                 gradient={raw_gradient_max:.3e})"
+            );
         }
-        Ok(max_change)
+        Ok(moved)
     }
 
     /// One support slot's coordinate first-order optimality measure `P g` and its
@@ -4350,67 +4226,6 @@ impl SaeSupportSparseTerm {
                 .atom_gradient_tangent_projector(atom, point, gradient.view())?;
         let projected = projector.dot(gradient);
         Ok((projector, projected))
-    }
-
-    /// [`Self::raw_coordinate_stationarity`] off a caller-supplied residual —
-    /// the frozen-decoder certifier evaluates this every cycle, and the serial
-    /// row loop plus its own full-matrix decode was the profiled bulk of the
-    /// fallback certification stage.
-    fn raw_coordinate_stationarity_with_residual(
-        &self,
-        residual: &Array2<f64>,
-        ard_precisions: &[Vec<f64>],
-    ) -> Result<(f64, f64), String> {
-        self.validate_ard(ard_precisions)?;
-        if residual.dim() != (self.n_obs(), self.output_dim) {
-            return Err(format!(
-                "SaeSupportSparseTerm::raw_coordinate_stationarity_with_residual: residual {:?} != ({}, {})",
-                residual.dim(),
-                self.n_obs(),
-                self.output_dim
-            ));
-        }
-        let (coordinate_sq, coordinate_max) = (0..self.n_obs())
-            .into_par_iter()
-            .map_init(
-                ActiveAtomScratch::default,
-                |scratch, row| -> Result<(f64, f64), String> {
-                    let mut sq = 0.0_f64;
-                    let mut max = 0.0_f64;
-                    for slot in 0..self.assignment.support_indices(row).len() {
-                        let atom = self.assignment.support_indices(row)[slot] as usize;
-                        self.fill_active(row, slot, scratch)?;
-                        let periods = self.atom_ard_axis_periods(atom);
-                        let point = self.assignment.coords_for_slot(row, slot);
-                        let mut ambient_gradient = Array1::<f64>::zeros(scratch.jacobian.nrows());
-                        for axis in 0..scratch.jacobian.nrows() {
-                            let likelihood_gradient = scratch
-                                .jacobian
-                                .row(axis)
-                                .iter()
-                                .zip(residual.row(row).iter())
-                                .map(|(jet, error)| -jet * error)
-                                .sum::<f64>();
-                            ambient_gradient[axis] = likelihood_gradient
-                                + ArdAxisPrior::eval(
-                                    ard_precisions[atom][axis],
-                                    point[axis],
-                                    periods[axis],
-                                )
-                                .grad;
-                        }
-                        let (_, projected_gradient) =
-                            self.slot_feasible_gradient(atom, point, &ambient_gradient)?;
-                        for &gradient in projected_gradient.iter() {
-                            sq += gradient * gradient;
-                            max = max.max(gradient.abs());
-                        }
-                    }
-                    Ok((sq, max))
-                },
-            )
-            .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0 + b.0, a.1.max(b.1))))?;
-        Ok((coordinate_sq.sqrt(), coordinate_max))
     }
 
     /// The prior energy of one row's coordinates.
@@ -4440,47 +4255,22 @@ impl SaeSupportSparseTerm {
             .collect()
     }
 
-    fn frozen_decoder_coordinate_objective_with_residual(
-        &self,
-        residual: &Array2<f64>,
-        ard_precisions: &[Vec<f64>],
-    ) -> Result<f64, String> {
-        let objective = self
-            .row_objectives(residual, ard_precisions)
-            .iter()
-            .sum::<f64>();
-        if objective.is_finite() {
-            Ok(objective)
-        } else {
-            Err("SaeSupportSparseTerm::frozen_decoder_coordinate_objective is non-finite".into())
-        }
-    }
-
-    /// Frozen-decoder OOS coordinate solve over active supports only.
+    /// Solve these rows' coordinates on fixed decoders, and return the number of sweeps.
     ///
-    /// It sweeps until the certificate holds on two consecutive sweeps, with no
-    /// iteration budget (#2469, SPEC rule 23). It refuses only when no later sweep
-    /// can meet the certificate: once the objective has recurred, a sweep that moves
-    /// no coordinate while the raw coordinate KKT still exceeds its bar. With the
-    /// decoder frozen the sweep is deterministic, so a motionless sweep reproduces
-    /// itself forever.
+    /// No row depends on another, so the sweeps go on until none moves. A row rests when its
+    /// gradient is within `tolerance` of its own scale, or when no step changes its objective
+    /// or its gradient by more than their rounding. Every step makes such a change and the
+    /// objective is bounded below, so the sweeps end without a budget (#2469, SPEC rule 23).
     ///
-    /// Termination needs no budget either. A row step is accepted only on a resolved
-    /// change. Either its row objective falls by more than its rounding band, which is at
-    /// least `γ` because a row objective's scale is at least one. Or the objective ties
-    /// inside that band while the row's gradient falls by more than its gradients' rounding
-    /// bands. The objective is bounded below, and a floating-point gradient cannot keep
-    /// falling by resolved amounts, so only finitely many steps are ever accepted.
-    ///
-    /// The solve runs in units of the target's root mean square, because its certificates
-    /// are relative to objectives of order one.
+    /// The solve runs in units of the target's root mean square, because the tolerance is
+    /// relative to objectives of order one.
     pub fn solve_coordinates_fixed_decoder(
         &mut self,
         target: ArrayView2<'_, f64>,
         ard_precisions: &[Vec<f64>],
         tolerance: f64,
         trust_radius: f64,
-    ) -> Result<SaeSupportCoordinateFixedPointReport, String> {
+    ) -> Result<usize, String> {
         let energy = target.iter().map(|value| value * value).sum::<f64>() / target.len() as f64;
         if !(energy.is_finite() && energy > 0.0) {
             return self.solve_coordinates_near_unit_scale(
@@ -4500,7 +4290,7 @@ impl SaeSupportSparseTerm {
             .iter()
             .map(|axes| axes.iter().map(|alpha| alpha / energy).collect())
             .collect::<Vec<Vec<f64>>>();
-        let report = self.solve_coordinates_near_unit_scale(
+        let sweeps = self.solve_coordinates_near_unit_scale(
             (&target / energy.sqrt()).view(),
             &precisions,
             tolerance,
@@ -4509,12 +4299,7 @@ impl SaeSupportSparseTerm {
         for (atom, decoder) in self.atoms.iter_mut().zip(decoders) {
             atom.set_decoder_coefficients(decoder)?;
         }
-        report.map(|report| SaeSupportCoordinateFixedPointReport {
-            objective: report.objective * energy,
-            coordinate_l2: report.coordinate_l2 * energy,
-            coordinate_max_abs: report.coordinate_max_abs * energy,
-            ..report
-        })
+        sweeps
     }
 
     fn solve_coordinates_near_unit_scale(
@@ -4523,7 +4308,7 @@ impl SaeSupportSparseTerm {
         ard_precisions: &[Vec<f64>],
         tolerance: f64,
         trust_radius: f64,
-    ) -> Result<SaeSupportCoordinateFixedPointReport, String> {
+    ) -> Result<usize, String> {
         if target.dim() != (self.n_obs(), self.output_dim) {
             return Err(format!(
                 "SaeSupportSparseTerm::solve_coordinates_fixed_decoder: target {:?} != ({}, {})",
@@ -4532,82 +4317,12 @@ impl SaeSupportSparseTerm {
                 self.output_dim
             ));
         }
-        if !(tolerance.is_finite() && tolerance > 0.0) {
-            return Err("SaeSupportSparseTerm::solve_coordinates_fixed_decoder requires a finite positive tolerance".into());
+        let mut sweeps = 1;
+        while self.coordinate_sweep(target, ard_precisions, trust_radius, tolerance)? {
+            sweeps += 1;
         }
-        let mut previous_candidate = false;
-        let mut last_objective: Option<f64> = None;
-        // Sweeps 1, 2, 4, ... and the motionless sweep, reported with a refusal: a slow
-        // linear rate and a row that stopped moving leave different trajectories in the
-        // raw coordinate KKT, the objective and the largest coordinate move (#2576, #2023).
-        let mut trajectory: Vec<(usize, f64, f64, f64)> = Vec::new();
-        // Decoders are frozen here, so the coordinate sweep's per-changed-row
-        // refresh is the ONLY thing that moves the decode: the maintained
-        // matrix stays exact (each changed row is recomputed from state, not
-        // incremented), and no drift re-verification is needed to certify.
-        let mut fitted_state = self.reconstruct()?;
-        let mut iteration = 0usize;
-        loop {
-            iteration += 1;
-            let max_change = self.coordinate_sweep(
-                target,
-                ard_precisions,
-                trust_radius,
-                tolerance,
-                Some(&mut fitted_state),
-            )?;
-            let residual = &target - &fitted_state;
-            let (coordinate_l2, coordinate_max_abs) =
-                self.raw_coordinate_stationarity_with_residual(&residual, ard_precisions)?;
-            // Same scale-invariant certificate as solve_fixed_point: the raw
-            // coordinate KKT sums data gradients over the full output width,
-            // so it is certified relative to max(1, |objective|).
-            let objective =
-                self.frozen_decoder_coordinate_objective_with_residual(&residual, ard_precisions)?;
-            let kkt_scale = objective.abs().max(1.0);
-            let objective_recurred = last_objective
-                .map(|previous: f64| (objective - previous).abs() <= tolerance * kkt_scale)
-                .unwrap_or(false);
-            last_objective = Some(objective);
-            let candidate = objective_recurred && coordinate_max_abs <= tolerance * kkt_scale;
-            if candidate && previous_candidate {
-                return Ok(SaeSupportCoordinateFixedPointReport {
-                    iterations: iteration,
-                    objective,
-                    coordinate_l2,
-                    coordinate_max_abs,
-                    max_recurrence_change: max_change,
-                    recurred: true,
-                });
-            }
-            // No coordinate moved, so the next sweep starts from this sweep's state, takes
-            // the same decisions and again moves nothing: the KKT limb that failed here
-            // fails at every later sweep.
-            let stalled = max_change == 0.0
-                && objective_recurred
-                && coordinate_max_abs > tolerance * kkt_scale;
-            if iteration.is_power_of_two() || stalled {
-                trajectory.push((iteration, coordinate_max_abs, objective, max_change));
-            }
-            if stalled {
-                let trajectory = trajectory
-                    .iter()
-                    .map(|(sweep, kkt, sweep_objective, change)| {
-                        format!(
-                            "{sweep}: KKT {kkt:.3e}, objective {sweep_objective:.9e}, max change {change:.3e}"
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                return Err(format!(
-                    "SaeSupportSparseTerm::solve_coordinates_fixed_decoder stalled at sweep {iteration}: no coordinate moved while the raw coordinate KKT max={coordinate_max_abs:.6e} exceeded tolerance {tolerance:.6e} relative to objective {objective:.6e} ({:.6e}); sweeps [{trajectory}]",
-                    coordinate_max_abs / kkt_scale
-                ));
-            }
-            previous_candidate = candidate;
-        }
+        Ok(sweeps)
     }
-
 }
 
 #[cfg(test)]

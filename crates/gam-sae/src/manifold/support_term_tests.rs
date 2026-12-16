@@ -305,23 +305,21 @@ fn atom(
     .with_basis_second_jet(evaluator)
 }
 
-/// #2469: a frozen-decoder sweep that moves no coordinate while the certificate fails
-/// repeats forever, so the solve refuses instead of sweeping on. One row on a linear
-/// chart with slope `1.6e-8` sits at `t = 0` against target `1.3`, with no prior. Its
-/// gradient, `1.3 · 1.6e-8 ≈ 2.1e-8`, is above the certificate's bar
-/// `tol · max(1, |f|) = tol` (|f| = 0.845, tol ≈ 1.49e-8) and at or below the row skip's
-/// `tol · (1 + |f|)`, so every sweep skips the row and the second sweep proves the stall.
+/// A steep line whose two outputs pull the coordinate in opposite directions. What is left of
+/// the gradient, about `1e8 · 1e-15`, is above the tolerance but below the rounding of the two
+/// terms it is the difference of, so no step can be shown to help. Such a row is as solved as it
+/// can be. It must not turn into an error, which would take every other row of the call with it.
 #[test]
-fn frozen_decoder_solve_refuses_a_motionless_sweep_2469() {
+fn frozen_decoder_solve_keeps_a_row_no_step_can_improve_2469() {
     let evaluator: Arc<dyn SaeBasisSecondJet> =
         Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
     let atoms = vec![atom(
-        "motionless-line",
+        "steep-line",
         SaeAtomBasisKind::Linear,
         1,
         evaluator,
         &[0.0],
-        array![[0.0], [1.6e-8]],
+        array![[0.0, 0.0], [1.0e8, 1.0e8]],
     )];
     let state = SaeAssignmentState::from_topk_support_heterogeneous(
         1,
@@ -334,16 +332,15 @@ fn frozen_decoder_solve_refuses_a_motionless_sweep_2469() {
     )
     .expect("state");
     let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let target = array![[1.3_f64]];
-    let ard = vec![vec![0.0_f64]];
+    let target = array![[1.0_f64, -1.0 + 1.0e-15]];
     let tolerance = term.fixed_point_tolerance();
-    let error = term
-        .solve_coordinates_fixed_decoder(target.view(), &ard, tolerance, 1.0)
-        .expect_err("a row the sweep never moves cannot certify");
-    assert!(
-        error.contains("stalled at sweep 2"),
-        "the second motionless sweep proves the stall; got: {error}"
-    );
+    let gradient = 1.0e8 * (target[[0, 0]] + target[[0, 1]]);
+    assert!(gradient > 2.0 * tolerance, "the row must miss the tolerance; gradient {gradient:.3e}");
+    let sweeps = term
+        .solve_coordinates_fixed_decoder(target.view(), &[vec![0.0]], tolerance, 1.0)
+        .expect("a row at the limit of its rounding is solved");
+    assert_eq!(sweeps, 1);
+    assert_eq!(term.assignment.coords_row(0), [0.0]);
 }
 
 /// #2469 (SPEC rule 23): the frozen-decoder solve has no sweep budget. One row on a
@@ -377,15 +374,13 @@ fn frozen_decoder_solve_certifies_a_slow_row_past_256_sweeps_2469() {
     let target = array![[4.0_f64]];
     let ard = vec![vec![1.0e-6_f64]];
     let tolerance = term.fixed_point_tolerance();
-    let report = term
+    let sweeps = term
         .solve_coordinates_fixed_decoder(target.view(), &ard, tolerance, 1.0e-2)
-        .expect("a row that crawls without stalling must certify");
-    assert!(report.recurred, "the solve returns only a recurred state");
+        .expect("a slow row is solved");
     assert!(
-        report.iterations > 256,
+        sweeps > 256,
         "a row limited to 1e-2 per sweep needs over 400 sweeps to reach t near 4; \
-         certified at sweep {}",
-        report.iterations
+         stopped after {sweeps}"
     );
 }
 
@@ -1355,10 +1350,10 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
     let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
     let ard = vec![vec![0.0_f64; 3]];
     let tolerance = term.fixed_point_tolerance();
-    let report = term
+    let sweeps = term
         .solve_coordinates_fixed_decoder(target.view(), &ard, tolerance, 0.25)
         .expect("a Riemannian stationary sphere row certifies");
-    assert!(report.recurred, "the solve returns only a recurred state");
+    assert_eq!(sweeps, 1);
     for row in 0..n {
         assert_eq!(
             term.assignment.coords_row(row),
@@ -1368,13 +1363,6 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
     }
 
     let residual = term.raw_residual(target.view()).expect("residual");
-    let kkt_scale = report.objective.abs().max(1.0);
-    assert!(
-        report.coordinate_max_abs <= tolerance * kkt_scale,
-        "tangent coordinate KKT {:.3e} > {:.3e}",
-        report.coordinate_max_abs,
-        tolerance * kkt_scale
-    );
     // The fixture must exercise the constrained case: the certified row keeps a
     // residual whose ambient gradient is its normal multiplier, far above tolerance.
     let solved = Array2::from_shape_fn((n, 3), |(row, axis)| term.assignment.coords_row(row)[axis]);
@@ -1409,7 +1397,7 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
             .map(|(g, u)| (g - normal * u).abs())
             .fold(0.0_f64, f64::max);
         assert!(
-            tangent <= tolerance * kkt_scale,
+            tangent <= tolerance,
             "row {row}: tangent gradient {tangent:.3e} above tolerance"
         );
         ambient_max = gradient
@@ -1417,7 +1405,7 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
             .fold(ambient_max, |max, value| max.max(value.abs()));
     }
     assert!(
-        ambient_max > 1.0e3 * tolerance * kkt_scale,
+        ambient_max > 1.0e3 * tolerance,
         "row {stationary_row} is not a constrained stationary point with a residual (ambient KKT {ambient_max:.3e})"
     );
 }

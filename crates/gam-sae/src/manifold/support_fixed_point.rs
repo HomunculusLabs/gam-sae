@@ -105,9 +105,8 @@ impl SaeSupportSparseTerm {
         let mut iterations = 0;
         loop {
             iterations += 1;
-            let mut fitted = self.reconstruct()?;
-            self.decoder_sweep(target, lambda_smooth, &mut fitted)?;
-            self.coordinate_sweep(target, ard_precisions, trust_radius, tolerance, None)?;
+            self.decoder_sweep(target, lambda_smooth)?;
+            self.coordinate_sweep(target, ard_precisions, trust_radius, tolerance)?;
             self.profile_periodic_phase_origins(ard_precisions)?;
             self.profile_linear_affine_gauges(lambda_smooth, ard_precisions)?;
             self.profile_euclidean_patch_affine_gauges(lambda_smooth, ard_precisions)?;
@@ -242,11 +241,8 @@ impl SaeSupportSparseTerm {
     /// Infinite where the step leaves nothing that can be evaluated.
     fn try_step(&mut self, problem: &Problem<'_>, state: &State, step: &SaeArrowVector) -> f64 {
         self.move_from(state, step, -1.0)
-            .and_then(|()| self.reconstruct())
-            .and_then(|mut fitted| {
-                self.decoder_sweep(problem.target, problem.lambda_smooth, &mut fitted)
-            })
-            .and_then(|_| self.objective(problem))
+            .and_then(|()| self.decoder_sweep(problem.target, problem.lambda_smooth))
+            .and_then(|()| self.objective(problem))
             .unwrap_or_else(|error| {
                 log::debug!("support Newton step: {error}");
                 f64::INFINITY
@@ -297,15 +293,13 @@ impl SaeSupportSparseTerm {
         };
         let mut offered =
             self.reroute_fixed_decoder_ard(problem.target, k, 0, problem.ard_precisions)?;
-        // The router places a row on a grid. A solve that stops early is still an offer.
-        if let Err(error) = offered.solve_coordinates_near_unit_scale(
+        // The router places a row on a grid.
+        offered.solve_coordinates_near_unit_scale(
             problem.target,
             problem.ard_precisions,
             problem.tolerance,
             problem.trust_radius,
-        ) {
-            log::debug!("support offer: {error}");
-        }
+        )?;
         let resolution = self.objective_descent_resolution(objective);
         let kept = self.row_objectives(&self.raw_residual(problem.target)?, problem.ard_precisions);
         let new =
