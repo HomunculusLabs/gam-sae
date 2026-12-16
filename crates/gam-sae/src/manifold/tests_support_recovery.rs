@@ -224,31 +224,34 @@ fn support_fit_is_the_same_in_any_units() {
     cases.finish();
 }
 
-/// The dense tests' two whitened circles on opposite column parities, at their bars: positive
-/// explained variance and one atom's decoder energy on each parity (#2027).
+/// The dense tests' two whitened circles on opposite column parities (#2027). Each atom must
+/// hold one of them: over four fifths of its decoder energy on that circle's columns. The dense
+/// tests asked only for more than half, which two mixtures of both circles pass.
 ///
-/// The second circle turns at twice the first one's rate, so one atom with two harmonics can
-/// draw both; [`support_term_recovers_two_independent_circles`] has no such shortcut.
+/// The second circle turns at twice the first one's rate. The criterion tells the two apart all
+/// the same, so a fit must also score within one unit of log evidence of the fit that starts
+/// from the planted phases.
 #[test]
 fn support_term_separates_the_two_whitened_circles() {
     let mut cases = Cases::default();
     for (n, p) in [(96usize, 16usize), (120, 96)] {
         let z = two_circle_whitened_target(n, p, 0.05);
+        let mut planted = f64::NEG_INFINITY;
         let compared = fit(z.view(), "periodic", 1, 1, 0).and_then(|one| {
             let first = Array1::from_shape_fn(n, |row| row as f64 / n as f64);
             let second = first.mapv(|turn| (2.0 * turn + 0.37 / n as f64).fract());
             let truth = fit_from(z.view(), &[first, second])?;
             let fitted = truth.term.reconstruct()?;
             let centered = &z - &z.mean_axis(ndarray::Axis(0)).ok_or("no rows")?;
+            planted = truth.criterion.value();
             Ok((
                 true,
                 format!(
                     "one atom: ev={:.4} criterion={:.3}; started from the truth: ev={:.4} \
-                     criterion={:.3} even-column energy={:.3?}",
+                     criterion={planted:.3} even-column energy={:.3?}",
                     global_ev(z.view(), one.fitted.view()),
                     one.outer.criterion.value(),
                     global_ev(centered.view(), fitted.view()),
-                    truth.criterion.value(),
                     even_energy(&truth.term),
                 ),
             ))
@@ -260,10 +263,12 @@ fn support_term_separates_the_two_whitened_circles() {
                 fit(z.view(), "periodic", 2, 2, seed).map(|fit| {
                     let ev = global_ev(z.view(), fit.fitted.view());
                     let even = even_energy(&fit.outer.term);
-                    let apart = even.len() == 2 && (even[0] - 0.5) * (even[1] - 0.5) < 0.0;
+                    let most = even.iter().copied().fold(0.0, f64::max);
+                    let least = even.iter().copied().fold(1.0, f64::min);
+                    let apart = even.len() == 2 && most > 0.8 && least < 0.2;
                     let criterion = fit.outer.criterion.value();
                     (
-                        ev > 0.20 && apart,
+                        apart && criterion < planted + 1.0,
                         format!(
                             "ev={ev:.4} criterion={criterion:.3} even-column energy={even:.3?}"
                         ),
