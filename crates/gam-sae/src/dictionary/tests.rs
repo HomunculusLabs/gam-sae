@@ -94,28 +94,37 @@ fn a_planted_dictionary_is_found() {
     assert!(found >= 44, "found {found} of 48 atoms");
 }
 
+/// Planes that share rows, and planes of which a row holds one: there nothing overlaps,
+/// so a fit can only go wrong in which atoms it puts together.
 #[test]
 fn planted_subspaces_are_found() {
-    let (truth, rows) = planted(6000, 32, 24, 2, 2, 0.01);
-    let fitted = fit(&rows.view(), &config(24, 2, 2)).unwrap();
-    assert!(
-        fitted.explained_variance() > 0.97,
-        "{}",
-        fitted.explained_variance()
-    );
-    // Two planes agree when the squared overlaps of their bases sum to two.
-    let overlaps = truth.atoms.dot(&fitted.dictionary.atoms.t());
-    let found = overlaps
-        .exact_chunks((2, 48))
-        .into_iter()
-        .filter(|plane| {
-            plane
-                .exact_chunks((2, 2))
+    for (rows, width, blocks, active, enough) in [(6000, 32, 24, 2, 22), (600, 8, 4, 1, 4)] {
+        let (truth, rows) = planted(rows, width, blocks, 2, active, 0.01);
+        for seed in 0..4 {
+            let config = DictionaryConfig {
+                seed,
+                ..config(blocks, 2, active)
+            };
+            let fitted = fit(&rows.view(), &config).unwrap();
+            // Two planes agree when the squared overlaps of their bases sum to two.
+            let overlaps = truth.atoms.dot(&fitted.dictionary.atoms.t());
+            let found = overlaps
+                .exact_chunks((2, 2 * blocks))
                 .into_iter()
-                .any(|pair| pair.iter().map(|v| v * v).sum::<f32>() > 1.98)
-        })
-        .count();
-    assert!(found >= 22, "found {found} of 24 planes");
+                .filter(|plane| {
+                    plane
+                        .exact_chunks((2, 2))
+                        .into_iter()
+                        .any(|pair| pair.iter().map(|v| v * v).sum::<f32>() > 1.98)
+                })
+                .count();
+            let explained = fitted.explained_variance();
+            assert!(
+                explained > 0.97 && found >= enough,
+                "seed {seed}: explained {explained}, found {found} of {blocks} planes"
+            );
+        }
+    }
 }
 
 #[test]
