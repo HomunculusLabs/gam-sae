@@ -95,6 +95,37 @@ fn a_filled_disc_and_heavy_tails_are_no_shape() {
     }
 }
 
+#[test]
+fn the_nodes_have_the_moments_of_their_law() {
+    let moment = |law: Law, spacing: &[f64], axis: usize, power: i32| {
+        let (nodes, log_weights, coarse) = law.nodes(spacing, 1 << 20);
+        assert!(!coarse && (log_weights.iter().map(|w| w.exp()).sum::<f64>() - 1.0).abs() < 1e-9);
+        (0..nodes.nrows()).map(|i| log_weights[i].exp() * nodes[[i, axis]].powi(power)).sum::<f64>()
+    };
+    // The first axis of a disc or a ball, also when the others are too short to be resolved.
+    for spacing in [[0.02, 0.02, 0.1], [0.02, 1.0, 1.0]] {
+        for (law, q, square, fourth) in [
+            (Law::Ball, 1, 1.0 / 3.0, 1.0 / 5.0),
+            (Law::Ball, 2, 1.0 / 4.0, 1.0 / 8.0),
+            (Law::Ball, 3, 1.0 / 5.0, 3.0 / 35.0),
+            (Law::Sphere, 2, 1.0 / 2.0, 3.0 / 8.0),
+            (Law::Sphere, 3, 1.0 / 3.0, 1.0 / 5.0),
+        ] {
+            assert!((moment(law, &spacing[..q], 1, 2) - square).abs() < 1e-3, "{law:?} {q} {spacing:?}");
+            assert!((moment(law, &spacing[..q], 1, 4) - fourth).abs() < 1e-3, "{law:?} {q} {spacing:?}");
+        }
+    }
+    assert!((moment(Law::Exponential, &[0.02], 1, 1) - 1.0).abs() < 0.02);
+}
+
+#[test]
+fn a_line_stands_out_from_a_flat_disc() {
+    // The shadow of a disc on a line is a half circle. Uniform points are 0.03 nats each away from that.
+    let shape = shape_of(planted(ShapeKind::Line, 1000, 2, 0.1, 7).view(), RATE, 0).unwrap();
+    assert_eq!(shape.kind, ShapeKind::Line);
+    assert!(shape.gain > 0.015, "{shape:?}");
+}
+
 /// The code of the strongest of `total` random planes for each row, as a dictionary gives it.
 fn strongest_plane(rows: &Array2<f32>, atoms: &Array2<f32>) -> (Array2<u32>, ndarray::Array3<f32>) {
     let codes = rows.dot(&atoms.t());

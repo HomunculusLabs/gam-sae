@@ -309,31 +309,38 @@ impl Law {
         let mut widen = 1.0;
         loop {
             let step: Vec<f64> = spacing.iter().map(|h| h * widen).collect();
-            let points: Vec<Vec<f64>> = match (self, q) {
+            // Each node with its share of the law, up to a common factor.
+            let nodes: Vec<(Vec<f64>, f64)> = match (self, q) {
                 (Self::Exponential, _) => {
                     let reach = (limit as f64).ln() + 5.0;
                     let count = (reach / step[0]).ceil() as usize;
-                    (0..=count).map(|i| vec![reach * i as f64 / count as f64]).collect()
+                    (0..=count).map(|i| reach * i as f64 / count as f64).map(|u| (vec![u], (-u).exp())).collect()
                 }
                 (Self::Ball, _) => {
-                    let counts: Vec<usize> = step.iter().map(|h| (2.0 / h).ceil().max(2.0) as usize).collect();
-                    (0..counts.iter().product())
-                        .map(|mut index| {
-                            counts
-                                .iter()
-                                .map(|&count| {
-                                    let place = index % count;
-                                    index /= count;
-                                    (2 * place + 1) as f64 / count as f64 - 1.0
+                    // Cut the ball into chords, one axis after the other. A chord weighs as much as it is long, so the
+                    // shadow of the ball on its first axes is right even where the last ones are too short to see.
+                    let mut nodes = vec![(Vec::new(), 1.0)];
+                    for h in &step {
+                        nodes = nodes
+                            .into_iter()
+                            .flat_map(|(u, share): (Vec<f64>, f64)| {
+                                let half = (1.0 - u.iter().map(|v| v * v).sum::<f64>()).sqrt();
+                                let count = (2.0 * half / h).ceil().max(2.0) as usize;
+                                (0..count).map(move |i| {
+                                    let place = half * ((2 * i + 1) as f64 / count as f64 - 1.0);
+                                    ([u.as_slice(), &[place]].concat(), share * half / count as f64)
                                 })
-                                .collect::<Vec<f64>>()
-                        })
-                        .filter(|u| u.iter().map(|v| v * v).sum::<f64>() <= 1.0)
-                        .collect()
+                            })
+                            .collect();
+                    }
+                    nodes
                 }
                 (Self::Sphere, 2) => {
                     let count = (TAU / step[0]).ceil().max(5.0) as usize;
-                    (0..count).map(|i| (TAU * i as f64 / count as f64).sin_cos()).map(|(y, x)| vec![x, y]).collect()
+                    (0..count)
+                        .map(|i| (TAU * i as f64 / count as f64).sin_cos())
+                        .map(|(y, x)| (vec![x, y], 1.0))
+                        .collect()
                 }
                 (Self::Sphere, _) => {
                     // The Fibonacci lattice: equal areas along a spiral that turns by the golden angle.
@@ -344,22 +351,22 @@ impl Law {
                             let height = 1.0 - (2 * i + 1) as f64 / count as f64;
                             let (y, x) = (turn * (i as f64 + 0.5)).sin_cos();
                             let radius = (1.0 - height * height).sqrt();
-                            vec![radius * x, radius * y, height]
+                            (vec![radius * x, radius * y, height], 1.0)
                         })
                         .collect()
                 }
             };
-            if points.len() > limit.max(64) {
+            if nodes.len() > limit.max(64) {
                 widen *= 1.25;
                 continue;
             }
-            let mut nodes = Array2::ones((points.len(), q + 1));
-            for (mut node, u) in nodes.rows_mut().into_iter().zip(&points) {
-                node.slice_mut(s![1..]).assign(&ArrayView1::from(u));
-            }
-            let density = |u: &Vec<f64>| if self == Self::Exponential { -u[0] } else { 0.0 };
-            let total = points.iter().map(|u| density(u).exp()).sum::<f64>().ln();
-            return (nodes, points.iter().map(|u| density(u) - total).collect(), widen > 1.0);
+            let total: f64 = nodes.iter().map(|(_, share)| share).sum();
+            let places = nodes.iter().flat_map(|(u, _)| std::iter::once(1.0).chain(u.iter().copied()));
+            return (
+                Array1::from_iter(places).into_shape_with_order((nodes.len(), q + 1)).expect("q + 1 numbers a node"),
+                nodes.iter().map(|(_, share)| (share / total).ln()).collect(),
+                widen > 1.0,
+            );
         }
     }
 }
