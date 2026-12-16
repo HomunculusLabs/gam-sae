@@ -64,6 +64,30 @@ def names(draw, rows, draws, salt):
     return found
 
 
+def codes_of_noise(active, dictionaries):
+    """Shapes in the codes of 64 random planes, `active` for each row of Gaussian noise.
+
+    The noise has 32 columns whose variances fall as 1/k. Returns the names for the codes as
+    they are, those for `Dictionary.points`, and the mean number of rows per plane.
+    """
+    raw, cleared, rows = Counter(), Counter(), []
+    for seed in range(dictionaries):
+        rng = np.random.default_rng([active, seed])
+        planes = np.linalg.qr(rng.normal(size=(64, 32, 2)))[0]
+        decoder = planes.transpose(0, 2, 1).reshape(128, 32).astype(np.float32)
+        sae = gam_sae.Dictionary(decoder, np.zeros(32, np.float32), 2, 2 * active, 0.0)
+        noise = rng.normal(size=(32000 // active, 32)) / np.sqrt(np.arange(1, 33))
+        codes = sae.encode(noise)
+        for block in range(64):
+            shown = codes.values[codes.blocks == block]
+            if len(shown) < 100:
+                continue
+            rows.append(len(shown))
+            for found, points in ((raw, shown), (cleared, sae.points(noise, codes, block))):
+                found[gam_sae.shape_of(points, false_positive_rate=RATE, seed=seed).name] += 1
+    return raw, cleared, int(np.mean(rows))
+
+
 def report(what, rows, found, right):
     total = sum(found.values())
     others = {name: count for name, count in found.most_common() if name != right}
@@ -75,6 +99,10 @@ if __name__ == "__main__":
     for salt, (what, draw) in enumerate(NONE.items()):
         for rows in (100, 500):
             report(what, rows, names(draw, rows, empty, salt), "none")
+    for active in (1, 4):
+        raw, cleared, rows = codes_of_noise(active, max(1, empty // 64))
+        report(f"noise, {active} of 64 planes, raw", rows, raw, "none")
+        report(f"noise, {active} of 64 planes, points", rows, cleared, "none")
     for salt, (what, draw) in enumerate(SHAPES.items(), len(NONE)):
         for noise in (0.1, 0.2, 0.3, 0.5):
 

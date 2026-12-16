@@ -463,7 +463,7 @@ fn hidden_law(points: ArrayView2<'_, f64>, moments: &Moments, law: Law, q: usize
     let (along, across) = moments.variances.split_at(q);
     // Start with a tenth of the shape's own variance as noise, or with what its axes leave over.
     let inside = 0.1 * along.iter().sum::<f64>() / q as f64;
-    let mut noise = inside.max(across.iter().sum::<f64>() / across.len().max(1) as f64);
+    let noise = inside.max(across.iter().sum::<f64>() / across.len().max(1) as f64);
     // Row 0 is c, the others are the columns of A.
     let mut map = Array2::<f64>::zeros((q + 1, b));
     map.row_mut(0).assign(&moments.mean);
@@ -587,7 +587,7 @@ fn e_step(
     carried: ArrayView2<'_, f64>,
     elsewhere: Option<&Array1<f64>>,
 ) -> Pass {
-    let (n, b) = points.dim();
+    let b = points.ncols();
     let (m, width) = (centres.nrows(), carried.ncols());
     let centres: Vec<f64> = centres.iter().copied().collect();
     let front = 0.5 * b as f64 * (TAU * noise).ln();
