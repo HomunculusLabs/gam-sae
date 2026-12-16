@@ -1,4 +1,4 @@
-//! Direct support-sparse cold starts for overcomplete hard-TopK SAE fits.
+//! Direct support-sparse cold starts for hard-TopK SAE fits.
 //!
 //! The dense seed's `K×N×D` PCA tensor and `N×K` routing matrix are not valid
 //! representations when only `s = top_k` atoms exist in each row's local
@@ -9,7 +9,7 @@
 use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
 use crate::front_door::{SaeFitAdmission, SaeFitLane};
 use gam_linalg::utils::splitmix64_hash;
-use ndarray::{Array2, Array3, ArrayView2, s};
+use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, s};
 use rayon::prelude::*;
 
 use super::{
@@ -60,34 +60,32 @@ struct RankedAtom {
     score: f64,
 }
 
-/// Bounded-work CountSketch projection. At small P each coordinate appears in
-/// the cyclic hash permutation; at large P eight deterministic samples keep
-/// routing cost independent of the ambient output width.
-pub(super) fn projection(row: &[f64], atom: usize, axis: usize, random_state: u64) -> f64 {
+/// A seeded random projection of one row, over at most eight columns so that routing cost
+/// does not grow with the output width. The columns are distinct and the weights real, so no
+/// projection cancels identically.
+fn projection(row: ArrayView1<'_, f64>, atom: usize, axis: usize, random_state: u64) -> f64 {
     let width = row.len();
-    let samples = width.min(8).max(1);
-    let mut total = 0.0;
-    for sample in 0..samples {
-        let key = random_state
-            ^ (atom as u64).wrapping_mul(0xd6e8_feb8_6659_fd93)
-            ^ (axis as u64).wrapping_mul(0xa5a3_564e_27f8_864d)
-            ^ (sample as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let hash = splitmix64_hash(key);
-        let column = (sample + hash as usize % width) % width;
-        total += if hash >> 63 == 0 {
-            -row[column]
-        } else {
-            row[column]
-        };
-    }
-    total / (samples as f64).sqrt()
+    let key = random_state
+        ^ (atom as u64).wrapping_mul(0xd6e8_feb8_6659_fd93)
+        ^ (axis as u64).wrapping_mul(0xa5a3_564e_27f8_864d);
+    let first = splitmix64_hash(key) as usize % width;
+    (0..width.min(8))
+        .map(|sample| {
+            let hash = splitmix64_hash(key ^ (sample as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let unit = (hash >> 11) as f64 / (1_u64 << 53) as f64;
+            (2.0 * unit - 1.0) * row[(first + sample) % width]
+        })
+        .sum()
 }
 
-fn score(row: &[f64], atom: usize, random_state: u64) -> f64 {
+/// The axis offset of the second projection of a pair.
+const SECOND_PROJECTION: usize = usize::MAX / 2;
+
+fn score(row: ArrayView1<'_, f64>, atom: usize, random_state: u64) -> f64 {
     projection(row, atom, 0, random_state).hypot(projection(
         row,
         atom,
-        usize::MAX / 2,
+        SECOND_PROJECTION,
         random_state,
     ))
 }
@@ -236,24 +234,62 @@ pub fn sae_support_effective_atom_dims(
     resolve_support_atoms(atom_basis, atom_dim).map(|(_, dimensions, _)| dimensions)
 }
 
-pub(super) fn chart_coordinate(kind: &SaeAtomBasisKind, axis: usize, raw: f64) -> f64 {
-    match kind {
-        SaeAtomBasisKind::Periodic | SaeAtomBasisKind::Torus | SaeAtomBasisKind::KleinBottle => {
-            0.5 + raw.atan() / std::f64::consts::PI
-        }
-        // The ambient sphere needs no per-axis squashing: its coordinate is a
-        // DIRECTION, and the only constraint (unit norm) couples all three axes,
-        // so no per-axis function can express it. The raw projection is passed
-        // through as a direction and the manifold normalises the block -- see
-        // the projection step in `build_sae_support_seed`.
-        SaeAtomBasisKind::Sphere | SaeAtomBasisKind::ProjectivePlane => raw,
-        SaeAtomBasisKind::Mobius if axis == 0 => 1.0 + 2.0 * raw.atan() / std::f64::consts::PI,
-        SaeAtomBasisKind::Mobius => raw.tanh(),
-        _ => raw,
+/// One atom's start coordinates on the rows that selected it, one row each.
+///
+/// Every axis starts from a projection standardized over those rows, so neither the units
+/// nor the offset of the target moves a start. A periodic axis starts at the polar angle of
+/// two such projections made orthogonal to each other: where the rows trace a circle, that is
+/// the circle's own angle up to a rotation and a reflection, whichever projections were drawn.
+fn start_coordinates(
+    target: ArrayView2<'_, f64>,
+    rows: &[usize],
+    atom: usize,
+    kind: &SaeAtomBasisKind,
+    spec: &SaeAssignmentAtomSpec,
+    random_state: u64,
+) -> Array2<f64> {
+    let count = rows.len() as f64;
+    let centered = |axis: usize| {
+        let values = rows
+            .iter()
+            .map(|&row| projection(target.row(row), atom, axis, random_state))
+            .collect::<Array1<f64>>();
+        let mean = values.sum() / count;
+        values - mean
+    };
+    let standardized = |values: Array1<f64>| {
+        let rms = (values.dot(&values) / count).sqrt();
+        if rms > 0.0 { values / rms } else { values }
+    };
+    let periods = spec.manifold.axis_periods();
+    let mut coords = Array2::<f64>::zeros((rows.len(), spec.latent_dim));
+    for axis in 0..spec.latent_dim {
+        let along = standardized(centered(axis + 1));
+        let start = match periods.get(axis).copied().flatten() {
+            Some(period) => {
+                let mut across = centered(SECOND_PROJECTION + axis + 1);
+                let shared = across.dot(&along) / count;
+                across.scaled_add(-shared, &along);
+                let across = standardized(across);
+                Array1::from_shape_fn(rows.len(), |row| {
+                    period * (0.5 + across[row].atan2(along[row]) / std::f64::consts::TAU)
+                })
+            }
+            None if matches!(kind, SaeAtomBasisKind::Mobius) => along.mapv(f64::tanh),
+            None => along,
+        };
+        coords.column_mut(axis).assign(&start);
     }
+    // A start must lie on its manifold, and only the manifold can express a constraint that
+    // couples axes, such as a sphere coordinate's unit norm.
+    for mut point in coords.rows_mut() {
+        let projected = spec.manifold.project_point(point.view());
+        point.assign(&projected);
+    }
+    coords
 }
 
-/// Construct the canonical overcomplete TopK cold start without allocating a
+/// Construct the canonical TopK cold start without allocating a
 /// `K×N`, `N×K`, or padded `K×N×D` array.
 pub fn build_sae_support_seed(
     request: SaeSupportSeedRequest<'_>,
@@ -320,109 +356,78 @@ pub fn build_sae_support_seed(
         *mean /= n_obs as f64;
     }
 
-    // THIS is the seed's cost: `n_obs * k_atoms` scores -- 3.0e9 calls at
-    // 250k rows and K=12148, measured at 725 s of wall clock before the first
-    // fixed-point cycle, with no output while it ran.
-    //
-    // Rows are independent. `score` and `projection` read the row's own
-    // centred values and `request.random_state`, never an earlier row, so the
-    // result is order-independent and `into_par_iter` over a range collects in
-    // row order -- the seed is unchanged element for element. The centring
-    // scratch moves inside the closure because it is the only piece of
-    // per-row mutable state the serial version hoisted out of the loop.
-    let seeded: Vec<(Vec<u32>, Vec<f64>, Vec<f64>)> = (0..n_obs)
+    // `n_obs * k_atoms` scores are the seed's cost: 3.0e9 calls at 250k rows and K=12148,
+    // 725 s when it ran serially.
+    let (mut indices, gates): (Vec<Vec<u32>>, Vec<Vec<f64>>) = (0..n_obs)
         .into_par_iter()
-        .map(|row| {
-        let mut centered = vec![0.0; output_dim];
-        for column in 0..output_dim {
-            centered[column] = request.target[[row, column]] - means[column];
-        }
-        let mut selected: Vec<RankedAtom> = Vec::with_capacity(request.support_k);
-        for atom in 0..k_atoms {
-            let candidate = RankedAtom {
-                atom,
-                score: score(&centered, atom, request.random_state),
-            };
-            if selected.len() < request.support_k {
-                selected.push(candidate);
-                continue;
-            }
-            let mut worst = 0;
-            for slot in 1..selected.len() {
-                if better(selected[worst], selected[slot]) {
-                    worst = slot;
+        .map(|row| -> (Vec<u32>, Vec<f64>) {
+            let centered = Array1::from_shape_fn(output_dim, |column| {
+                request.target[[row, column]] - means[column]
+            });
+            let mut selected: Vec<RankedAtom> = Vec::with_capacity(request.support_k);
+            for atom in 0..k_atoms {
+                let candidate = RankedAtom {
+                    atom,
+                    score: score(centered.view(), atom, request.random_state),
+                };
+                if selected.len() < request.support_k {
+                    selected.push(candidate);
+                    continue;
+                }
+                let mut worst = 0;
+                for slot in 1..selected.len() {
+                    if better(selected[worst], selected[slot]) {
+                        worst = slot;
+                    }
+                }
+                if better(candidate, selected[worst]) {
+                    selected[worst] = candidate;
                 }
             }
-            if better(candidate, selected[worst]) {
-                selected[worst] = candidate;
-            }
-        }
-        selected.sort_by(|lhs, rhs| {
-            if better(*lhs, *rhs) {
-                std::cmp::Ordering::Less
-            } else if better(*rhs, *lhs) {
-                std::cmp::Ordering::Greater
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        });
-        let mut row_indices = Vec::with_capacity(request.support_k);
-        let mut row_gates = Vec::with_capacity(request.support_k);
-        let mut row_coords = Vec::with_capacity(
             selected
-                .iter()
-                .map(|entry| effective_atom_dim[entry.atom])
-                .sum(),
-        );
-        for entry in selected {
-            row_indices.push(entry.atom as u32);
-            row_gates.push(entry.score);
-            let block_start = row_coords.len();
-            for axis in 0..effective_atom_dim[entry.atom] {
-                let raw = projection(&centered, entry.atom, axis + 1, request.random_state);
-                row_coords.push(chart_coordinate(&atom_kinds[entry.atom], axis, raw));
-            }
-            // A seed must LIE ON the manifold it seeds. `chart_coordinate` is
-            // per-axis and so cannot express any constraint that couples axes --
-            // the unit norm of an ambient sphere coordinate is not a property
-            // any single axis has. The manifold is the sole authority for its
-            // own point set, so the freshly-built block is projected onto it
-            // before the seed is accepted. On Euclidean, circle and interval
-            // charts `project_point` is the identity or the wrap/clamp those
-            // charts already imply, so no existing seed moves.
-            let block = ndarray::Array1::from_vec(row_coords[block_start..].to_vec());
-            let projected = atom_specs[entry.atom].manifold.project_point(block.view());
-            row_coords[block_start..].copy_from_slice(
-                projected
-                    .as_slice()
-                    .expect("a projected coordinate block is contiguous"),
-            );
-        }
-        (row_indices, row_gates, row_coords)
+                .into_iter()
+                .map(|entry| (entry.atom as u32, entry.score))
+                .unzip()
         })
-        .collect();
-    let mut indices = Vec::with_capacity(n_obs);
-    let mut gates = Vec::with_capacity(n_obs);
-    let mut coords = Vec::with_capacity(n_obs);
-    for (row_indices, row_gates, row_coords) in seeded {
-        indices.push(row_indices);
-        gates.push(row_gates);
-        coords.push(row_coords);
+        .unzip();
+    let mut atom_rows = vec![Vec::<usize>::new(); k_atoms];
+    for (row, support) in indices.iter().enumerate() {
+        for &atom in support {
+            atom_rows[atom as usize].push(row);
+        }
     }
+    let starts = (0..k_atoms)
+        .into_par_iter()
+        .map(|atom| {
+            start_coordinates(
+                request.target,
+                &atom_rows[atom],
+                atom,
+                &atom_kinds[atom],
+                &atom_specs[atom],
+                request.random_state,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut placed = vec![0usize; k_atoms];
+    let coords = indices
+        .iter()
+        .map(|support| {
+            let mut block = Vec::new();
+            for &atom in support {
+                let atom = atom as usize;
+                block.extend(starts[atom].row(placed[atom]));
+                placed[atom] += 1;
+            }
+            block
+        })
+        .collect::<Vec<Vec<f64>>>();
     // A hard-support dictionary has no likelihood term for an atom that occurs
     // in zero rows. Keeping such an atom would add an unidentifiable decoder
     // block and a singular evidence direction. Remove it at the seed boundary
     // and remap supports once, in ascending original-atom order.
-    let mut occupied = vec![false; k_atoms];
-    for row in &indices {
-        for &atom in row {
-            occupied[atom as usize] = true;
-        }
-    }
-    let retained_atom_indices = occupied
-        .iter()
-        .enumerate()
-        .filter_map(|(atom, &used)| used.then_some(atom))
+    let retained_atom_indices = (0..k_atoms)
+        .filter(|&atom| !atom_rows[atom].is_empty())
         .collect::<Vec<_>>();
     let mut remap = vec![usize::MAX; k_atoms];
     for (new, &old) in retained_atom_indices.iter().enumerate() {

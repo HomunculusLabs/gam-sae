@@ -3170,27 +3170,10 @@ impl SaeSupportSparseTerm {
                     .ok_or_else(|| format!("reroute omp: atom {atom_index} has no evaluator"))?;
                 let width = grid_offset[atom_index + 1] - grid_offset[atom_index];
                 for g in 0..width {
-                    // Sample the CHART coordinate, not the pre-squash
-                    // variable. `chart_coordinate` squashes periodic kinds
-                    // through `0.5 + atan(raw)/PI`, so a `raw` grid on
-                    // [-1, 1] reaches only `t` in [0.25, 0.75] -- half the
-                    // period -- and the greedy would rank such an atom
-                    // without ever evaluating the other half. Cell centres
-                    // are used there because a periodic cell's endpoints are
-                    // the same point and `tan` diverges at them.
-                    //
-                    // Every other kind passes `raw` through unchanged and
-                    // keeps the half-open sample; see the branch below for why
-                    // the closed interval is not an improvement there.
-                    let periodic_chart = matches!(
-                        atom.basis_kind(),
-                        SaeAtomBasisKind::Periodic
-                            | SaeAtomBasisKind::Torus
-                            | SaeAtomBasisKind::KleinBottle
-                    );
-                    let raw = if periodic_chart {
-                        let u = (g as f64 + 0.5) / width as f64;
-                        (std::f64::consts::PI * (u - 0.5)).tan()
+                    // A periodic cell's endpoints are the same point, so its grid takes
+                    // cell centres.
+                    let t = if matches!(atom.basis_kind(), SaeAtomBasisKind::Periodic) {
+                        (g as f64 + 0.5) / width as f64
                     } else {
                         // Half-open, as it has always been. The closed form
                         // drops `t = 0` at width 2, and `gamma(0) = b0` is the
@@ -3202,7 +3185,6 @@ impl SaeSupportSparseTerm {
                         // optimal-`t` gain, not a redistribution of two points.
                         -1.0 + 2.0 * (g as f64 / width as f64)
                     };
-                    let t = super::support_seed::chart_coordinate(atom.basis_kind(), 0, raw);
                     let coordinate = Array2::from_shape_vec((1, 1), vec![t])
                         .map_err(|error| format!("reroute grid: {error}"))?;
                     let (phi, _) = evaluator.evaluate(coordinate.view())?;
@@ -3481,18 +3463,14 @@ impl SaeSupportSparseTerm {
             .axis_iter(ndarray::Axis(0))
             .into_par_iter()
             .map(|row| -> Result<RowRoute, String> {
-            let row_values = row.as_slice().ok_or_else(|| {
-                "SaeSupportSparseTerm::reroute_fixed_decoder: target row is not contiguous"
-                    .to_string()
-            })?;
             let mut selected = Vec::<Candidate>::with_capacity(support_k);
             for (atom_index, atom) in self.atoms.iter().enumerate() {
                 // The hashed coordinate is only a stand-in for "where on this atom's
                 // curve does this row sit". Scoring an atom at an arbitrary point
                 // makes selection near-uncorrelated with which atoms can actually
                 // represent the row, so a 1-D atom searches its own curve at the
-                // basis's resolution before being scored. Only a multi-axis atom,
-                // whose product grid is exponential, still falls back to the hash.
+                // basis's resolution before being scored. A multi-axis atom, whose
+                // product grid is exponential, searches where its own rows sit.
                 let route_grid = atom.basis_size().max(2);
                 let candidate_coords = if atom.latent_dim() == 1 {
                     let periodic = matches!(
@@ -3522,38 +3500,24 @@ impl SaeSupportSparseTerm {
                     }
                     vec![best_t]
                 } else {
-                    // One trial per basis coefficient -- the SAME resolution
-                    // rule the 1-D grid uses -- instead of one hashed point.
-                    // Each trial is hash-drawn at a distinct salt and
-                    // projected onto the manifold (the on-manifold invariant
-                    // the seed path enforces; an off-manifold candidate's
-                    // tangent projector stops being a projection, measured
-                    // rhs_dot_delta = -0.67 on the first embedded sphere).
-                    // A d>=2 atom now competes on the same footing as a 1-D
-                    // atom rather than at wherever one hash landed.
-                    let manifold = atom.basis_kind().latent_manifold(atom.latent_dim());
-                    let trials = atom.basis_size().max(2);
+                    // One trial per basis coefficient, the 1-D grid's resolution rule,
+                    // taken evenly from the coordinates this atom's own rows converged to:
+                    // points on its manifold, where its image is used, in any units.
+                    let own = &self.atom_rows[atom_index];
+                    let trials = atom.basis_size().max(2).min(own.len());
+                    let phase = gam_linalg::utils::splitmix64_hash(
+                        random_state.wrapping_add(atom_index as u64),
+                    ) as usize;
                     let mut best_s = f64::NEG_INFINITY;
-                    let mut best_cand: Vec<f64> = Vec::new();
+                    let mut best_cand = atom
+                        .basis_kind()
+                        .latent_manifold(atom.latent_dim())
+                        .project_point(Array1::<f64>::zeros(atom.latent_dim()).view())
+                        .to_vec();
                     for trial in 0..trials {
-                        let raw: Vec<f64> = (0..atom.latent_dim())
-                            .map(|axis| {
-                                let raw = super::support_seed::projection(
-                                    row_values,
-                                    atom_index,
-                                    axis + 1 + trial * atom.latent_dim(),
-                                    random_state,
-                                );
-                                super::support_seed::chart_coordinate(
-                                    atom.basis_kind(),
-                                    axis,
-                                    raw,
-                                )
-                            })
-                            .collect();
-                        let cand = manifold
-                            .project_point(Array1::from_vec(raw).view())
-                            .to_vec();
+                        let (own_row, own_slot) =
+                            own[(phase % own.len() + trial * own.len() / trials) % own.len()];
+                        let cand = self.assignment.coords_for_slot(own_row, own_slot).to_vec();
                         let c_try =
                             Array2::from_shape_vec((1, atom.latent_dim()), cand.clone())
                                 .map_err(|error| {
@@ -3573,15 +3537,7 @@ impl SaeSupportSparseTerm {
                             }
                         }
                     }
-                    if best_cand.is_empty() {
-                        manifold
-                            .project_point(
-                                Array1::from_vec(vec![0.0; atom.latent_dim()]).view(),
-                            )
-                            .to_vec()
-                    } else {
-                        best_cand
-                    }
+                    best_cand
                 };
                 let coordinate =
                     Array2::from_shape_vec((1, atom.latent_dim()), candidate_coords.clone())
@@ -5821,6 +5777,49 @@ impl SaeSupportSparseTerm {
             ));
         }
         Ok(&target - &self.reconstruct()?)
+    }
+
+    /// Multiply every decoder by `factor`: the same term for a target scaled by `factor`.
+    pub(crate) fn scale_decoders(&mut self, factor: f64) {
+        for atom in &mut self.atoms {
+            atom.decoder_coefficients_mut()
+                .mapv_inplace(|value| value * factor);
+        }
+    }
+
+    /// `Jᵀy`: the target pulled back through the fit's Jacobian. A change `dy` of the target
+    /// moves the penalized objective's state gradient by `−Jᵀdy`.
+    pub(crate) fn target_pullback(
+        &self,
+        target: ArrayView2<'_, f64>,
+    ) -> Result<SaeArrowVector, String> {
+        let (beta_offsets, beta_dim) = self.beta_layout()?;
+        let mut pullback = SaeArrowVector {
+            t: Array1::<f64>::zeros(self.coordinate_state_len()),
+            beta: Array1::<f64>::zeros(beta_dim),
+        };
+        let mut scratch = ActiveAtomScratch::default();
+        let mut coordinate = 0usize;
+        for row in 0..self.n_obs() {
+            let truth = target.row(row);
+            for (slot, &atom) in self.assignment.support_indices(row).iter().enumerate() {
+                self.fill_active(row, slot, &mut scratch)?;
+                let along = scratch.jacobian.dot(&truth);
+                pullback
+                    .t
+                    .slice_mut(ndarray::s![coordinate..coordinate + along.len()])
+                    .assign(&along);
+                coordinate += along.len();
+                for (basis, &phi) in scratch.phi_row().iter().enumerate() {
+                    let start = beta_offsets[atom as usize] + basis * self.output_dim;
+                    pullback
+                        .beta
+                        .slice_mut(ndarray::s![start..start + self.output_dim])
+                        .scaled_add(phi, &truth);
+                }
+            }
+        }
+        Ok(pullback)
     }
 
     fn validate_smoothing(&self, lambda_smooth: &[f64]) -> Result<(), String> {

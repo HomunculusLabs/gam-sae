@@ -300,6 +300,8 @@ mod tests_steering_e4;
 
 #[cfg(test)]
 mod tests_chart_collapse_2691;
+#[cfg(test)]
+mod tests_support_recovery;
 
 #[cfg(test)]
 mod tests_steering_crosscoder_2234;
