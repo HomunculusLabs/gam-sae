@@ -65,20 +65,22 @@ def names(draw, rows, draws, salt):
     return found
 
 
-def codes_of_noise(active, dictionaries):
-    """Shapes in the codes of 64 random planes, `active` for each row of Gaussian noise.
+def codes_of_noise(active, dictionaries, fitted):
+    """Shapes in the codes of 64 planes, `active` for each row of Gaussian noise.
 
-    The noise has 32 columns whose variances fall as 1/k. Returns the names for the codes as
-    they are, those that `Dictionary.shapes` gives, and the mean number of rows per plane.
+    The noise has 32 columns whose variances fall as 1/k. The planes are random, or `fitted`
+    to the noise. Returns the names for the codes as they are, those that `Dictionary.shapes`
+    gives, and the mean number of rows per plane.
     """
     raw, cleared, rows = Counter(), Counter(), []
     for seed in range(dictionaries):
         rng = np.random.default_rng([active, seed])
-        planes = np.linalg.qr(rng.normal(size=(64, 32, 2)))[0]
-        decoder = planes.transpose(0, 2, 1).reshape(128, 32).astype(np.float32)
         noise = rng.normal(size=(32000 // active, 32)) / np.sqrt(np.arange(1, 33))
-        fitted = gam_sae.fit_dictionary(noise[:500], 2, active=2)
-        sae = replace(fitted, decoder=decoder, mean=np.zeros(32, np.float32), active=2 * active)
+        sae = gam_sae.fit_dictionary(noise if fitted else noise[:500], 128, active=2 * active)
+        if not fitted:
+            planes = np.linalg.qr(rng.normal(size=(64, 32, 2)))[0]
+            decoder = planes.transpose(0, 2, 1).reshape(128, 32).astype(np.float32)
+            sae = replace(sae, decoder=decoder, mean=np.zeros(32, np.float32))
         codes = sae.encode(noise)
         for block, shape in sae.shapes(noise, false_positive_rate=RATE, seed=seed).items():
             shown = codes.values[codes.blocks == block]
@@ -92,7 +94,7 @@ def codes_of_noise(active, dictionaries):
 def report(what, rows, found, right):
     total = sum(found.values())
     others = {name: count for name, count in found.most_common() if name != right}
-    print(f"{what:32s} {rows:5d} rows  {right} {found[right]} of {total}  {others}", flush=True)
+    print(f"{what:38s} {rows:5d} rows  {right} {found[right]} of {total}  {others}", flush=True)
 
 
 if __name__ == "__main__":
@@ -100,10 +102,12 @@ if __name__ == "__main__":
     for salt, (what, draw) in enumerate(NONE.items()):
         for rows in (100, 500):
             report(what, rows, names(draw, rows, empty, salt), "none")
-    for active in (1, 4):
-        raw, cleared, rows = codes_of_noise(active, max(1, empty // 64))
-        report(f"noise, {active} of 64 planes, raw", rows, raw, "none")
-        report(f"noise, {active} of 64 planes, shapes", rows, cleared, "none")
+    for fitted in (False, True):
+        for active in (1, 4):
+            raw, cleared, rows = codes_of_noise(active, -(-empty // 64), fitted)
+            what = f"noise, {active} of 64 {'fitted' if fitted else 'random'} planes"
+            report(what + ", raw", rows, raw, "none")
+            report(what, rows, cleared, "none")
     for salt, (what, draw) in enumerate(SHAPES.items(), len(NONE)):
         for noise in (0.1, 0.2, 0.3, 0.5):
 

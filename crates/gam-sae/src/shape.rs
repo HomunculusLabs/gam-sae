@@ -33,28 +33,18 @@
 //! positive and exceeds that of each of `⌈1/α⌉ − 1` Gaussian clouds with the covariance and number of the points. For a
 //! Gaussian cloud all these margins are exchangeable, up to the estimate of the covariance, so it is given a shape with
 //! probability at most `α`.
-//!
-//! # Codes of a dictionary
-//!
-//! A dictionary uses a block only on the rows where it explains more than the other blocks. That empties the centre of
-//! its code cloud, and on pure noise leaves a ring. [`block_shapes`] takes this selection out, with Gaussian activations
-//! of the same covariance as the reference:
-//!
-//! Hold the other blocks of a row fixed. Then the block's code is linear in the activation `x`, `z = L x`. For Gaussian
-//! `x` with covariance `Σ`, the part `w = x − Σ Lᵀ (L Σ Lᵀ)⁻¹ z` is independent of `z`. So given `w` and the direction of
-//! `z`, the squared length `r²` of the code is exponential with a known rate `λ`, restricted to the lengths at which the
-//! block is used. Which these are can be computed: along that line, what a block explains is quadratic in `r`. With `P(r)`
-//! for the chance of a length that is used and beyond `r`, the length `√(ln(P(0) / P(r)) / λ)` has the law of a code
-//! without selection. Noise becomes a Gaussian cloud again, and codes far above the threshold only shrink a little.
 
 use faer::Side;
 use gam_linalg::faer_ndarray::{FaerCholesky, FaerEigh};
 use gam_linalg::utils::{splitmix64, splitmix64_hash};
 use gam_math::probability::standard_normal_from_uniform_bits;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayView3, Axis, array, concatenate, s};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate, s};
 use rayon::prelude::*;
 use statrs::function::gamma::ln_gamma;
 use std::f64::consts::{PI, TAU};
+
+mod codes;
+pub use codes::block_shapes;
 
 /// An EM fit ends when a pass adds less than this to the log likelihood. Verdicts turn on whole nats.
 const TOLERANCE: f64 = 1e-3;
@@ -104,7 +94,7 @@ pub struct Shape {
     /// How much better the best shape describes a point than the best shapeless cloud does, in nats per point. 0 when it
     /// does not.
     pub gain: f64,
-    /// How often Gaussian clouds of the same covariance look at least as shaped: one in as many as were drawn until the
+    /// How often the comparison clouds look at least as shaped: one in as many as were drawn until the
     /// first did, or until the false positive rate was reached (Besag and Clifford 1991).
     pub p_value: f64,
 }
@@ -116,6 +106,21 @@ pub fn shape_of(
     false_positive_rate: f64,
     seed: u64,
 ) -> Result<Shape, String> {
+    check(points)?;
+    let draws = comparisons(false_positive_rate)?;
+    let (n, b) = points.dim();
+    let factor = Moments::of(points)?
+        .covariance
+        .cholesky(Side::Lower)
+        .map_err(|error| format!("covariance of the points: {error}"))?
+        .lower_triangular();
+    judge(points, draws, BEYOND_CHANCE + (draws as f64).ln_1p(), seed, |state| {
+        Ok(gaussian(n, b, state)?.dot(&factor.t()))
+    })
+}
+
+/// Refuse what no shape can be fitted to.
+fn check(points: ArrayView2<'_, f64>) -> Result<(), String> {
     let (n, b) = points.dim();
     if b < 2 || n < 4 * (b + 1) {
         return Err(format!(
@@ -125,30 +130,38 @@ pub fn shape_of(
     if !points.iter().all(|value| value.is_finite()) {
         return Err("the points must be finite".to_string());
     }
+    Ok(())
+}
+
+/// How many comparison clouds a false positive rate asks for.
+fn comparisons(false_positive_rate: f64) -> Result<usize, String> {
     if !(false_positive_rate > 0.0 && false_positive_rate < 1.0) {
         return Err(format!(
             "the false positive rate must lie in (0, 1); got {false_positive_rate}"
         ));
     }
-    let cloud = Moments::of(points)?;
+    Ok((1.0 / false_positive_rate).ceil() as usize - 1)
+}
+
+/// The verdict on `points` against `draws` comparison clouds made by `redrawn`. A margin of `certain` needs none.
+fn judge(
+    points: ArrayView2<'_, f64>,
+    draws: usize,
+    certain: f64,
+    seed: u64,
+    redrawn: impl Fn(&mut u64) -> Result<Array2<f64>, String> + Sync,
+) -> Result<Shape, String> {
+    let (n, b) = points.dim();
     let (best, margin) = compare(points, 0.0)?;
-    let draws = (1.0 / false_positive_rate).ceil() as usize - 1;
     // The number of the first comparison cloud that looks at least as shaped. The others cannot change the verdict.
     let mut rival = (margin <= 0.0).then_some(1);
-    if margin > 0.0 && margin < BEYOND_CHANCE + (draws as f64).ln_1p() {
-        let factor = cloud
-            .covariance
-            .cholesky(Side::Lower)
-            .map_err(|error| format!("covariance of the points: {error}"))?
-            .lower_triangular();
+    if margin > 0.0 && margin < certain {
         rival = (0..draws)
             .into_par_iter()
             .find_map_first(|draw| {
                 // Hashed twice: states a fixed step apart would give every cloud the same numbers, shifted.
                 let mut state = splitmix64_hash(seed ^ splitmix64_hash(draw as u64));
-                let other = gaussian(n, b, &mut state)
-                    .and_then(|normal| compare(normal.dot(&factor.t()).view(), margin));
-                match other {
+                match redrawn(&mut state).and_then(|cloud| compare(cloud.view(), margin)) {
                     Ok((_, other)) => (other >= margin).then_some(Ok(draw + 1)),
                     Err(error) => Some(Err(error)),
                 }
@@ -164,7 +177,7 @@ pub fn shape_of(
         noise: if named {
             best.noise
         } else {
-            (cloud.covariance.diag().sum() / b as f64).sqrt()
+            (Moments::of(points)?.variances.iter().sum::<f64>() / b as f64).sqrt()
         },
         gain: margin.max(0.0) / n as f64,
         p_value: 1.0 / rival.unwrap_or(draws + 1) as f64,
@@ -942,214 +955,6 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
         }
     }
     Ok((density, clusters))
-}
-
-/// The shape that the codes of each block of two atoms trace, with the effect of the selection taken out. `None` for a
-/// block that cannot be judged: used by fewer than 12 rows, or with all codes on one line.
-///
-/// `atoms` hold two orthonormal rows for each block. `blocks` and `values` are the codes of `rows` less `mean`.
-pub fn block_shapes(
-    rows: ArrayView2<'_, f32>,
-    mean: ArrayView1<'_, f32>,
-    atoms: ArrayView2<'_, f32>,
-    blocks: ArrayView2<'_, u32>,
-    values: ArrayView3<'_, f32>,
-    false_positive_rate: f64,
-    seed: u64,
-) -> Result<Vec<Option<Shape>>, String> {
-    let (n, slots, size) = values.dim();
-    if size != 2 {
-        return Err(format!("shapes are defined for blocks of two atoms; these have {size}"));
-    }
-    let width = atoms.ncols();
-    if blocks.dim() != (n, slots) || rows.dim() != (n, width) || mean.len() != width || atoms.nrows() % 2 != 0 {
-        return Err("rows, atoms and codes do not belong together".to_string());
-    }
-    let mut users = vec![Vec::new(); atoms.nrows() / 2];
-    let mut used = vec![Vec::with_capacity(slots); n];
-    for ((row, slot), &block) in blocks.indexed_iter() {
-        if values.slice(s![row, slot, ..]).iter().any(|&value| value != 0.0) {
-            users.get_mut(block as usize).ok_or(format!("there is no block {block}"))?.push(row);
-            used[row].push(block as usize);
-        }
-    }
-    let selection = Selection { rows, mean, atoms, used, covariance: covariance_with(rows, mean, atoms) };
-    Ok(users
-        .into_par_iter()
-        .enumerate()
-        .map(|(block, users)| {
-            let codes: Vec<[f64; 2]> = selection.taken_out(block, &users).into_iter().map(|(code, _)| code).collect();
-            shape_of(Array2::from(codes).view(), false_positive_rate, seed).ok()
-        })
-        .collect())
-}
-
-/// `D Σ` for the atoms `D` and the covariance `Σ` of the rows.
-fn covariance_with(rows: ArrayView2<'_, f32>, mean: ArrayView1<'_, f32>, atoms: ArrayView2<'_, f32>) -> Array2<f64> {
-    let sum = rows
-        .axis_chunks_iter(Axis(0), CHUNK)
-        .into_par_iter()
-        .map(|rows| {
-            let rows = &rows - &mean;
-            atoms.dot(&rows.t()).dot(&rows).mapv(f64::from)
-        })
-        .reduce(|| Array2::zeros(atoms.dim()), |left, right| left + right);
-    sum / rows.nrows() as f64
-}
-
-/// What decided which blocks the rows use.
-struct Selection<'a> {
-    rows: ArrayView2<'a, f32>,
-    mean: ArrayView1<'a, f32>,
-    atoms: ArrayView2<'a, f32>,
-    /// The blocks of each row.
-    used: Vec<Vec<usize>>,
-    /// [`covariance_with`] the atoms.
-    covariance: Array2<f64>,
-}
-
-/// A row on the line along which only the length of one block's code changes.
-struct Line {
-    direction: [f64; 2],
-    length: f64,
-    /// Of the exponential law of the squared length.
-    rate: f64,
-    /// The activation and its change for one unit of length, both without what the row's other blocks explain.
-    here: Array1<f64>,
-    step: Array1<f64>,
-}
-
-impl Selection<'_> {
-    /// The codes of `block` on the rows that use it, as if it were used on every row. Rows on which an unused block would
-    /// have done better in its place are left out. With each code comes its `P(r) / P(0)`, the share of longer ones.
-    fn taken_out(&self, block: usize, users: &[usize]) -> Vec<([f64; 2], f64)> {
-        users
-            .par_chunks(CHUNK)
-            .flat_map_iter(|users| {
-                let lines: Vec<(usize, Line)> =
-                    users.iter().filter_map(|&row| Some((row, self.line(block, row)?))).collect();
-                let mut ends = Array2::<f32>::zeros((2 * lines.len(), self.atoms.ncols()));
-                for (at, (_, line)) in lines.iter().enumerate() {
-                    ends.row_mut(2 * at).assign(&line.here.mapv(|v| v as f32));
-                    ends.row_mut(2 * at + 1).assign(&line.step.mapv(|v| v as f32));
-                }
-                let reach = ends.dot(&self.atoms.t()).mapv(f64::from);
-                lines
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(at, (row, line))| {
-                        let lost = self.lost(block, &self.used[row], line.length, reach.row(2 * at), reach.row(2 * at + 1));
-                        if lost.iter().any(|&(from, to)| from < line.length && line.length < to) {
-                            return None;
-                        }
-                        let longer = log_chance(&lost, line.length, line.rate) - log_chance(&lost, 0.0, line.rate);
-                        let length = (-longer / line.rate).sqrt();
-                        (length > 0.0 && length.is_finite()).then(|| (line.direction.map(|v| v * length), longer.exp()))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
-    fn line(&self, block: usize, row: usize) -> Option<Line> {
-        let pick = |matrix: ArrayView2<'_, f32>, rows: &[usize]| matrix.select(Axis(0), rows).mapv(f64::from);
-        let own = pick(self.atoms, &[2 * block, 2 * block + 1]);
-        let others: Vec<usize> =
-            self.used[row].iter().filter(|&&other| other != block).flat_map(|&other| [2 * other, 2 * other + 1]).collect();
-        let beside = pick(self.atoms, &others);
-        // What the other blocks leave of a row: `v − (v Oᵀ)(O Oᵀ)⁻¹ O`.
-        let factor = if others.is_empty() { None } else { Some(beside.dot(&beside.t()).cholesky(Side::Lower).ok()?) };
-        let weights = |v: &Array2<f64>| factor.as_ref().map(|factor| factor.solve_mat(&beside.dot(&v.t())));
-        let left = |v: &Array2<f64>| weights(v).map_or(v.clone(), |weights| v - &weights.t().dot(&beside));
-        // `L`, `L Σ` and `L Σ Lᵀ`.
-        let free = left(&own);
-        let solve = inverse(&free.dot(&own.t()))?;
-        let code = solve.dot(&free);
-        let mut spread = self.covariance.select(Axis(0), &[2 * block, 2 * block + 1]);
-        if let Some(weights) = weights(&own) {
-            spread -= &weights.t().dot(&self.covariance.select(Axis(0), &others));
-        }
-        let spread = solve.dot(&spread);
-        let precision = inverse(&spread.dot(&code.t()))?;
-
-        let x = (&self.rows.row(row) - &self.mean).mapv(f64::from).insert_axis(Axis(0));
-        let z = x.dot(&code.t());
-        let length = z.dot(&z.t())[[0, 0]].sqrt();
-        let direction = &z / length;
-        let pull = direction.dot(&precision);
-        Some(Line {
-            direction: [direction[[0, 0]], direction[[0, 1]]],
-            length,
-            rate: 0.5 * pull.dot(&direction.t())[[0, 0]],
-            here: left(&x).remove_axis(Axis(0)),
-            step: left(&pull.dot(&spread)).remove_axis(Axis(0)),
-        })
-    }
-
-    /// The lengths, in increasing order, at which some unused block explains more than this one. `here` and `step` are the
-    /// products of a [`Line`] with all atoms.
-    fn lost(
-        &self,
-        block: usize,
-        used: &[usize],
-        length: f64,
-        here: ArrayView1<'_, f64>,
-        step: ArrayView1<'_, f64>,
-    ) -> Vec<(f64, f64)> {
-        // What a block explains at length `t` is `a t² + 2 h t + c`.
-        let explained = |block: usize| {
-            let (mut a, mut h, mut c) = (0.0, 0.0, 0.0);
-            for atom in 2 * block..2 * block + 2 {
-                let start = here[atom] - length * step[atom];
-                a += step[atom] * step[atom];
-                h += start * step[atom];
-                c += start * start;
-            }
-            (a, h, c)
-        };
-        let own = explained(block);
-        let mut lost = Vec::new();
-        for other in (0..self.atoms.nrows() / 2).filter(|other| !used.contains(other)) {
-            let rival = explained(other);
-            let (a, h, c) = (own.0 - rival.0, own.1 - rival.1, own.2 - rival.2);
-            let square = h * h - a * c;
-            let q = -(h + square.max(0.0).sqrt().copysign(h));
-            let mut roots = [q / a, c / q].map(|root| if square > 0.0 && root > 0.0 { root } else { 0.0 });
-            roots.sort_by(f64::total_cmp);
-            let edges = [0.0, roots[0], roots[1], f64::INFINITY];
-            for (from, to) in edges.into_iter().zip(edges.into_iter().skip(1)).filter(|(from, to)| from < to) {
-                let t = if to.is_finite() { 0.5 * (from + to) } else { 2.0 * from + 1.0 };
-                if (a * t + 2.0 * h) * t + c < 0.0 {
-                    lost.push((from, to));
-                }
-            }
-        }
-        lost.sort_by(|left, right| left.0.total_cmp(&right.0));
-        lost
-    }
-}
-
-/// The logarithm of the chance that a length lies beyond `from` and outside the intervals of `lost`, when its square is
-/// exponential with this rate.
-fn log_chance(lost: &[(f64, f64)], from: f64, rate: f64) -> f64 {
-    let mut at = from;
-    let mut first = None;
-    let mut sum = 0.0;
-    for &(start, end) in lost.iter().chain(&[(f64::INFINITY, f64::INFINITY)]) {
-        if start > at {
-            let first = *first.get_or_insert(at);
-            let beyond = |t: f64| (-rate * (t * t - first * first)).exp();
-            sum += beyond(at) - beyond(start);
-        }
-        at = at.max(end);
-    }
-    sum.ln() - rate * first.map_or(0.0, |first: f64| first * first)
-}
-
-/// The inverse of a matrix of two rows and columns.
-fn inverse(m: &Array2<f64>) -> Option<Array2<f64>> {
-    let determinant = m[[0, 0]] * m[[1, 1]] - m[[0, 1]] * m[[1, 0]];
-    (determinant > 0.0).then(|| array![[m[[1, 1]], -m[[0, 1]]], [-m[[1, 0]], m[[0, 0]]]] / determinant)
 }
 
 #[cfg(test)]
