@@ -8,9 +8,12 @@
 
 use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
 use crate::front_door::{SaeFitAdmission, SaeFitLane};
+use faer::Side;
+use gam_linalg::faer_ndarray::{FaerEigh, fast_ata, fast_atb};
 use gam_linalg::utils::splitmix64_hash;
-use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, s};
+use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, Axis, s};
 use rayon::prelude::*;
+use std::f64::consts::TAU;
 
 use super::{
     SaeAtomBasisKind, SaeManifoldAtom, SaeReferenceRoughness, sae_atom_basis_kind_from_str,
@@ -234,59 +237,128 @@ pub fn sae_support_effective_atom_dims(
     resolve_support_atoms(atom_basis, atom_dim).map(|(_, dimensions, _)| dimensions)
 }
 
-/// One atom's start coordinates on the rows that selected it, one row each.
+/// The minimum-norm solution of `gram · x = rhs` over the modes of `gram` above its rounding.
+fn solve_resolved(gram: &Array2<f64>, rhs: &Array2<f64>) -> Result<Array2<f64>, String> {
+    let (values, vectors) = gram
+        .eigh(Side::Lower)
+        .map_err(|error| format!("support seed eigensystem: {error}"))?;
+    let largest = values.iter().fold(0.0_f64, |largest, value| largest.max(*value));
+    let floor = largest * f64::EPSILON * gram.nrows() as f64;
+    let mut modes = vectors.t().dot(rhs);
+    for (mut mode, &value) in modes.rows_mut().into_iter().zip(&values) {
+        let inverse = if value > floor { value.recip() } else { 0.0 };
+        mode.mapv_inplace(|entry| entry * inverse);
+    }
+    Ok(vectors.dot(&modes))
+}
+
+/// One atom's start coordinates on the rows that selected it, one row each, taken on what the
+/// atoms before it leave of those rows; what this atom explains is then removed from them.
 ///
-/// Every axis starts from a projection standardized over those rows, so neither the units
-/// nor the offset of the target moves a start. A periodic axis starts at the polar angle of
-/// two such projections made orthogonal to each other: where the rows trace a circle, that is
-/// the circle's own angle up to a rotation and a reflection, whichever projections were drawn.
+/// From random projections of the rows, it alternates between the least-squares linear image
+/// of the embedded coordinates (cosine and sine of a periodic axis, the coordinate itself of
+/// any other) and the coordinates the rows' codes in that image give, while the image explains
+/// more. In a sum of independent circles a plane that mixes them has codes of varying radius,
+/// so reading the angle strengthens whichever circle leads, and the plane settles on that one.
+/// Neither the units nor the offset of the target moves a start.
 fn start_coordinates(
-    target: ArrayView2<'_, f64>,
+    residual: &mut Array2<f64>,
     rows: &[usize],
     atom: usize,
     kind: &SaeAtomBasisKind,
     spec: &SaeAssignmentAtomSpec,
     random_state: u64,
-) -> Array2<f64> {
-    let count = rows.len() as f64;
-    let centered = |axis: usize| {
-        let values = rows
-            .iter()
-            .map(|&row| projection(target.row(row), atom, axis, random_state))
-            .collect::<Array1<f64>>();
-        let mean = values.sum() / count;
-        values - mean
-    };
-    let standardized = |values: Array1<f64>| {
-        let rms = (values.dot(&values) / count).sqrt();
-        if rms > 0.0 { values / rms } else { values }
-    };
-    let periods = spec.manifold.axis_periods();
-    let mut coords = Array2::<f64>::zeros((rows.len(), spec.latent_dim));
-    for axis in 0..spec.latent_dim {
-        let along = standardized(centered(axis + 1));
-        let start = match periods.get(axis).copied().flatten() {
-            Some(period) => {
-                let mut across = centered(SECOND_PROJECTION + axis + 1);
-                let shared = across.dot(&along) / count;
-                across.scaled_add(-shared, &along);
-                let across = standardized(across);
+) -> Result<Array2<f64>, String> {
+    if rows.is_empty() {
+        return Ok(Array2::zeros((0, spec.latent_dim)));
+    }
+    let axis_periods = spec.manifold.axis_periods();
+    let periods = (0..spec.latent_dim)
+        .map(|axis| axis_periods.get(axis).copied().flatten())
+        .collect::<Vec<_>>();
+    let width = periods
+        .iter()
+        .map(|period| 1 + usize::from(period.is_some()))
+        .sum::<usize>();
+    let read = |codes: &Array2<f64>| {
+        let mut coords = Array2::<f64>::zeros((rows.len(), spec.latent_dim));
+        let mut column = 0;
+        for (axis, period) in periods.iter().enumerate() {
+            let code = codes.column(column);
+            let start = if let Some(period) = period {
+                let sine = codes.column(column + 1);
+                column += 2;
                 Array1::from_shape_fn(rows.len(), |row| {
-                    period * (0.5 + across[row].atan2(along[row]) / std::f64::consts::TAU)
+                    (sine[row].atan2(code[row]) / TAU).rem_euclid(1.0) * period
                 })
+            } else {
+                column += 1;
+                let rms = (code.dot(&code) / rows.len() as f64).sqrt();
+                let along = if rms > 0.0 { &code / rms } else { code.to_owned() };
+                if matches!(kind, SaeAtomBasisKind::Mobius) {
+                    along.mapv(f64::tanh)
+                } else {
+                    along
+                }
+            };
+            coords.column_mut(axis).assign(&start);
+        }
+        // A start must lie on its manifold, and only the manifold can express a constraint
+        // that couples axes, such as a sphere coordinate's unit norm.
+        for mut point in coords.rows_mut() {
+            let projected = spec.manifold.project_point(point.view());
+            point.assign(&projected);
+        }
+        coords
+    };
+    let embed = |coords: &Array2<f64>| {
+        let mut embedded = Array2::<f64>::zeros((rows.len(), width));
+        let mut column = 0;
+        for (axis, period) in periods.iter().enumerate() {
+            let values = coords.column(axis);
+            if let Some(period) = period {
+                let angle = values.mapv(|value| TAU * value / period);
+                embedded.column_mut(column).assign(&angle.mapv(f64::cos));
+                embedded.column_mut(column + 1).assign(&angle.mapv(f64::sin));
+                column += 2;
+            } else {
+                embedded.column_mut(column).assign(&values);
+                column += 1;
             }
-            None if matches!(kind, SaeAtomBasisKind::Mobius) => along.mapv(f64::tanh),
-            None => along,
-        };
-        coords.column_mut(axis).assign(&start);
+        }
+        embedded
+    };
+    let mut own = residual.select(Axis(0), rows);
+    let mean = own.sum_axis(Axis(0)) / rows.len() as f64;
+    own -= &mean;
+    let mut coords = read(&Array2::from_shape_fn((rows.len(), width), |(row, column)| {
+        projection(own.row(row), atom, column + 1, random_state)
+    }));
+    let mut best: Option<(f64, Array2<f64>, Array2<f64>)> = None;
+    loop {
+        let mut embedded = embed(&coords);
+        let center = embedded.sum_axis(Axis(0)) / rows.len() as f64;
+        embedded -= &center;
+        let cross = fast_atb(&embedded, &own);
+        let image = solve_resolved(&fast_ata(&embedded), &cross)?;
+        let explained = (&image * &cross).sum();
+        let improved = best
+            .as_ref()
+            .is_none_or(|(before, _, _)| explained > before * (1.0 + f64::EPSILON.sqrt()));
+        if !improved {
+            break;
+        }
+        let codes = solve_resolved(&image.dot(&image.t()), &image.dot(&own.t()))?;
+        best = Some((explained, coords, embedded.dot(&image)));
+        coords = read(&(&codes.t() + &center));
     }
-    // A start must lie on its manifold, and only the manifold can express a constraint that
-    // couples axes, such as a sphere coordinate's unit norm.
-    for mut point in coords.rows_mut() {
-        let projected = spec.manifold.project_point(point.view());
-        point.assign(&projected);
+    let (_, coords, fitted) = best.expect("the first image is always kept");
+    for (index, &row) in rows.iter().enumerate() {
+        let mut left = residual.row_mut(row);
+        left -= &mean;
+        left -= &fitted.row(index);
     }
-    coords
+    Ok(coords)
 }
 
 /// Construct the canonical TopK cold start without allocating a
@@ -396,11 +468,11 @@ pub fn build_sae_support_seed(
             atom_rows[atom as usize].push(row);
         }
     }
+    let mut residual = request.target.to_owned();
     let starts = (0..k_atoms)
-        .into_par_iter()
         .map(|atom| {
             start_coordinates(
-                request.target,
+                &mut residual,
                 &atom_rows[atom],
                 atom,
                 &atom_kinds[atom],
@@ -408,7 +480,8 @@ pub fn build_sae_support_seed(
                 request.random_state,
             )
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(residual);
     let mut placed = vec![0usize; k_atoms];
     let coords = indices
         .iter()

@@ -237,7 +237,14 @@ impl SaeSupportArdLayout {
                      coordinate; the support lane searches log precisions"
                 ));
             }
-            euclidean.push(periods.iter().map(Option::is_none).collect::<Vec<_>>());
+            // A unit vector's precision only scales a constant, so a sphere's is held too.
+            let flat = term.assignment.atom_retraction_adds_the_step(atom);
+            euclidean.push(
+                periods
+                    .iter()
+                    .map(|period| flat && period.is_none())
+                    .collect::<Vec<_>>(),
+            );
         }
         // One coordinate per Euclidean (atom, axis) at every atom count, the dense
         // lane's only layout since #3824.
@@ -2101,7 +2108,13 @@ pub fn fit_sae_support_sparse(
         random_state: request.random_state,
     })?;
     let ard_precisions = (0..term_seed.term.k_atoms())
-        .map(|atom| vec![1.0; term_seed.term.assignment.atom_coord_dim(atom)])
+        .map(|atom| {
+            let assignment = &term_seed.term.assignment;
+            // On a tangent plane, precision ½ has the density `1/4π` of the uniform prior on
+            // the unit sphere.
+            let precision = if assignment.atom_retraction_adds_the_step(atom) { 1.0 } else { 0.5 };
+            vec![precision; assignment.atom_coord_dim(atom)]
+        })
         .collect::<Vec<_>>();
     let outer = run_sae_support_outer(SaeSupportOuterRequest {
         term: term_seed.term,

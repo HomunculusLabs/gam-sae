@@ -157,10 +157,7 @@ impl SaeSupportNewtonDisplacement {
 mod test_support {
     impl super::SaeSupportNewtonDisplacement {
         /// Every parameter's remaining first-order Newton displacement is within
-        /// `tolerance` of the iterate scale. The inner certificate is Newton–Kantorovich's
-        /// (`SaeSupportSparseTerm::support_kantorovich_certificate`, #2576), which bounds the
-        /// displacement's Euclidean norm off the exact symmetry directions; this
-        /// per-parameter reading of it is what the tests of the displacement assert.
+        /// `tolerance` of the iterate scale.
         pub(crate) fn certifies(&self, parameter_scale: f64, tolerance: f64) -> bool {
             parameter_scale.is_finite()
                 && parameter_scale >= 1.0
@@ -170,60 +167,6 @@ mod test_support {
                 && self.max_abs() <= tolerance * parameter_scale
         }
     }
-}
-
-/// What the Newton–Kantorovich certificate decided at an installed support state
-/// ([`SaeSupportSparseTerm::support_kantorovich_certificate`], #2576).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum SupportKantorovichVerdict {
-    /// A local minimum lies within `radius` (Euclidean, over the whole state) of the
-    /// iterate: a point with positive definite Hessian, unique in that ball, or, where
-    /// `symmetry_directions` exact symmetry directions were projected off, the orbit of
-    /// one, unique on the slice. `shift` is the certified `μ` with `A − μ·I ≻ 0` on the
-    /// slice, `lipschitz` the Hessian's Lipschitz bound and `eta` the bound on `‖A⁻¹g‖₂`.
-    /// `profiled_phases` periodic atoms had their phase orbit profiled out (#3258): the
-    /// radius then also covers the phase representative's distance to the minimum.
-    Certified {
-        radius: f64,
-        shift: f64,
-        lipschitz: f64,
-        eta: f64,
-        symmetry_directions: usize,
-        profiled_phases: usize,
-    },
-    /// #3258: the orbit of a local minimum of the phase-profiled objective passes within
-    /// `radius` of the iterate, so every output invariant under the phases of
-    /// `phase_atoms` (each decode, the fitted values, the data fit and the smoothing
-    /// energy) is certified, but the minimum itself is only placed within
-    /// `radius + phase_bound` of the iterate, beyond the bound: the phases are unresolved
-    /// at this tolerance, and are not claimed.
-    PhaseUnresolved {
-        radius: f64,
-        shift: f64,
-        lipschitz: f64,
-        eta: f64,
-        symmetry_directions: usize,
-        phase_atoms: Vec<usize>,
-        phase_bound: f64,
-    },
-    /// A hypothesis was not established at this iterate; the reason names it.
-    NotCertified(String),
-}
-
-/// The exact Hessian's Lipschitz constant on a ball
-/// ([`SaeSupportSparseTerm::support_hessian_lipschitz_bound`], #2576), or why a basis ball
-/// bound it is built from does not exist there.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum SupportHessianLipschitz {
-    Bounded(f64),
-    Unavailable(String),
-}
-
-/// Why one row's terms of the Lipschitz bound were not formed: a basis ball bound that
-/// does not exist on the ball, or a failed evaluation.
-enum LipschitzRowRefusal {
-    Unavailable(String),
-    Failed(String),
 }
 
 /// Typed refusal to mint a support-term stationarity certificate. Evaluation
@@ -311,17 +254,9 @@ pub struct SaeSupportFixedPointReport {
     /// The exact Newton displacement the state certified on (#2933 F08).
     pub newton_displacement: SaeSupportNewtonDisplacement,
     pub max_recurrence_change: f64,
-    /// True only when the Newton–Kantorovich certificate places a local minimum (the orbit
-    /// of one, under an exact symmetry) within the tolerance (times the iterate scale) of
-    /// the returned state (#2576). It is priced after two consecutive cycles pass the
-    /// first-order and recurrence screens, or at a cycle that neither the sweeps nor the
-    /// coupled step move.
+    /// True only when the exact Newton displacement is within tolerance of the iterate scale
+    /// and the exact Hessian has no resolved negative curvature.
     pub recurred: bool,
-    /// #3258: periodic atoms whose phase the certificate profiled out and could not
-    /// resolve within the tolerance. The orbit of the minimum is certified, so every
-    /// output invariant under those phases is; the phase coordinate of each listed
-    /// atom is not. Empty when every parameter is certified.
-    pub phase_unresolved_atoms: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -944,13 +879,14 @@ struct SupportOuterDifferentialSlot {
     phi: Array1<f64>,
     jet: Array2<f64>,
     second_jet: Array3<f64>,
+    /// The slot's exact prior curvature less the diagonal the majorizer carries.
+    prior_hessian_remainder: Array2<f64>,
 }
 
 struct SupportOuterDifferentialRow {
     slots: Vec<SupportOuterDifferentialSlot>,
     jacobian: Array2<f64>,
     residual: Array1<f64>,
-    prior_hessian_remainder: Array1<f64>,
     prior_majorizer_derivative: Array1<f64>,
 }
 
@@ -1119,83 +1055,6 @@ pub(crate) fn certify_shifted_pd(
     let mut scaled = a.to_owned();
     scaled.scaled_add(-tau, &b);
     certify_formed_shifted_pd(scaled, tau)
-}
-
-/// [`certify_shifted_pd`] with `B = I`, on an owned `A` that is shifted in place, so
-/// no dense identity is formed (#2576: the Newton–Kantorovich certificate's
-/// `A − μ·I ≻ 0`).
-pub(crate) fn certify_shifted_identity_pd(
-    mut a: Array2<f64>,
-    tau: f64,
-) -> Result<CertifiedShiftedPd, ShiftedPdRefusal> {
-    let dim = a.nrows();
-    if a.dim() != (dim, dim) {
-        return Err(ShiftedPdRefusal::ShapeMismatch {
-            a: a.dim(),
-            b: (dim, dim),
-        });
-    }
-    if !tau.is_finite() {
-        return Err(ShiftedPdRefusal::NonFinite);
-    }
-    for index in 0..dim {
-        a[[index, index]] -= tau;
-    }
-    certify_formed_shifted_pd(a, tau)
-}
-
-/// An orthonormal basis, as columns, of the span of `vectors` in `ℝ^dim` (#2576: the
-/// exact symmetry directions the Newton–Kantorovich certificate projects off). Two
-/// passes of [`support_orthonormalize_columns`]: the first loses orthonormality in
-/// proportion to the Gram's conditioning, the second restores it to rounding.
-fn support_orthonormal_span(dim: usize, vectors: &[Array1<f64>]) -> Result<Array2<f64>, String> {
-    let mut columns = Array2::<f64>::zeros((dim, vectors.len()));
-    for (column, vector) in vectors.iter().enumerate() {
-        if vector.len() != dim {
-            return Err(format!(
-                "support symmetry span: vector {column} has length {}, expected {dim}",
-                vector.len()
-            ));
-        }
-        columns.column_mut(column).assign(vector);
-    }
-    support_orthonormalize_columns(support_orthonormalize_columns(columns)?)
-}
-
-/// `V·W·Λ^{-1/2}` from the Gram `VᵀV = WΛWᵀ`, keeping the eigenvalues the decomposition
-/// resolves from zero ([`gam_linalg::roundoff::resolved_eigenvalue_count`]; the Gram's
-/// formation band is `γ_dim·max‖vᵢ‖²` by Cauchy–Schwarz), so a dependent or vanishing
-/// column adds no direction.
-fn support_orthonormalize_columns(columns: Array2<f64>) -> Result<Array2<f64>, String> {
-    let (dim, count) = columns.dim();
-    if count == 0 {
-        return Ok(columns);
-    }
-    let gram = columns.t().dot(&columns);
-    let (values, vectors) = gram
-        .eigh(Side::Lower)
-        .map_err(|error| format!("support symmetry span Gram spectrum: {error}"))?;
-    let largest = gram.diag().iter().copied().fold(0.0_f64, f64::max);
-    let resolved = gam_linalg::roundoff::resolved_eigenvalue_count(
-        &values.to_vec(),
-        gam_linalg::roundoff::accumulation_growth(dim) * largest,
-    );
-    let mut out = Array2::<f64>::zeros((dim, resolved));
-    for (position, mode) in ((count - resolved)..count).enumerate() {
-        let combination = vectors
-            .column(mode)
-            .mapv(|value| value / values[mode].sqrt());
-        out.column_mut(position).assign(&columns.dot(&combination));
-    }
-    Ok(out)
-}
-
-/// `x − V·(Vᵀx)`: `x` without its component in the span of `V`'s orthonormal columns.
-fn support_project_off(basis: &Array2<f64>, vector: ndarray::ArrayView1<'_, f64>) -> Array1<f64> {
-    if basis.ncols() == 0 {
-        return vector.to_owned();
-    }
-    &vector - &basis.dot(&basis.t().dot(&vector))
 }
 
 /// Whether a harmonic roughness Gram on `[1, sin ω₁t, cos ω₁t, …]` commutes exactly with
@@ -2484,8 +2343,7 @@ impl SaeSupportSparseTerm {
             );
             // `B_new = T B_old`, hence `S_new = T S_old Tᵀ` for orthogonal T. A Gram that
             // commutes with every harmonic rotation is its own transport exactly, and is kept
-            // bitwise: rounding `T S Tᵀ` would break the exact commutation the phase orbit
-            // of the Newton–Kantorovich certificate is read from (#3258).
+            // bitwise.
             let transported = |penalty: &Array2<f64>| {
                 if support_penalty_commutes_with_harmonic_rotations(penalty, basis_size) {
                     penalty.clone()
@@ -3759,6 +3617,14 @@ impl SaeSupportSparseTerm {
                         prior.psd_majorizer_hess();
                     coord_cursor += 1;
                 }
+                // The jets are already tangent on a sphere; the prior's gradient is not.
+                if let Some(tangent) =
+                    self.slot_tangent(atom, self.assignment.coords_for_slot(row, slot))
+                {
+                    let block = ndarray::s![coord_cursor - tangent.nrows()..coord_cursor];
+                    let along = tangent.dot(&system.rows[row].gt.slice(block));
+                    system.rows[row].gt.slice_mut(block).assign(&along);
+                }
             }
             for block in &blocks {
                 for basis in 0..block.phi.len() {
@@ -3976,8 +3842,20 @@ impl SaeSupportSparseTerm {
             .collect::<Result<Vec<_>, String>>()
     }
 
+    /// `I − ttᵀ` where `atom`'s coordinate is a unit vector `t`, which has one component more
+    /// than the manifold has dimensions; `None` on a flat or periodic chart.
+    fn slot_tangent(&self, atom: usize, t: &[f64]) -> Option<Array2<f64>> {
+        (!self.assignment.atom_retraction_adds_the_step(atom)).then(|| {
+            Array2::from_shape_fn((t.len(), t.len()), |(a, b)| {
+                f64::from(u8::from(a == b)) - t[a] * t[b]
+            })
+        })
+    }
+
     /// One active slot's analytic second jet `∂²Φ/∂t∂t` at `coordinates`, shape
-    /// `(1, m, d, d)`: from the atom's dedicated second-jet evaluator, else its basis
+    /// `(1, m, d, d)`. On a sphere it is the Riemannian one, `P(∂²Φ)P − (t·∂Φ)P` with
+    /// `P = I − ttᵀ`: the second derivative along the great circles the coordinate moves on.
+    /// It comes from the atom's dedicated second-jet evaluator, else its basis
     /// evaluator's dynamic hook. `None` when the basis exposes neither. Every consumer of
     /// a slot's exact curvature reads this one seam, so no two of them can disagree about
     /// it.
@@ -3987,17 +3865,31 @@ impl SaeSupportSparseTerm {
         coordinates: ArrayView2<'_, f64>,
     ) -> Result<Option<ndarray::Array4<f64>>, String> {
         let atom = &self.atoms[atom_index];
-        if let Some(evaluator) = atom.basis_second_jet.as_ref() {
-            return evaluator.second_jet(coordinates).map(Some);
+        let second = match atom.basis_second_jet.as_ref() {
+            Some(evaluator) => Some(evaluator.second_jet(coordinates)?),
+            None => atom
+                .basis_evaluator
+                .as_ref()
+                .and_then(|evaluator| evaluator.second_jet_dyn(coordinates))
+                .transpose()?,
+        };
+        let Some(tangent) = self.slot_tangent(atom_index, &coordinates.row(0).to_vec()) else {
+            return Ok(second);
+        };
+        let Some(mut second) = second else {
+            return Ok(None);
+        };
+        let evaluator = atom.basis_evaluator.as_ref().ok_or_else(|| {
+            format!("SaeSupportSparseTerm::slot_second_jet: atom {atom_index} has no evaluator")
+        })?;
+        let (_, jet) = evaluator.evaluate(coordinates)?;
+        for basis in 0..atom.basis_size() {
+            let outward = jet.slice(ndarray::s![0, basis, ..]).dot(&coordinates.row(0));
+            let mut block = second.slice_mut(ndarray::s![0, basis, .., ..]);
+            let along = tangent.dot(&block).dot(&tangent) - &tangent * outward;
+            block.assign(&along);
         }
-        match atom
-            .basis_evaluator
-            .as_ref()
-            .and_then(|evaluator| evaluator.second_jet_dyn(coordinates))
-        {
-            Some(second) => second.map(Some),
-            None => Ok(None),
-        }
+        Ok(Some(second))
     }
 
     fn support_outer_differential_row(
@@ -4016,7 +3908,6 @@ impl SaeSupportSparseTerm {
                 .sum::<usize>();
             let mut fitted = Array1::<f64>::zeros(self.output_dim);
             let mut jacobian = Array2::<f64>::zeros((q, self.output_dim));
-            let mut prior_hessian_remainder = Array1::<f64>::zeros(q);
             let mut prior_majorizer_derivative = Array1::<f64>::zeros(q);
             let mut slots = Vec::with_capacity(support.len());
             let mut coordinate_offset = 0usize;
@@ -4055,12 +3946,12 @@ impl SaeSupportSparseTerm {
                 }
 
                 let periods = self.atom_ard_axis_periods(atom_index);
+                let mut prior_hessian_remainder = Array2::<f64>::zeros((d, d));
                 for axis in 0..d {
                     let alpha = ard_precisions[atom_index][axis];
                     let coordinate = coordinates[axis];
                     let prior = ArdAxisPrior::eval(alpha, coordinate, periods[axis]);
-                    prior_hessian_remainder[coordinate_offset + axis] =
-                        prior.negative_hessian_remainder();
+                    prior_hessian_remainder[[axis, axis]] = prior.negative_hessian_remainder();
                     prior_majorizer_derivative[coordinate_offset + axis] = match periods[axis] {
                         None => 0.0,
                         Some(period) => {
@@ -4071,6 +3962,24 @@ impl SaeSupportSparseTerm {
                     };
                 }
 
+                // On a sphere `½Σ αₐtₐ²` curves by `P·diag(α)·P − (tᵀdiag(α)t)P`, which is zero
+                // for equal precisions. The outward direction is not a coordinate; it keeps the
+                // majorizer's stiffness, which the prior's normalizer cancels.
+                if let Some(tangent) = self.slot_tangent(atom_index, coordinates) {
+                    let precision = Array2::from_diag(&ndarray::ArrayView1::from(
+                        ard_precisions[atom_index].as_slice(),
+                    ));
+                    let outward = coordinates
+                        .iter()
+                        .zip(&ard_precisions[atom_index])
+                        .map(|(t, alpha)| alpha * t * t)
+                        .sum::<f64>();
+                    prior_hessian_remainder = tangent.dot(&precision).dot(&tangent)
+                        - &tangent * (2.0 * outward)
+                        + Array2::<f64>::eye(d) * outward
+                        - &precision;
+                }
+
                 slots.push(SupportOuterDifferentialSlot {
                     atom: atom_index,
                     coordinate_offset,
@@ -4078,6 +3987,7 @@ impl SaeSupportSparseTerm {
                     phi: scratch.phi_row().to_owned(),
                     jet: scratch.jet.slice(ndarray::s![0, .., ..]).to_owned(),
                     second_jet: second.slice(ndarray::s![0, .., .., ..]).to_owned(),
+                    prior_hessian_remainder,
                 });
                 coordinate_offset += d;
             }
@@ -4085,16 +3995,15 @@ impl SaeSupportSparseTerm {
                 slots,
                 jacobian,
                 residual: &target.row(row) - &fitted,
-                prior_hessian_remainder,
                 prior_majorizer_derivative,
             })
         }
     }
 
-    /// `Σ_m Σ_p ∂²φ_m/∂t_a∂t_b · B_mp · r_p` for one slot of one row: the second
-    /// derivative of the slot's decoder output contracted with the row residual.
-    /// The exact coordinate block carries it with a minus sign.
-    fn support_outer_residual_second_derivative(
+    /// The exact coordinate block of one slot less the majorizer's: the prior's remainder
+    /// less `Σ_m Σ_p ∂²φ_m/∂t_a∂t_b · B_mp · r_p`, the second derivative of the slot's
+    /// decoder output contracted with the row residual.
+    fn exact_coordinate_excess(
         &self,
         row: &SupportOuterDifferentialRow,
         slot: &SupportOuterDifferentialSlot,
@@ -4110,7 +4019,7 @@ impl SaeSupportSparseTerm {
                 residual_second += coefficient * decoder[[basis, output]] * row.residual[output];
             }
         }
-        residual_second
+        slot.prior_hessian_remainder[[axis_a, axis_b]] - residual_second
     }
 
     /// Row factors of the preconditioner for the solves against the exact `A`: the
@@ -4165,13 +4074,9 @@ impl SaeSupportSparseTerm {
                     let d = self.atoms[slot.atom].latent_dim();
                     for axis_a in 0..d {
                         for axis_b in 0..d {
-                            excess[[offset + axis_a, offset + axis_b]] -= self
-                                .support_outer_residual_second_derivative(
-                                    row, slot, axis_a, axis_b,
-                                );
+                            excess[[offset + axis_a, offset + axis_b]] +=
+                                self.exact_coordinate_excess(row, slot, axis_a, axis_b);
                         }
-                        excess[[offset + axis_a, offset + axis_a]] +=
-                            row.prior_hessian_remainder[offset + axis_a];
                     }
                 }
                 let symmetric = (&excess + &excess.t()) * 0.5;
@@ -4215,14 +4120,12 @@ impl SaeSupportSparseTerm {
                     row_start + slot.coordinate_offset..row_start + slot.coordinate_offset + d
                 ]);
 
-                // Exact residual curvature in the coordinate-coordinate block:
-                // `-sum_p r_p d2f_p/dt_a dt_b`.
+                // Exact residual and prior curvature in the coordinate-coordinate block.
                 for axis_a in 0..d {
                     let mut correction = 0.0_f64;
                     for axis_b in 0..d {
-                        let residual_second = self
-                            .support_outer_residual_second_derivative(row, slot, axis_a, axis_b);
-                        correction -= residual_second * local_t[axis_b];
+                        correction +=
+                            self.exact_coordinate_excess(row, slot, axis_a, axis_b) * local_t[axis_b];
                     }
                     // Exact coordinate-decoder residual cross block.
                     for basis in 0..m {
@@ -4233,8 +4136,6 @@ impl SaeSupportSparseTerm {
                                 * vector.beta[slot.beta_offset + basis * self.output_dim + output];
                         }
                     }
-                    correction += row.prior_hessian_remainder[slot.coordinate_offset + axis_a]
-                        * local_t[axis_a];
                     out.t[row_start + slot.coordinate_offset + axis_a] += correction;
                 }
 
@@ -4363,17 +4264,9 @@ impl SaeSupportSparseTerm {
                 let m = atom.basis_size();
                 for axis_a in 0..d {
                     let t_a = row_start + slot.coordinate_offset + axis_a;
-                    // Exact residual curvature `-sum_p r_p d2f_p/dt_a dt_b`, and the
-                    // prior's Hessian remainder on the diagonal.
                     for axis_b in 0..d {
-                        let residual_second = self
-                            .support_outer_residual_second_derivative(row, slot, axis_a, axis_b);
-                        let mut correction = -residual_second;
-                        if axis_a == axis_b {
-                            correction +=
-                                row.prior_hessian_remainder[slot.coordinate_offset + axis_a];
-                        }
-                        exact[[t_a, row_start + slot.coordinate_offset + axis_b]] += correction;
+                        exact[[t_a, row_start + slot.coordinate_offset + axis_b]] +=
+                            self.exact_coordinate_excess(row, slot, axis_a, axis_b);
                     }
                     // Exact coordinate-decoder residual cross block, both triangles.
                     for basis in 0..m {
@@ -5260,174 +5153,6 @@ impl SaeSupportSparseTerm {
         } else {
             Err(format!(
                 "support gradient rounding band is not finite: {band:e}"
-            ))
-        }
-    }
-
-    /// A Lipschitz constant `L` of the exact Hessian `A` of the penalized objective on
-    /// the closed ball `B(θ, radius)` in the Euclidean norm of the whole state (#2576):
-    /// `‖A(x) − A(y)‖₂ ≤ L‖x − y‖₂` there, the constant the Newton–Kantorovich
-    /// certificate needs ([`Self::support_kantorovich_certificate`]).
-    ///
-    /// The smoothing quadratic has a constant Hessian and the admission charges are
-    /// constant, so `A` varies only through the data term `½Σᵢ‖rᵢ‖²` and the coordinate
-    /// priors, and by the mean value theorem `L` may be any bound on `‖D³F‖` over the
-    /// ball. Row `i` decodes `fᵢ = Σ_s B_sᵀφ_s(t_s)`, which is linear in the decoder, so
-    /// for directions `u, v, w`
-    /// `D³Fᵢ[u,v,w] = ⟨D²fᵢ[u,v], Dfᵢ[w]⟩ + ⟨D²fᵢ[u,w], Dfᵢ[v]⟩ + ⟨D²fᵢ[v,w], Dfᵢ[u]⟩
-    /// − ⟨rᵢ, D³fᵢ[u,v,w]⟩`, every `D²fᵢ` term carries at least one coordinate direction
-    /// and every `D³fᵢ` term at least two. For unit directions write `|uᵢ|` for the norm
-    /// of `u`'s coordinates on row `i`, so `Σᵢ|uᵢ|² ≤ 1`, and bound its decoder part by
-    /// one. Slot `s` decodes `Σ_b φ_{s,b}(t_s) B_{s,b}` over its atom's basis columns
-    /// `b` and decoder rows `B_{s,b}`. The basis ball bounds `σ_{k,b} ≥ sup‖∂^kφ_b‖`
-    /// ([`SaeBasisSecondJet::jet_ball_bound`]) bound a unit-weighted jet by
-    /// `U_k = (Σ_b σ_{k,b}²)^{1/2}` (Cauchy–Schwarz over the columns) and a
-    /// decoder-weighted one, for every decoder in the ball, by
-    /// `W_k = Σ_b σ_{k,b}‖B_{s,b}‖ + radius·U_k`. The row's slots are distinct atoms with
-    /// disjoint decoder blocks, so
-    /// `‖Dfᵢ[w]‖ ≤ N1tᵢ|wᵢ| + N1Bᵢ`, `‖D²fᵢ[u,v]‖ ≤ N2ttᵢ|uᵢ||vᵢ| + N2tBᵢ(|uᵢ| + |vᵢ|)` and
-    /// `‖D³fᵢ[u,v,w]‖ ≤ N3tttᵢ|uᵢ||vᵢ||wᵢ| + N3ttBᵢ(|uᵢ||vᵢ| + |uᵢ||wᵢ| + |vᵢ||wᵢ|)`, where
-    /// `N1t = (Σ_s W₁²)^{1/2}`, `N1B = (Σ_s U₀²)^{1/2}`, `N2tt = max_s W₂`,
-    /// `N2tB = max_s U₁`, `N3ttt = max_s W₃` and `N3ttB = max_s U₂`.
-    ///
-    /// Summed over rows, a term with at least two coordinate factors is at most its
-    /// largest row coefficient, since `Σᵢ|uᵢ||vᵢ| ≤ 1`. The one term with a single
-    /// coordinate factor, `N2tB·N1B`, is at most `(Σᵢ (N2tBᵢ N1Bᵢ)²)^{1/2}` per factor by
-    /// Cauchy–Schwarz. On the ball the residual is at most `‖rᵢ‖ + (N1tᵢ + N1Bᵢ)·radius`,
-    /// and the priors add `sup|V‴|`: zero on a Euclidean axis and `ακ` on a periodic one.
-    /// So `L = 3·(max N2tt N1t + max N2tt N1B + 2 max N2tB N1t + 2 (Σ (N2tB N1B)²)^{1/2})
-    /// + max ‖r‖N3ttt + 3 max ‖r‖N3ttB + max sup|V‴|`. Where a basis has no ball bound
-    /// (the ball reaches a kernel center whose jets are unbounded), this construction has
-    /// no constant to offer, and the bound is `Unavailable` with that reason.
-    fn support_hessian_lipschitz_bound(
-        &self,
-        target: ArrayView2<'_, f64>,
-        ard_precisions: &[Vec<f64>],
-        radius: f64,
-    ) -> Result<SupportHessianLipschitz, String> {
-        if !(radius.is_finite() && radius >= 0.0) {
-            return Err(format!(
-                "support Hessian Lipschitz bound: radius must be finite and nonnegative, \
-                 got {radius}"
-            ));
-        }
-        let residual = self.raw_residual(target)?;
-        let decoder_row_norms: Vec<Vec<f64>> = self
-            .atoms
-            .iter()
-            .map(|atom| {
-                atom.decoder_coefficients()
-                    .rows()
-                    .into_iter()
-                    .map(|row| row.dot(&row).sqrt())
-                    .collect()
-            })
-            .collect();
-        // Per row: the three maxima over two-or-more-coordinate terms, the residual
-        // terms, and the squared single-coordinate term.
-        let rows = (0..self.n_obs())
-            .into_par_iter()
-            .map(
-                |row| -> Result<([f64; 3], [f64; 2], f64), LipschitzRowRefusal> {
-                    let (mut n1t_sq, mut n1b_sq) = (0.0_f64, 0.0_f64);
-                    let (mut n2tt, mut n2tb) = (0.0_f64, 0.0_f64);
-                    let (mut n3ttt, mut n3ttb) = (0.0_f64, 0.0_f64);
-                    for (slot, &atom) in self.assignment.support_indices(row).iter().enumerate() {
-                        let atom = atom as usize;
-                        let evaluator = self.atoms[atom].basis_second_jet.as_ref().ok_or_else(|| {
-                        LipschitzRowRefusal::Failed(format!(
-                            "support Hessian Lipschitz bound: atom {atom} ('{}') carries no \
-                             second-jet evaluator, so its jet ball bound is unavailable",
-                            self.atoms[atom].name
-                        ))
-                    })?;
-                        let center =
-                            ndarray::ArrayView1::from(self.assignment.coords_for_slot(row, slot));
-                        let bound = match evaluator
-                            .jet_ball_bound(center, radius)
-                            .map_err(LipschitzRowRefusal::Failed)?
-                        {
-                            crate::basis::SaeBasisJetBallCapability::Bounded(bound) => bound,
-                            crate::basis::SaeBasisJetBallCapability::Unavailable(reason) => {
-                                return Err(LipschitzRowRefusal::Unavailable(format!(
-                                    "atom {atom} ('{}') on row {row}: {reason}",
-                                    self.atoms[atom].name
-                                )));
-                            }
-                        };
-                        let row_norms = &decoder_row_norms[atom];
-                        if bound.columns.len() != row_norms.len() {
-                            return Err(LipschitzRowRefusal::Failed(format!(
-                                "support Hessian Lipschitz bound: atom {atom} ('{}') has a ball \
-                             bound over {} basis columns but {} decoder rows",
-                                self.atoms[atom].name,
-                                bound.columns.len(),
-                                row_norms.len()
-                            )));
-                        }
-                        n1t_sq += bound.decoder_weighted(1, row_norms, radius).powi(2);
-                        n1b_sq += bound.unit_weighted(0).powi(2);
-                        n2tt = n2tt.max(bound.decoder_weighted(2, row_norms, radius));
-                        n2tb = n2tb.max(bound.unit_weighted(1));
-                        n3ttt = n3ttt.max(bound.decoder_weighted(3, row_norms, radius));
-                        n3ttb = n3ttb.max(bound.unit_weighted(2));
-                    }
-                    let (n1t, n1b) = (n1t_sq.sqrt(), n1b_sq.sqrt());
-                    let row_residual = residual
-                        .row(row)
-                        .iter()
-                        .map(|value| value * value)
-                        .sum::<f64>()
-                        .sqrt()
-                        + (n1t + n1b) * radius;
-                    Ok((
-                        [n2tt * n1t, n2tt * n1b, n2tb * n1t],
-                        [row_residual * n3ttt, row_residual * n3ttb],
-                        (n2tb * n1b).powi(2),
-                    ))
-                },
-            )
-            .try_reduce(
-                || ([0.0; 3], [0.0; 2], 0.0),
-                |left, right| {
-                    Ok((
-                        [
-                            left.0[0].max(right.0[0]),
-                            left.0[1].max(right.0[1]),
-                            left.0[2].max(right.0[2]),
-                        ],
-                        [left.1[0].max(right.1[0]), left.1[1].max(right.1[1])],
-                        left.2 + right.2,
-                    ))
-                },
-            );
-        let (three, residual_terms, single_sq) = match rows {
-            Ok(terms) => terms,
-            Err(LipschitzRowRefusal::Unavailable(reason)) => {
-                return Ok(SupportHessianLipschitz::Unavailable(reason));
-            }
-            Err(LipschitzRowRefusal::Failed(error)) => return Err(error),
-        };
-        let mut prior = 0.0_f64;
-        for atom in 0..self.k_atoms() {
-            if self.atom_rows[atom].is_empty() {
-                continue;
-            }
-            for (axis, period) in self.atom_ard_axis_periods(atom).iter().enumerate() {
-                if let Some(period) = period {
-                    prior = prior.max(ard_precisions[atom][axis] * std::f64::consts::TAU / period);
-                }
-            }
-        }
-        let bound = 3.0 * (three[0] + three[1] + 2.0 * three[2] + 2.0 * single_sq.sqrt())
-            + residual_terms[0]
-            + 3.0 * residual_terms[1]
-            + prior;
-        if bound.is_finite() {
-            Ok(SupportHessianLipschitz::Bounded(bound))
-        } else {
-            Err(format!(
-                "support Hessian Lipschitz bound is not finite: {bound:e}"
             ))
         }
     }
@@ -7227,6 +6952,10 @@ impl SaeSupportSparseTerm {
             format!("SaeSupportSparseTerm::fill_active_eval: atom {atom_idx} has no evaluator")
         })?;
         evaluator.evaluate_into(phi, jet, coords)?;
+        if let Some(tangent) = self.slot_tangent(atom_idx, slot_coords) {
+            let along = jet.index_axis(ndarray::Axis(0), 0).dot(&tangent);
+            jet.index_axis_mut(ndarray::Axis(0), 0).assign(&along);
+        }
         // Hoist the decoder and accumulate BY ROW. This is the hottest
         // function in the fit -- 40% of profiled samples -- and it runs once per
         // (row, slot). Re-resolving `decoder_coefficients()` inside the inner
@@ -8020,7 +7749,53 @@ impl SaeSupportSparseTerm {
     /// inside that band while the row's gradient falls by more than its gradients' rounding
     /// bands. The objective is bounded below, and a floating-point gradient cannot keep
     /// falling by resolved amounts, so only finitely many steps are ever accepted.
+    ///
+    /// The solve runs in units of the target's root mean square, because its certificates
+    /// are relative to objectives of order one.
     pub fn solve_coordinates_fixed_decoder(
+        &mut self,
+        target: ArrayView2<'_, f64>,
+        ard_precisions: &[Vec<f64>],
+        tolerance: f64,
+        trust_radius: f64,
+    ) -> Result<SaeSupportCoordinateFixedPointReport, String> {
+        let energy = target.iter().map(|value| value * value).sum::<f64>() / target.len() as f64;
+        if !(energy.is_finite() && energy > 0.0) {
+            return self.solve_coordinates_near_unit_scale(
+                target,
+                ard_precisions,
+                tolerance,
+                trust_radius,
+            );
+        }
+        let decoders = self
+            .atoms
+            .iter()
+            .map(|atom| atom.decoder_coefficients().clone())
+            .collect::<Vec<_>>();
+        self.scale_decoders(energy.sqrt().recip());
+        let precisions = ard_precisions
+            .iter()
+            .map(|axes| axes.iter().map(|alpha| alpha / energy).collect())
+            .collect::<Vec<Vec<f64>>>();
+        let report = self.solve_coordinates_near_unit_scale(
+            (&target / energy.sqrt()).view(),
+            &precisions,
+            tolerance,
+            trust_radius,
+        );
+        for (atom, decoder) in self.atoms.iter_mut().zip(decoders) {
+            atom.set_decoder_coefficients(decoder)?;
+        }
+        report.map(|report| SaeSupportCoordinateFixedPointReport {
+            objective: report.objective * energy,
+            coordinate_l2: report.coordinate_l2 * energy,
+            coordinate_max_abs: report.coordinate_max_abs * energy,
+            ..report
+        })
+    }
+
+    fn solve_coordinates_near_unit_scale(
         &mut self,
         target: ArrayView2<'_, f64>,
         ard_precisions: &[Vec<f64>],
@@ -8359,10 +8134,10 @@ impl SaeSupportSparseTerm {
 
     /// The dimension of the dense exact stationarity pencil, once its workspace is
     /// admitted by the cgroup-aware in-core ledger (#2576). A certified fixed point is
-    /// stationary AND curvature-audited, so neither the audit nor the Newton–Kantorovich
-    /// certificate is ever skipped for the work a solve has or has not done; admitting
-    /// them by a cycle count let a solve that certified in fewer cycles than the pencil's
-    /// dimension certify a saddle. Their one admission is the resource they need. Where
+    /// stationary AND curvature-audited, so the audit is never skipped for the work a solve
+    /// has or has not done; admitting it by a cycle count let a solve that certified in
+    /// fewer cycles than the pencil's dimension certify a saddle. Its one admission is the
+    /// resource it needs. Where
     /// the workspace does not fit, this lane has no matrix-free certificate, so the
     /// stationary state is refused instead of certified.
     fn admitted_dense_pencil_dim(&self) -> Result<usize, String> {
@@ -8822,8 +8597,13 @@ impl SaeSupportSparseTerm {
         // decoder sweep is the EXACT block minimiser of `B` given `T`, so the
         // fixed point is `T ↦ C(D(T))` and carrying `B` in the history would
         // store `Σ_k M_k·P` redundant numbers per column.
-        let mut accelerator = AndersonAccelerator::new(SUPPORT_ANDERSON_DEPTH)
-            .map_err(|error| format!("SaeSupportSparseTerm::solve_fixed_point: {error}"))?;
+        // A support move can change the coordinate layout, whose width an accelerator keeps
+        // through its reset, so a move starts a new one.
+        let new_accelerator = || {
+            AndersonAccelerator::new(SUPPORT_ANDERSON_DEPTH)
+                .map_err(|error| format!("SaeSupportSparseTerm::solve_fixed_point: {error}"))
+        };
+        let mut accelerator = new_accelerator()?;
         let mut cycle_start = Vec::with_capacity(self.coordinate_state_len());
         let mut cycle_end = Vec::with_capacity(self.coordinate_state_len());
         let mut cycle_residual = Vec::with_capacity(self.coordinate_state_len());
@@ -9272,7 +9052,7 @@ impl SaeSupportSparseTerm {
                             // chart) logged 20 proposals as unpolishable; its plateau proposals'
                             // polishes did not recur within 200 cycles, at relative coordinate
                             // KKT ~1e-6.
-                            let polish = moved.solve_coordinates_fixed_decoder(
+                            let polish = moved.solve_coordinates_near_unit_scale(
                                 target,
                                 ard_precisions,
                                 tolerance,
@@ -9307,7 +9087,7 @@ impl SaeSupportSparseTerm {
                                         // accelerator holds describes a map that no longer
                                         // exists, and the two-cycle recurrence has to be
                                         // re-established against the new support.
-                                        accelerator.reset();
+                                        accelerator = new_accelerator()?;
                                         taken_step.clear();
                                         taken_step.resize(self.coordinate_state_len(), 0.0);
                                         last_objective = None;
@@ -9323,17 +9103,16 @@ impl SaeSupportSparseTerm {
                         }
                     }
                 }
-                // #2576 — the certificate, priced where the screen passed twice and where
-                // neither the sweeps nor the coupled step moved the state. Every limb
-                // above is a schedule: the objective recurrence is relative to an
-                // objective that can carry any additive constant, the state recurrence
-                // sees `(1 − ρ)` of the remaining error of a slowly contracting
-                // alternation, and the diagonal-scaled residual cannot see coupled weakly
-                // curved directions. The state is returned only when the Newton–Kantorovich
-                // theorem places a strict local minimum within tolerance of the iterate
-                // scale of it ([`Self::support_kantorovich_certificate`]). The exact Newton
-                // displacement is its first-order distance, so one whose largest entry
-                // already exceeds the bound is refused without the dense factorization.
+                // The certificate, priced where the screen passed twice and where neither the
+                // sweeps nor the coupled step moved the state. Every limb above is a
+                // schedule: the objective recurrence is relative to an objective that can
+                // carry any additive constant, the state recurrence sees `(1 − ρ)` of the
+                // remaining error of a slowly contracting alternation, and the
+                // diagonal-scaled residual cannot see coupled weakly curved directions. The
+                // state is returned when the exact Newton step to its stationary point is
+                // within tolerance of the iterate scale and no direction of the exact Hessian
+                // has a resolved negative curvature. What the remaining displacement leaves in
+                // the outer criterion is charged there (`inner_residual`).
                 let refusal = match &stall {
                     Some(diagnosis) => format!(
                         "SaeSupportSparseTerm::solve_fixed_point stalled at cycle {iteration}: \
@@ -9343,194 +9122,135 @@ impl SaeSupportSparseTerm {
                 };
                 let (newton_displacement, newton_direction) =
                     self.exact_newton_solve(target, lambda_smooth, ard_precisions)?;
-                let bound = tolerance * parameter_scale;
-                let verdict = self.support_kantorovich_certificate(
+                if let Some(mode) = self.admitted_support_negative_curvature_mode(
                     target,
                     lambda_smooth,
                     ard_precisions,
-                    &newton_displacement,
-                    bound,
-                )?;
-                match verdict {
-                    SupportKantorovichVerdict::Certified {
-                        radius,
-                        shift,
-                        lipschitz,
-                        eta,
-                        symmetry_directions,
-                        profiled_phases,
-                    } => {
-                        log::debug!(
-                            "support fixed-point cycle {iteration}: raw KKT max={:.3e} rel={:.3e} \
-                             diagonal-scaled max={:.3e} rel={:.3e} exact Newton displacement={:.3e} \
-                             rel={:.3e} max_change={:.3e} objective={:.6e} \
-                             anderson_accepted={accepted_extrapolations} \
-                             joint_accepted={joint_accepted}; Newton-Kantorovich: minimum within \
-                             {radius:.3e} <= {bound:.3e} (eta {eta:.3e}, A - {shift:.3e} I > 0 off \
-                             {symmetry_directions} exact symmetry directions, {profiled_phases} \
-                             profiled phases, L {lipschitz:.3e}){}",
-                            stationarity.max_abs(),
-                            stationarity.max_abs() / kkt_scale,
-                            stationarity.scaled_max_abs(),
-                            stationarity.scaled_max_abs() / parameter_scale,
+                )? {
+                    match self.escape_support_negative_curvature(
+                        target,
+                        lambda_smooth,
+                        ard_precisions,
+                        &mode,
+                        objective,
+                        trust_radius,
+                        &mut joint_snapshot,
+                        &mut joint_scaled_step,
+                    )? {
+                        Some(escaped_objective) => {
+                            self.reconstruct_into(&mut fitted_state)?;
+                            accelerator.reset();
+                            taken_step.clear();
+                            taken_step.resize(self.coordinate_state_len(), 0.0);
+                            last_objective = None;
+                            previous_candidate = false;
+                            joint_skip_remaining = 0;
+                            joint_skip_width = 1;
+                            objective_at_window_start = escaped_objective;
+                            // A saddle escape starts a new basin; displacements
+                            // priced before it do not bound the ones after it.
+                            last_newton_displacement = None;
+                            continue;
+                        }
+                        None => {
+                            return Err(format!(
+                                "{refusal}support fixed point reached a resolved \
+                                 stationary saddle (generalized curvature {:.6e}, \
+                                 backward error {:.3e}) but neither sign of its exact \
+                                 mode produced a representable objective decrease",
+                                mode.curvature, mode.backward_error,
+                            ));
+                        }
+                    }
+                }
+                if newton_displacement.max_abs() <= tolerance * parameter_scale {
+                    log::debug!(
+                        "support fixed-point cycle {iteration}: raw KKT max={:.3e} rel={:.3e} \
+                         diagonal-scaled max={:.3e} rel={:.3e} exact Newton displacement={:.3e} \
+                         rel={:.3e} max_change={:.3e} objective={:.6e} \
+                         anderson_accepted={accepted_extrapolations} \
+                         joint_accepted={joint_accepted}{}",
+                        stationarity.max_abs(),
+                        stationarity.max_abs() / kkt_scale,
+                        stationarity.scaled_max_abs(),
+                        stationarity.scaled_max_abs() / parameter_scale,
+                        newton_displacement.max_abs(),
+                        newton_displacement.max_abs() / parameter_scale,
+                        max_change,
+                        objective,
+                        if stall.is_some() { ", priced at a stalled cycle" } else { "" },
+                    );
+                    return Ok(SaeSupportFixedPointReport {
+                        iterations: iteration,
+                        objective,
+                        stationarity,
+                        newton_displacement,
+                        max_recurrence_change: max_change,
+                        recurred: true,
+                    });
+                }
+                // A Newton step from inside the basin contracts the displacement.
+                // One that does not, under the same discrete support, is a state
+                // this iteration cannot bring to a certifiable stationary point,
+                // and refusing now spends no further exact solves on it.
+                let support = self.support_fingerprint();
+                if let Some((previous, _)) = last_newton_displacement
+                    .as_ref()
+                    .filter(|(_, previous_support)| *previous_support == support)
+                {
+                    if !(newton_displacement.max_abs() < *previous) {
+                        return Err(format!(
+                            "{refusal}exact Newton displacement {:.6e} did not contract \
+                             from {previous:.6e} after a Newton step (decoder {:.6e}, \
+                             coordinate {:.6e}; bound {:.6e})",
                             newton_displacement.max_abs(),
-                            newton_displacement.max_abs() / parameter_scale,
-                            max_change,
-                            objective,
+                            newton_displacement.decoder_max_abs,
+                            newton_displacement.coordinate_max_abs,
+                            tolerance * parameter_scale,
+                        ));
+                    }
+                }
+                last_newton_displacement = Some((newton_displacement.max_abs(), support));
+                match self.exact_newton_step(
+                    target,
+                    lambda_smooth,
+                    ard_precisions,
+                    objective,
+                    &newton_direction,
+                    newton_displacement.decrement_sq,
+                    &mut joint_snapshot,
+                    &mut joint_scaled_step,
+                    &mut trial_fitted,
+                )? {
+                    Some(stepped_objective) => {
+                        log::debug!(
+                            "support fixed-point cycle {iteration}: not certified; \
+                             Newton step installed, objective {objective:.6e} -> \
+                             {stepped_objective:.6e}{}",
                             if stall.is_some() {
-                                ", priced at a stalled cycle"
+                                ", at a stalled cycle"
                             } else {
                                 ""
                             },
                         );
-                        return Ok(SaeSupportFixedPointReport {
-                            iterations: iteration,
-                            objective,
-                            stationarity,
-                            newton_displacement,
-                            max_recurrence_change: max_change,
-                            recurred: true,
-                            phase_unresolved_atoms: Vec::new(),
-                        });
+                        self.reconstruct_into(&mut fitted_state)?;
+                        accelerator.reset();
+                        taken_step.clear();
+                        taken_step.resize(self.coordinate_state_len(), 0.0);
+                        last_objective = None;
+                        previous_candidate = false;
+                        objective_at_window_start = stepped_objective;
+                        continue;
                     }
-                    SupportKantorovichVerdict::PhaseUnresolved {
-                        radius,
-                        shift,
-                        lipschitz,
-                        eta,
-                        symmetry_directions,
-                        phase_atoms,
-                        phase_bound,
-                    } => {
-                        // #3258: the orbit is resolved and the phase is not. Another
-                        // cycle cannot change that, since it is f64's resolution of the
-                        // prior that breaks the phase symmetry, so the state is returned
-                        // with the unresolved phases named instead of claimed.
-                        log::debug!(
-                            "support fixed-point cycle {iteration}: exact Newton displacement \
-                             {:.3e} objective={:.6e}; Newton-Kantorovich on the phase-profiled \
-                             objective: orbit of a minimum within {radius:.3e} <= {bound:.3e} \
-                             (eta {eta:.3e}, A_Φ - {shift:.3e} I > 0 off {symmetry_directions} \
-                             symmetry directions, L {lipschitz:.3e}); the phases of atoms \
-                             {phase_atoms:?} are placed only within {phase_bound:.3e} and are \
-                             unresolved{}",
+                    None => {
+                        return Err(format!(
+                            "{refusal}the exact Newton displacement {:.6e} exceeds the bound \
+                             {:.6e}, and the exact Newton step neither descends (decrement² \
+                             {:.6e}) nor avoids a resolved objective increase at any scale",
                             newton_displacement.max_abs(),
-                            objective,
-                            if stall.is_some() { ", priced at a stalled cycle" } else { "" },
-                        );
-                        return Ok(SaeSupportFixedPointReport {
-                            iterations: iteration,
-                            objective,
-                            stationarity,
-                            newton_displacement,
-                            max_recurrence_change: max_change,
-                            recurred: true,
-                            phase_unresolved_atoms: phase_atoms,
-                        });
-                    }
-                    SupportKantorovichVerdict::NotCertified(reason) => {
-                        if let Some(mode) = self.admitted_support_negative_curvature_mode(
-                            target,
-                            lambda_smooth,
-                            ard_precisions,
-                        )? {
-                            match self.escape_support_negative_curvature(
-                                target,
-                                lambda_smooth,
-                                ard_precisions,
-                                &mode,
-                                objective,
-                                trust_radius,
-                                &mut joint_snapshot,
-                                &mut joint_scaled_step,
-                            )? {
-                                Some(escaped_objective) => {
-                                    self.reconstruct_into(&mut fitted_state)?;
-                                    accelerator.reset();
-                                    taken_step.clear();
-                                    taken_step.resize(self.coordinate_state_len(), 0.0);
-                                    last_objective = None;
-                                    previous_candidate = false;
-                                    joint_skip_remaining = 0;
-                                    joint_skip_width = 1;
-                                    objective_at_window_start = escaped_objective;
-                                    // A saddle escape starts a new basin; displacements
-                                    // priced before it do not bound the ones after it.
-                                    last_newton_displacement = None;
-                                    continue;
-                                }
-                                None => {
-                                    return Err(format!(
-                                        "{refusal}support fixed point reached a resolved \
-                                         stationary saddle (generalized curvature {:.6e}, \
-                                         backward error {:.3e}) but neither sign of its exact \
-                                         mode produced a representable objective decrease",
-                                        mode.curvature, mode.backward_error,
-                                    ));
-                                }
-                            }
-                        }
-                        // A Newton step from inside the basin contracts the displacement.
-                        // One that does not, under the same discrete support, is a state
-                        // this iteration cannot bring to a certifiable stationary point,
-                        // and refusing now spends no further exact solves on it.
-                        let support = self.support_fingerprint();
-                        if let Some((previous, _)) = last_newton_displacement
-                            .as_ref()
-                            .filter(|(_, previous_support)| *previous_support == support)
-                        {
-                            if !(newton_displacement.max_abs() < *previous) {
-                                return Err(format!(
-                                    "{refusal}exact Newton displacement {:.6e} did not contract \
-                                     from {previous:.6e} after a Newton step (decoder {:.6e}, \
-                                     coordinate {:.6e}; certificate: {reason})",
-                                    newton_displacement.max_abs(),
-                                    newton_displacement.decoder_max_abs,
-                                    newton_displacement.coordinate_max_abs,
-                                ));
-                            }
-                        }
-                        last_newton_displacement = Some((newton_displacement.max_abs(), support));
-                        match self.exact_newton_step(
-                            target,
-                            lambda_smooth,
-                            ard_precisions,
-                            objective,
-                            &newton_direction,
+                            tolerance * parameter_scale,
                             newton_displacement.decrement_sq,
-                            &mut joint_snapshot,
-                            &mut joint_scaled_step,
-                            &mut trial_fitted,
-                        )? {
-                            Some(stepped_objective) => {
-                                log::debug!(
-                                    "support fixed-point cycle {iteration}: not certified ({reason}); \
-                                     Newton step installed, objective {objective:.6e} -> \
-                                     {stepped_objective:.6e}{}",
-                                    if stall.is_some() {
-                                        ", at a stalled cycle"
-                                    } else {
-                                        ""
-                                    },
-                                );
-                                self.reconstruct_into(&mut fitted_state)?;
-                                accelerator.reset();
-                                taken_step.clear();
-                                taken_step.resize(self.coordinate_state_len(), 0.0);
-                                last_objective = None;
-                                previous_candidate = false;
-                                objective_at_window_start = stepped_objective;
-                                continue;
-                            }
-                            None => {
-                                return Err(format!(
-                                    "{refusal}the Newton-Kantorovich certificate refused ({reason}), \
-                                     and the exact Newton step neither descends (decrement² \
-                                     {:.6e}) nor avoids a resolved objective increase at any scale",
-                                    newton_displacement.decrement_sq,
-                                ));
-                            }
-                        }
+                        ));
                     }
                 }
             }
@@ -9579,7 +9299,7 @@ impl SaeSupportSparseTerm {
                              support; treating it as the no-op it is"
                         );
                     } else {
-                        let polish = moved.solve_coordinates_fixed_decoder(
+                        let polish = moved.solve_coordinates_near_unit_scale(
                             target,
                             ard_precisions,
                             tolerance,
@@ -9608,7 +9328,7 @@ impl SaeSupportSparseTerm {
                                     );
                                     *self = moved;
                                     self.reconstruct_into(&mut fitted_state)?;
-                                    accelerator.reset();
+                                    accelerator = new_accelerator()?;
                                     taken_step.clear();
                                     taken_step.resize(self.coordinate_state_len(), 0.0);
                                     last_objective = None;
@@ -9714,9 +9434,6 @@ impl SaeSupportSparseTerm {
         }
     }
 }
-
-#[path = "support_term_phase.rs"]
-mod phase;
 
 #[cfg(test)]
 #[path = "support_term_tests.rs"]
