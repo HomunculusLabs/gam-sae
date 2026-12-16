@@ -39,8 +39,9 @@ pub(super) struct LinearRow {
     /// `½|residual|²` and the coordinates' priors, and how far rounding can move that.
     pub(super) objective: f64,
     pub(super) rounding: f64,
-    /// The gradient of the coordinates' priors.
-    prior_gradient: Array1<f64>,
+    /// The coordinates' priors, and their gradient on the coordinates' manifolds.
+    pub(super) priors: Vec<ArdAxisPrior>,
+    pub(super) prior_gradient: Array1<f64>,
     /// The row's block of `H`: `JJᵀ` and what the priors curve up.
     pub(super) majorizer: Array2<f64>,
     /// The derivative of its diagonal's prior part, each entry by its own coordinate.
@@ -58,7 +59,7 @@ pub(crate) struct Linearized {
     /// `G`.
     pub(super) gram: Array2<f64>,
     /// The gradient `λSB` of the decoders' penalties.
-    roughness: Array1<f64>,
+    pub(super) roughness: Array1<f64>,
 }
 
 /// A symmetric matrix that curves down nowhere, with its rows and columns divided by the root of
@@ -375,7 +376,7 @@ impl SaeSupportSparseTerm {
         let mut objective = 0.0;
         let mut jacobian = Array2::<f64>::zeros((place.len(), self.output_dim));
         let mut prior_gradient = Array1::<f64>::zeros(place.len());
-        let mut prior_majorizer = Array1::<f64>::zeros(place.len());
+        let mut priors = Vec::with_capacity(place.len());
         let mut prior_majorizer_derivative = Array1::<f64>::zeros(place.len());
         let mut exact = Array2::<f64>::zeros((place.len(), place.len()));
         let mut slots = Vec::with_capacity(support.len());
@@ -416,8 +417,8 @@ impl SaeSupportSparseTerm {
                 let prior = ArdAxisPrior::eval(precisions[axis], coordinates[axis], periods[axis]);
                 objective += prior.value;
                 prior_gradient[own] = prior.grad;
-                prior_majorizer[own] = prior.psd_majorizer_hess();
                 excess[[axis, axis]] = prior.negative_hessian_remainder();
+                priors.push(prior);
                 if let Some(period) = periods[axis] {
                     let kappa = std::f64::consts::TAU / period;
                     let phase = kappa * coordinates[axis];
@@ -481,7 +482,9 @@ impl SaeSupportSparseTerm {
         }
 
         let mut majorizer = jacobian.dot(&jacobian.t());
-        majorizer.diag_mut().scaled_add(1.0, &prior_majorizer);
+        for (value, prior) in majorizer.diag_mut().iter_mut().zip(&priors) {
+            *value += prior.psd_majorizer_hess();
+        }
         exact += &majorizer;
         for slot in &slots {
             let along = self.atoms[slot.atom].decoder_coefficients().dot(&residual);
@@ -497,6 +500,7 @@ impl SaeSupportSparseTerm {
             residual,
             objective,
             rounding,
+            priors,
             prior_gradient,
             majorizer,
             prior_majorizer_derivative,

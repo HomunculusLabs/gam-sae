@@ -1370,27 +1370,16 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
                 &|scale: f64| value(&term.moved(&direction, scale), &lambda, &ard),
             );
         }
-        let mut places = 0;
-        let coordinate = ard
-            .iter()
-            .map(|axes| {
-                places += axes.len();
-                (places - axes.len()..places).map(Some).collect()
-            })
-            .collect::<Vec<Vec<Option<usize>>>>();
-        let entries = term
-            .support_ard_prior_entries(&ard, &coordinate, places)
-            .expect("prior entries");
-        let by_precision = entries.contract(&here.variances, |entry| entry.majorizer);
         for atom in 0..shapes.len() {
-            check(format!("smoothing of atom {atom}"), here.smoothing[atom], &|step: f64| {
+            let given = here.penalties[atom].log_det;
+            check(format!("smoothing of atom {atom}"), given, &|step: f64| {
                 let mut lambda = lambda.clone();
                 lambda[atom] *= step.exp();
                 value(&term, &lambda, &ard)
             });
-            for (axis, place) in coordinate[atom].iter().enumerate() {
-                let given = by_precision[place.expect("every axis is priced")];
-                check(format!("precision of atom {atom}, axis {axis}"), given, &|step: f64| {
+            for (axis, slope) in here.priors[atom].iter().enumerate() {
+                let what = format!("precision of atom {atom}, axis {axis}");
+                check(what, slope.log_det, &|step: f64| {
                     let mut ard = ard.clone();
                     ard[atom][axis] *= step.exp();
                     value(&term, &lambda, &ard)
@@ -1398,6 +1387,6 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
             }
         }
         // Two penalized directions per output, by which the penalty's normalizer moves too.
-        assert!((here.smoothing[used] - (2 * p) as f64).abs() < 1.0e-9);
+        assert!((here.penalties[used].log_det - (2 * p) as f64).abs() < 1.0e-9);
     }
 }

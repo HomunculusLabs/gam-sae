@@ -14,6 +14,26 @@ use super::linearized::{LinearRow, Linearized, Modes};
 use super::*;
 use ndarray::{Axis, s};
 
+/// How the log strength of a penalty or a prior moves the criterion.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CriterionSlope {
+    /// The derivative of the penalized objective. The fitted state is its minimum, so the move of
+    /// the state adds nothing.
+    pub(crate) energy: f64,
+    /// `∂log|H|` where the state is.
+    pub(crate) log_det: f64,
+    /// `∂log|H|` through the move of the state: `−⟨adjoint, ∂g⟩`.
+    pub(crate) response: f64,
+}
+
+impl std::ops::AddAssign for CriterionSlope {
+    fn add_assign(&mut self, other: Self) {
+        self.energy += other.energy;
+        self.log_det += other.log_det;
+        self.response += other.response;
+    }
+}
+
 pub(crate) struct SupportEvidence {
     /// `Σ log|Tᵢ|`.
     pub(crate) row_log_det: f64,
@@ -22,10 +42,11 @@ pub(crate) struct SupportEvidence {
     /// The number of the others. Atoms that share all their rows can trade constants, and nothing
     /// shows the constant of an atom without rows.
     pub(crate) idle: usize,
-    /// `∂log|H|` by the log strength of each atom's penalty.
-    pub(crate) smoothing: Vec<f64>,
-    /// `∂log|H|` by the prior curvature of each coordinate: the diagonal of `H⁻¹` there.
-    pub(crate) variances: Array1<f64>,
+    /// By the log strength of each atom's penalty.
+    pub(crate) penalties: Vec<CriterionSlope>,
+    /// By the log precision of the prior on each axis of each atom. A prior and all its
+    /// derivatives are proportional to the precision, so each is its own derivative.
+    pub(crate) priors: Vec<Vec<CriterionSlope>>,
     /// `∂log|H|` by the coordinates and decoders.
     pub(crate) state: SaeArrowVector,
     /// `A⁻¹ state` with `A` the exact Hessian of the penalized objective. The state moves by
@@ -36,6 +57,7 @@ pub(crate) struct SupportEvidence {
 
 /// How one row moves `log|H|`.
 struct RowSlope {
+    /// By the prior curvature of each coordinate: the diagonal of `H⁻¹` there.
     variances: Array1<f64>,
     coordinates: Array1<f64>,
     /// Slot by slot, basis function by output.
@@ -119,7 +141,7 @@ impl SaeSupportSparseTerm {
             }
         }
         let (covariance, reduced_log_det) = invert(border)?;
-        let smoothing = self
+        let mut penalties = self
             .atoms
             .iter()
             .zip(&at.atoms)
@@ -136,9 +158,17 @@ impl SaeSupportSparseTerm {
                     .indexed_iter()
                     .map(|((a, b), weight)| weight * trace(a, b))
                     .sum::<f64>();
-                lambda * moved
+                let force = at
+                    .roughness
+                    .slice(s![outputs * basis.start..outputs * basis.end]);
+                let energy = atom.decoder_coefficients().iter().zip(&force);
+                CriterionSlope {
+                    energy: 0.5 * energy.map(|(value, force)| value * force).sum::<f64>(),
+                    log_det: lambda * moved,
+                    response: 0.0,
+                }
             })
-            .collect();
+            .collect::<Vec<_>>();
         let slopes = at
             .rows
             .par_iter()
@@ -147,12 +177,22 @@ impl SaeSupportSparseTerm {
             .collect::<Vec<_>>();
         // The exact Hessian needs its room.
         drop(covariance);
-        let mut variances = Vec::new();
+        let mut priors = self
+            .atoms
+            .iter()
+            .map(|atom| vec![CriterionSlope::default(); atom.latent_dim()])
+            .collect::<Vec<_>>();
         let mut coordinates = Vec::new();
         let mut beta = Array1::<f64>::zeros(outputs * at.gram.nrows());
         for (row, slope) in at.rows.iter().zip(slopes) {
-            variances.extend(slope.variances);
             coordinates.extend(slope.coordinates);
+            for slot in &row.slots {
+                for (sum, own) in priors[slot.atom].iter_mut().zip(slot.axes.clone()) {
+                    let prior = &row.priors[own];
+                    sum.energy += prior.value;
+                    sum.log_det += slope.variances[own] * prior.psd_majorizer_hess();
+                }
+            }
             for (slot, decoder) in row.slots.iter().zip(slope.decoders) {
                 let mut own = beta.slice_mut(s![slot.decoder(outputs)]);
                 for (sum, value) in own.iter_mut().zip(decoder) {
@@ -166,13 +206,27 @@ impl SaeSupportSparseTerm {
         };
         let hessian = ExactHessian::new(at)?;
         let (_, factor) = hessian.damp(least_shift(), 0.0)?;
+        let adjoint = factor.solve(&state)?;
+        for (slope, (basis, _)) in penalties.iter_mut().zip(&at.atoms) {
+            let own = outputs * basis.start..outputs * basis.end;
+            let force = at.roughness.slice(s![own.clone()]);
+            slope.response = -force.dot(&adjoint.beta.slice(s![own]));
+        }
+        for row in &at.rows {
+            let moved = adjoint.t.slice(s![row.place.clone()]);
+            for slot in &row.slots {
+                for (sum, own) in priors[slot.atom].iter_mut().zip(slot.axes.clone()) {
+                    sum.response -= moved[own] * row.prior_gradient[own];
+                }
+            }
+        }
         Ok(SupportEvidence {
             row_log_det: row_log_dets.iter().sum(),
             reduced_log_det,
             idle: idle.len() * outputs,
-            smoothing,
-            variances: variances.into(),
-            adjoint: factor.solve(&state)?,
+            penalties,
+            priors,
+            adjoint,
             state,
         })
     }

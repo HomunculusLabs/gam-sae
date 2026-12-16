@@ -22,6 +22,7 @@ mod linearized;
 #[path = "support_routing.rs"]
 mod routing;
 
+pub(crate) use evidence::CriterionSlope;
 pub use fixed_point::{SaeSupportFixedPointReport, SaeSupportNewtonDisplacement};
 
 /// Rows per rayon task in the read-only active-set passes (#2575).
@@ -92,50 +93,6 @@ pub struct SaeSupportSparseTerm {
     /// atom's fixed geometry, and the prior needs it each time a row's coordinates are tried, so
     /// it is worked out once (#2575).
     atom_ard_axis_periods: Vec<Vec<Option<f64>>>,
-}
-
-/// One active ARD prior entry `(row, slot, axis)` and the outer log-precision
-/// coordinate that prices it (#3433), `None` on a held axis. Every field is
-/// already its own `∂/∂log α` by degree-1 homogeneity.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SupportArdPriorEntry {
-    pub(crate) coordinate: Option<usize>,
-    /// `∂V/∂t` at the entry's coordinate.
-    pub(crate) grad: f64,
-    /// The Gauss–Newton majorizer curvature the row block carries on its diagonal.
-    pub(crate) majorizer: f64,
-}
-
-/// The support lane's active ARD prior, keyed by outer log-precision
-/// coordinate ([`SaeSupportSparseTerm::support_ard_prior_entries`]).
-pub(crate) struct SupportArdPriorEntries {
-    pub(crate) coordinates: usize,
-    /// `rows[i]` in row `i`'s coordinate-block order.
-    pub(crate) rows: Vec<Vec<SupportArdPriorEntry>>,
-    /// `Σ V` per coordinate: the explicit `∂ℓ_pen/∂u_c`.
-    pub(crate) energy: Array1<f64>,
-    /// `∂(ARD log partition total)/∂u_c`.
-    pub(crate) log_partition_gradient: Array1<f64>,
-    /// Active entries per coordinate: the rank of `c`'s prior quadratic.
-    pub(crate) priced: Vec<usize>,
-}
-
-impl SupportArdPriorEntries {
-    /// `Σ_{a ∈ c} vector[a]·part(a)` for each coordinate `c`, over the row coordinates `a` that it
-    /// prices.
-    pub(crate) fn contract(
-        &self,
-        vector: &Array1<f64>,
-        part: impl Fn(&SupportArdPriorEntry) -> f64,
-    ) -> Array1<f64> {
-        let mut out = Array1::<f64>::zeros(self.coordinates);
-        for (value, entry) in vector.iter().zip(self.rows.iter().flatten()) {
-            if let Some(index) = entry.coordinate {
-                out[index] += value * part(entry);
-            }
-        }
-        out
-    }
 }
 
 impl SaeSupportSparseTerm {
@@ -218,8 +175,13 @@ impl SaeSupportSparseTerm {
         &self.atom_ard_axis_periods[atom]
     }
 
+    /// The number of rows that use an atom.
+    pub(crate) fn uses(&self, atom: usize) -> usize {
+        self.atom_rows[atom].len()
+    }
+
     /// Negative log normalizer of the ARD coordinate prior, summed over every
-    /// active slot (#2933 F27 S1).
+    /// active slot (#2933 F27 S1), and its derivative by the log precision of each atom axis.
     ///
     /// Per slot this is `Σ_factors log Z_ard(α) − log(sheets)`: the per-row partition
     /// over the coordinate's actual support, its Laplace constant, and the quotient
@@ -228,18 +190,20 @@ impl SaeSupportSparseTerm {
     /// normalizer once per row that selects it. A zero precision is the typed
     /// exemption for an embedded-sphere axis, whose Bingham partition stays finite.
     /// On any other support it leaves no normalizer and is refused.
-    pub(crate) fn ard_log_partition_total(
+    pub(crate) fn ard_log_partition(
         &self,
         ard_precisions: &[Vec<f64>],
-    ) -> Result<f64, String> {
+    ) -> Result<(f64, Vec<Array1<f64>>), String> {
         self.validate_ard(ard_precisions)?;
         let mut total = 0.0_f64;
-        for atom in 0..self.k_atoms() {
-            let slots = self.atom_rows[atom].len();
+        let mut slopes = Vec::with_capacity(self.k_atoms());
+        for (atom, precisions) in ard_precisions.iter().enumerate() {
+            let slots = self.uses(atom);
             if slots == 0 {
+                slopes.push(Array1::zeros(precisions.len()));
                 continue;
             }
-            let alpha = Array1::from(ard_precisions[atom].clone());
+            let alpha = Array1::from(precisions.clone());
             let log_alpha = alpha.mapv(f64::ln);
             let supports = self.assignment.atom_prior_supports(atom);
             let partition = SaeManifoldTerm::ard_log_partition(
@@ -254,136 +218,14 @@ impl SaeSupportSparseTerm {
                     .ard_quotient_log_sheets(self.assignment.atom_coord_dim(atom));
             if !per_slot.is_finite() {
                 return Err(format!(
-                    "SaeSupportSparseTerm::ard_log_partition_total: atom {atom} has no finite ARD \
-                     partition at precisions {:?} on supports {supports:?}",
-                    ard_precisions[atom]
+                    "SaeSupportSparseTerm::ard_log_partition: atom {atom} has no finite ARD \
+                     partition at precisions {precisions:?} on supports {supports:?}"
                 ));
             }
             total += slots as f64 * per_slot;
+            slopes.push(partition.log_precision_gradient * slots as f64);
         }
-        Ok(total)
-    }
-
-    /// Every active ARD prior entry, keyed by the outer log-precision coordinate
-    /// it prices, with the criterion's explicit log-precision derivatives (#3433).
-    ///
-    /// `coordinate[atom][axis]` names the outer coordinate `u_c = log α_c` that
-    /// atom `atom`'s axis `axis` reads, `None` for an axis held at its precision.
-    /// Several atom-axes may share one. A held axis's entries stay in the row
-    /// blocks, which they curve, and price no coordinate. The prior's
-    /// value, gradient and majorizer curvature are each degree-1 homogeneous in `α`
-    /// ([`ArdAxisPrior::eval`], [`ArdAxisPrior::psd_majorizer_hess`]), so their
-    /// `∂/∂u` is the entry itself, and the entry list carries everything the
-    /// log-precision gradient contracts:
-    /// - `energy[c] = Σ_{entries of c} V(α, t)`: `∂ℓ_pen/∂u_c` at fixed state, the
-    ///   whole envelope-theorem derivative of the penalized objective;
-    /// - `log_partition_gradient[c] = Σ_{atom-axes of c} slots·∂log Z/∂log α`: the
-    ///   derivative of [`Self::ard_log_partition_total`], whose sheet count is
-    ///   precision-free;
-    /// - each entry's `grad`: `∂(∇_t ℓ_pen)/∂u_c` on its coordinate, the implicit
-    ///   response's right-hand side;
-    /// - each entry's `majorizer`: `∂H_tt/∂u_c` on its diagonal.
-    ///
-    /// `rows[i]` lists row `i`'s entries in the row block's own coordinate order.
-    pub(crate) fn support_ard_prior_entries(
-        &self,
-        ard_precisions: &[Vec<f64>],
-        coordinate: &[Vec<Option<usize>>],
-        coordinates: usize,
-    ) -> Result<SupportArdPriorEntries, String> {
-        if ard_precisions.len() != self.k_atoms() || coordinate.len() != self.k_atoms() {
-            return Err(format!(
-                "SaeSupportSparseTerm::support_ard_prior_entries: {} ARD blocks and {} \
-                 coordinate maps for K={}",
-                ard_precisions.len(),
-                coordinate.len(),
-                self.k_atoms()
-            ));
-        }
-        for atom in 0..self.k_atoms() {
-            let width = self.assignment.atom_coord_dim(atom);
-            if ard_precisions[atom].len() != width
-                || coordinate[atom].len() != width
-                || ard_precisions[atom]
-                    .iter()
-                    .any(|value| !(value.is_finite() && *value > 0.0))
-                || coordinate[atom].iter().flatten().any(|&index| index >= coordinates)
-            {
-                return Err(format!(
-                    "SaeSupportSparseTerm::support_ard_prior_entries: atom {atom} needs {width} \
-                     finite positive precisions and {width} coordinates below {coordinates}; got \
-                     {:?} on {:?}",
-                    ard_precisions[atom], coordinate[atom]
-                ));
-            }
-        }
-        let mut energy = Array1::<f64>::zeros(coordinates);
-        let mut priced = vec![0usize; coordinates];
-        let mut rows = Vec::with_capacity(self.n_obs());
-        for row in 0..self.n_obs() {
-            let mut entries = Vec::with_capacity(self.assignment.coords_row(row).len());
-            for (slot, &atom) in self.assignment.support_indices(row).iter().enumerate() {
-                let atom = atom as usize;
-                let periods = self.atom_ard_axis_periods(atom);
-                for axis in 0..self.assignment.atom_coord_dim(atom) {
-                    let prior = ArdAxisPrior::eval(
-                        ard_precisions[atom][axis],
-                        self.assignment.coords_for_slot(row, slot)[axis],
-                        periods[axis],
-                    );
-                    let index = coordinate[atom][axis];
-                    if let Some(index) = index {
-                        energy[index] += prior.value;
-                        priced[index] += 1;
-                    }
-                    entries.push(SupportArdPriorEntry {
-                        coordinate: index,
-                        grad: prior.grad,
-                        majorizer: prior.psd_majorizer_hess(),
-                    });
-                }
-            }
-            rows.push(entries);
-        }
-        let mut log_partition_gradient = Array1::<f64>::zeros(coordinates);
-        for atom in 0..self.k_atoms() {
-            let slots = self.atom_rows[atom].len();
-            if slots == 0 {
-                continue;
-            }
-            let alpha = Array1::from(ard_precisions[atom].clone());
-            let log_alpha = alpha.mapv(f64::ln);
-            let partition = SaeManifoldTerm::ard_log_partition(
-                &self.assignment.atom_prior_supports(atom),
-                self.atom_ard_axis_periods(atom),
-                log_alpha.view(),
-                alpha.view(),
-            )?;
-            for (axis, index) in coordinate[atom].iter().enumerate() {
-                if let Some(index) = *index {
-                    log_partition_gradient[index] +=
-                        slots as f64 * partition.log_precision_gradient[axis];
-                }
-            }
-        }
-        if energy
-            .iter()
-            .chain(log_partition_gradient.iter())
-            .chain(rows.iter().flatten().flat_map(|entry| [&entry.grad, &entry.majorizer]))
-            .any(|value| !value.is_finite())
-        {
-            return Err(
-                "SaeSupportSparseTerm::support_ard_prior_entries: non-finite ARD prior entry"
-                    .to_string(),
-            );
-        }
-        Ok(SupportArdPriorEntries {
-            coordinates,
-            rows,
-            energy,
-            log_partition_gradient,
-            priced,
-        })
+        Ok((total, slopes))
     }
 
     /// The smallest positive and the largest per-slot Gauss–Newton data curvature

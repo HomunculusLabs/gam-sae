@@ -47,8 +47,7 @@ use gam_solve::estimate::outer_eval_capture::{
     record_certificate_parts,
 };
 use gam_solve::rho_optimizer::{
-    OuterCapability, OuterCriterionCertificate, OuterEvalOrder, OuterObjective, OuterProblem,
-    SeedOutcome,
+    OuterCapability, OuterCriterionCertificate, OuterObjective, OuterProblem, SeedOutcome,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
@@ -120,12 +119,8 @@ impl SaeSupportSmoothingLayout {
 /// Which outer log-precision coordinate prices each atom axis's ARD prior (#3433).
 ///
 /// The layout is the dense lane's (`fit_seed`): one coordinate per Euclidean atom
-/// axis, at every atom count. A support route and a dense route of one request
-/// therefore search the same Euclidean precision coordinates. There is no
-/// atom-count crossover to a per-axis-index coordinate shared by every atom: that
-/// mode changed the prior family, and so the criterion, at an arbitrary `K`, and it
-/// was deleted from the dense lane with its threshold (#3824). Axis `j` of two
-/// unrelated atoms is not a replicate of axis `j` of the other.
+/// axis, in order, at every atom count. Axis `j` of two unrelated atoms is not a replicate
+/// of axis `j` of the other, so none is shared (#3824).
 ///
 /// A periodic (von-Mises) axis is held at the caller's precision and is not an
 /// outer coordinate. On a circle of period `P` with `κ = 2π/P`, the prior's exact
@@ -146,7 +141,7 @@ impl SaeSupportSmoothingLayout {
 #[derive(Clone, Debug)]
 pub struct SaeSupportArdLayout {
     /// `atom_coordinate[atom][axis]`: the coordinate pricing that axis, `None` for
-    /// a held periodic axis.
+    /// a held axis.
     pub atom_coordinate: Vec<Vec<Option<usize>>>,
     /// The caller's precisions per atom axis: the search's seed, and the value a
     /// held axis keeps.
@@ -162,54 +157,28 @@ impl SaeSupportArdLayout {
         term: &SaeSupportSparseTerm,
         ard_precisions: &[Vec<f64>],
     ) -> Result<Self, String> {
-        if ard_precisions.len() != term.k_atoms() {
+        let fits = |(atom, precisions): (usize, &Vec<f64>)| {
+            precisions.len() == term.assignment.atom_coord_dim(atom)
+                && precisions.iter().all(|value| value.is_finite() && *value > 0.0)
+        };
+        if ard_precisions.len() != term.k_atoms() || !ard_precisions.iter().enumerate().all(fits) {
             return Err(format!(
-                "support ARD layout: {} precision blocks for {} atoms",
-                ard_precisions.len(),
+                "support ARD layout: the search needs a finite positive precision for each axis \
+                 of {} atoms; got {ard_precisions:?}",
                 term.k_atoms()
             ));
         }
-        let mut euclidean = Vec::with_capacity(term.k_atoms());
-        for (atom, precisions) in ard_precisions.iter().enumerate() {
-            let periods = term.atom_ard_axis_periods(atom);
-            if precisions.len() != term.assignment.atom_coord_dim(atom)
-                || periods.len() != precisions.len()
-            {
-                return Err(format!(
-                    "support ARD layout: atom {atom} has {} precisions for {} axes",
-                    precisions.len(),
-                    term.assignment.atom_coord_dim(atom)
-                ));
-            }
-            if let Some(precision) = precisions
-                .iter()
-                .find(|precision| !(precision.is_finite() && **precision > 0.0))
-            {
-                return Err(format!(
-                    "support ARD layout: atom {atom} precision {precision} has no log \
-                     coordinate; the support lane searches log precisions"
-                ));
-            }
-            // A unit vector's precision only scales a constant, so a sphere's is held too.
-            let flat = term.assignment.atom_retraction_adds_the_step(atom);
-            euclidean.push(
-                periods
+        let mut coordinates = 0;
+        let atom_coordinate = (0..term.k_atoms())
+            .map(|atom| {
+                // A unit vector's precision only scales a constant, so a sphere's is held too.
+                let flat = term.assignment.atom_retraction_adds_the_step(atom);
+                term.atom_ard_axis_periods(atom)
                     .iter()
-                    .map(|period| flat && period.is_none())
-                    .collect::<Vec<_>>(),
-            );
-        }
-        // One coordinate per Euclidean (atom, axis) at every atom count, the dense
-        // lane's only layout since #3824.
-        let mut next = 0usize;
-        let atom_coordinate = euclidean
-            .iter()
-            .map(|axes| {
-                axes.iter()
-                    .map(|&free| {
-                        free.then(|| {
-                            next += 1;
-                            next - 1
+                    .map(|period| {
+                        (flat && period.is_none()).then(|| {
+                            coordinates += 1;
+                            coordinates - 1
                         })
                     })
                     .collect()
@@ -218,7 +187,7 @@ impl SaeSupportArdLayout {
         Ok(Self {
             atom_coordinate,
             entry_precisions: ard_precisions.to_vec(),
-            coordinates: next,
+            coordinates,
         })
     }
 
@@ -249,21 +218,15 @@ impl SaeSupportArdLayout {
             .collect())
     }
 
-    /// The caller's precisions on this layout: each coordinate at the geometric
-    /// mean of the entry precisions it prices.
+    /// The caller's log precisions on the searched axes.
     fn seed(&self) -> Array1<f64> {
-        let mut sum = Array1::<f64>::zeros(self.coordinates);
-        let mut count = vec![0usize; self.coordinates];
-        for (axes, precisions) in self.atom_coordinate.iter().zip(&self.entry_precisions) {
-            for (index, &precision) in axes.iter().zip(precisions) {
-                if let Some(index) = *index {
-                    sum[index] += precision.ln();
-                    count[index] += 1;
-                }
-            }
-        }
-        // Every coordinate prices at least one axis by construction.
-        Array1::from_shape_fn(self.coordinates, |index| sum[index] / count[index] as f64)
+        self.atom_coordinate
+            .iter()
+            .flatten()
+            .zip(self.entry_precisions.iter().flatten())
+            .filter(|(index, _)| index.is_some())
+            .map(|(_, precision)| precision.ln())
+            .collect()
     }
 }
 
@@ -271,9 +234,8 @@ pub struct SaeSupportOuterRequest {
     pub term: SaeSupportSparseTerm,
     pub target: Array2<f64>,
     pub initial_smoothness: f64,
-    /// The ARD precisions the search starts from, per atom axis. Each outer
-    /// log-precision coordinate starts at the geometric mean of those it prices,
-    /// and a periodic axis keeps its value ([`SaeSupportArdLayout`]).
+    /// The ARD precisions the search starts from, per atom axis. A periodic axis and a
+    /// sphere keep theirs ([`SaeSupportArdLayout`]).
     pub ard_precisions: Vec<Vec<f64>>,
 }
 
@@ -401,38 +363,6 @@ struct SupportOuterEvaluation {
     inner_residual: InnerResidualCharge,
 }
 
-#[derive(Clone)]
-struct CachedSupportOuterEvaluation {
-    rho: Array1<f64>,
-    state_revision: u64,
-    available_order: OuterEvalOrder,
-    evaluation: SupportOuterEvaluation,
-}
-
-impl CachedSupportOuterEvaluation {
-    fn matches(
-        &self,
-        rho: &Array1<f64>,
-        state_revision: u64,
-        requested_order: OuterEvalOrder,
-    ) -> bool {
-        self.state_revision == state_revision
-            && self.rho.len() == rho.len()
-            && self
-                .rho
-                .iter()
-                .zip(rho.iter())
-                .all(|(cached, requested)| cached.to_bits() == requested.to_bits())
-            && match self.available_order {
-                OuterEvalOrder::Value => requested_order == OuterEvalOrder::Value,
-                OuterEvalOrder::ValueAndGradient => {
-                    requested_order != OuterEvalOrder::ValueGradientHessian
-                }
-                OuterEvalOrder::ValueGradientHessian => true,
-            }
-    }
-}
-
 struct SaeSupportOuterObjective {
     term: SaeSupportSparseTerm,
     initial_term: SaeSupportSparseTerm,
@@ -444,16 +374,8 @@ struct SaeSupportOuterObjective {
     penalties: Vec<AtomPenalty>,
     ard_layout: SaeSupportArdLayout,
     inner_tolerance: f64,
-    last_evaluation: Option<CachedSupportOuterEvaluation>,
-    /// Identity of the mutable fitted term underlying `last_evaluation`.
-    /// Every uncached solve and reset advances it before touching the state, so
-    /// a cache entry can never survive a failed or intervening evaluation.
-    state_revision: u64,
-    /// Uncached-solve counter. Unconditional rather than `#[cfg(test)]`:
-    /// the ban scanner rejects `#[cfg(test)]` on a `src/` item (it is not a
-    /// dead-code escape hatch), and one `usize` per outer solve is not worth a
-    /// cfg split.
-    uncached_evaluations: usize,
+    /// The last point asked for. The search asks for its value, and then for its gradient.
+    last_evaluation: Option<(Array1<f64>, SupportOuterEvaluation)>,
 }
 
 fn atom_penalties(term: &SaeSupportSparseTerm) -> Result<Vec<AtomPenalty>, String> {
@@ -484,8 +406,24 @@ fn atom_penalties(term: &SaeSupportSparseTerm) -> Result<Vec<AtomPenalty>, Strin
 }
 
 impl SaeSupportOuterObjective {
-    fn beta_layout(&self) -> Result<(Vec<usize>, usize), EstimationError> {
-        self.term.beta_layout().map_err(outer_error)
+    fn new(
+        term: SaeSupportSparseTerm,
+        target: Array2<f64>,
+        ard_precisions: &[Vec<f64>],
+    ) -> Result<Self, String> {
+        Ok(Self {
+            layout: SaeSupportSmoothingLayout::from_term(&term),
+            penalties: atom_penalties(&term)?,
+            ard_layout: SaeSupportArdLayout::from_term(&term, ard_precisions)?,
+            // The inner fixed point certifies to the resolution its own objective has, not to
+            // a caller's number.
+            inner_tolerance: term.fixed_point_tolerance(),
+            initial_term: term.clone(),
+            term,
+            target,
+            decoder_log_precision: 0.0,
+            last_evaluation: None,
+        })
     }
 
     /// Outer coordinates: the smoothing groups, the ARD log precisions, and last the log
@@ -513,142 +451,56 @@ impl SaeSupportOuterObjective {
     }
 
     /// `(λ per atom, α per atom axis)` at the outer point `rho`.
-    fn split(&self, rho: &Array1<f64>) -> Result<(Vec<f64>, Vec<Vec<f64>>), EstimationError> {
+    fn split(&self, rho: &Array1<f64>) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
         if rho.len() != self.n_params() {
-            return Err(outer_error(format!(
+            return Err(format!(
                 "support outer point has {} coordinates; the layout has {} smoothing groups, \
                  {} ARD log precisions and the noise precision",
                 rho.len(),
                 self.layout.group_keys.len(),
                 self.ard_layout.coordinates
-            )));
+            ));
         }
         let groups = self.layout.group_keys.len();
         let lambda_smooth = self
             .layout
-            .expand(&rho.slice(ndarray::s![..groups]).to_owned())
-            .map_err(outer_error)?;
+            .expand(&rho.slice(ndarray::s![..groups]).to_owned())?;
         let ard = self
             .ard_layout
-            .expand(rho.slice(ndarray::s![groups..rho.len() - 1]))
-            .map_err(outer_error)?;
+            .expand(rho.slice(ndarray::s![groups..rho.len() - 1]))?;
         Ok((lambda_smooth, ard))
     }
 
-    /// `g_ρ = ∂(∇_θ ℓ_pen)/∂ρ_g = Σ_{k ∈ g} λ_k (S_k ⊗ I_P) β̂`: the group penalty
-    /// applied to the decoder, zero in the coordinate block, in the border layout.
-    fn smoothing_state_direction(
-        &self,
-        group: usize,
-        lambda_smooth: &[f64],
-        beta_offsets: &[usize],
-        beta_dim: usize,
-    ) -> Array1<f64> {
-        let output_dim = self.term.output_dim();
-        let mut beta = Array1::<f64>::zeros(beta_dim);
-        for atom in 0..self.term.k_atoms() {
-            if self.layout.atom_group[atom] != group {
-                continue;
-            }
-            let offset = beta_offsets[atom];
-            let lambda = lambda_smooth[atom];
-            let sb = self.term.atoms[atom]
-                .smooth_penalty()
-                .dot(self.term.atoms[atom].decoder_coefficients());
-            for basis in 0..self.term.atoms[atom].basis_size() {
-                for output in 0..output_dim {
-                    beta[offset + basis * output_dim + output] = lambda * sb[[basis, output]];
-                }
-            }
-        }
-        beta
-    }
-
-    fn penalty_energy_by_group(&self, lambda_smooth: &[f64]) -> Vec<f64> {
-        let mut out = vec![0.0; self.layout.group_keys.len()];
-        for atom in 0..self.term.k_atoms() {
-            let sb = self.term.atoms[atom]
-                .smooth_penalty()
-                .dot(self.term.atoms[atom].decoder_coefficients());
-            let energy = self.term.atoms[atom]
-                .decoder_coefficients()
-                .iter()
-                .zip(sb.iter())
-                .map(|(left, right)| left * right)
-                .sum::<f64>();
-            out[self.layout.atom_group[atom]] += lambda_smooth[atom] * energy;
-        }
-        out
-    }
-
-    fn evaluate_for_order(
-        &mut self,
-        rho: &Array1<f64>,
-        requested_order: OuterEvalOrder,
-    ) -> Result<SupportOuterEvaluation, EstimationError> {
-        if let Some(cached) = &self.last_evaluation
-            && cached.matches(rho, self.state_revision, requested_order)
+    /// The criterion and its derivatives at `rho`, started from the fit at the last point.
+    fn evaluate(&mut self, rho: &Array1<f64>) -> Result<SupportOuterEvaluation, EstimationError> {
+        if let Some((at, evaluation)) = &self.last_evaluation
+            && at.len() == rho.len()
+            && at.iter().zip(rho).all(|(own, asked)| own.to_bits() == asked.to_bits())
         {
-            return Ok(cached.evaluation.clone());
+            return Ok(evaluation.clone());
         }
-
-        // Invalidate before the inner solve mutates `term`: a refused
-        // evaluation must never leave the previous point reusable against a
-        // different fitted state. Wrapping is safe because the sole cache entry
-        // is gone before the revision advances.
+        // The solve moves the term, so one that fails must not leave the last answer behind.
         self.last_evaluation = None;
-        self.state_revision = self.state_revision.wrapping_add(1);
-        self.uncached_evaluations += 1;
-        let evaluation = self.evaluate_uncached(rho)?;
-        // The implementation always computes the analytic gradient alongside
-        // the value. A value request therefore populates a gradient-capable
-        // entry; a declared VGH request additionally establishes that the
-        // unavailable-Hessian result is the requested maximum capability.
-        let available_order = match requested_order {
-            OuterEvalOrder::ValueGradientHessian => OuterEvalOrder::ValueGradientHessian,
-            OuterEvalOrder::Value | OuterEvalOrder::ValueAndGradient => {
-                OuterEvalOrder::ValueAndGradient
-            }
-        };
-        self.last_evaluation = Some(CachedSupportOuterEvaluation {
-            rho: rho.clone(),
-            state_revision: self.state_revision,
-            available_order,
-            evaluation: evaluation.clone(),
-        });
+        let evaluation = self.evaluate_anew(rho).map_err(outer_error)?;
+        self.last_evaluation = Some((rho.clone(), evaluation.clone()));
         Ok(evaluation)
     }
 
-    fn evaluate(&mut self, rho: &Array1<f64>) -> Result<SupportOuterEvaluation, EstimationError> {
-        self.evaluate_for_order(rho, OuterEvalOrder::ValueAndGradient)
-    }
-
-    fn evaluate_uncached(
-        &mut self,
-        rho: &Array1<f64>,
-    ) -> Result<SupportOuterEvaluation, EstimationError> {
-        let (lambda_smooth, ard) = self.split(rho)?;
-        let groups = self.layout.group_keys.len();
+    fn evaluate_anew(&mut self, rho: &Array1<f64>) -> Result<SupportOuterEvaluation, String> {
+        let (lambda_smooth, ard_precisions) = self.split(rho)?;
         let log_precision = rho[rho.len() - 1];
         let target = self.enter_noise_units(log_precision);
-        let fixed_point = self
-            .term
-            .solve_fixed_point(
-                target.view(),
-                &lambda_smooth,
-                &ard,
-                self.inner_tolerance,
-            )
-            .map_err(outer_error)?;
+        let fixed_point = self.term.solve_fixed_point(
+            target.view(),
+            &lambda_smooth,
+            &ard_precisions,
+            self.inner_tolerance,
+        )?;
         let timer = std::time::Instant::now();
         let at = self
             .term
-            .linearize(target.view(), &lambda_smooth, &ard)
-            .map_err(outer_error)?;
-        let evidence = self
-            .term
-            .evidence(&at, &lambda_smooth)
-            .map_err(outer_error)?;
+            .linearize(target.view(), &lambda_smooth, &ard_precisions)?;
+        let evidence = self.term.evidence(&at, &lambda_smooth)?;
         log::debug!(
             "support LAML evidence: border {}, row log|H_tt| = {:.6e}, log|S| = {:.6e}, {:.1}s",
             evidence.state.beta.len(),
@@ -656,40 +508,16 @@ impl SaeSupportOuterObjective {
             evidence.reduced_log_det,
             timer.elapsed().as_secs_f64(),
         );
-        // The data and prior energy in noise units:
-        //   ℓ_pen = ½‖y − ŷ‖² + ½·Σ_k λ_k β̂ᵀS_kβ̂ + ARD energy (+ every other penalty the inner solve descends).
-        // At the inner optimum θ̂ minimizes ℓ_pen, so the envelope theorem gives
-        // dℓ_pen/dρ_g = ∂_ρ_g ℓ_pen|_θ̂ = ½·Σ_{k∈g} λ_k β̂ᵀS_kβ̂ = ½·energy[g], the numerator
-        // the gradient below forms. The raw residual sum of squares would carry an
-        // implicit response instead, so value and gradient would describe different
-        // functions (#2576).
-        let penalized_objective = self
-            .term
-            .penalized_objective(target.view(), &lambda_smooth, &ard)
-            .map_err(outer_error)?;
-        // The ARD prior's normalizer on every active slot: the partition, Laplace
-        // constant and quotient sheets the dense criterion's `loss.ard` carries
-        // (#2933 F24–F26). It moves with the ARD log precisions only.
-        let ard_log_partition = self
-            .term
-            .ard_log_partition_total(&ard)
-            .map_err(outer_error)?;
-        // Every active ARD entry and the coordinate that prices it (#3433).
-        let ard_entries = self
-            .term
-            .support_ard_prior_entries(
-                &ard,
-                &self.ard_layout.atom_coordinate,
-                self.ard_layout.coordinates,
-            )
-            .map_err(outer_error)?;
-        let (beta_offsets, beta_dim) = self.beta_layout()?;
+        let (ard_log_partition, partition_slopes) = self.term.ard_log_partition(&ard_precisions)?;
         // `N·P − M₀`: the response cells less the decoder directions that the data alone decide.
         // It is the power of `√τ` in the marginal likelihood.
         let unpenalized = self.penalties.iter().map(|penalty| penalty.nullity).sum::<usize>();
         let residual_dof = (target.len() + evidence.idle) as f64 - unpenalized as f64;
+        // The fit minimizes the penalized objective, so that is the data term whose derivative by
+        // an outer coordinate is the explicit one. The residual sum of squares alone would carry
+        // the move of the fit too, and value and gradient would describe two functions (#2576).
         let components = SaeSupportCriterionComponents {
-            penalized_objective,
+            penalized_objective: fixed_point.objective,
             ard_log_partition,
             row_log_det: evidence.row_log_det,
             reduced_log_det: evidence.reduced_log_det,
@@ -697,7 +525,6 @@ impl SaeSupportOuterObjective {
             noise_log_normalizer: -0.5 * residual_dof * log_precision,
         };
         let cost = components.value();
-        let energy = self.penalty_energy_by_group(&lambda_smooth);
         // The error `cost` carries because the fixed point stops at a residual
         // rather than at the exact inner mode `θ* ≈ θ̂ − Δ` (#3340). To first order
         // `V(θ̂) − V(θ*) = ½·gᵀA⁻¹g + ½·⟨∂log|H|/∂θ, Δ⟩`: the penalized objective's Newton
@@ -716,141 +543,82 @@ impl SaeSupportOuterObjective {
         };
         log::debug!(
             "support LAML inner residual charge {:.3e} (Newton decrement² {:.3e}, log-determinant \
-             move {:.3e}) at value {:.6e}",
+             move {logdet_move:.3e}) at value {cost:.6e}",
             inner_residual.energy,
             displacement.decrement_sq,
-            logdet_move,
-            components.value(),
         );
-        let n_params = self.n_params();
-        let mut gradient = Array1::<f64>::zeros(n_params);
-        let mut gradient_parts = Vec::with_capacity(n_params);
-        // `log|H|` moves with an outer coordinate in two ways. The fixed-state half is the
-        // coordinate's own part of `H`. The mode response is the move of the fitted state: the
-        // coordinate changes the inner gradient by `∂g`, and `log|H|` follows by
-        // `−⟨adjoint, ∂g⟩`. Both belong to `logdet_h`. Nothing is folded in after the envelope
-        // (this lane charges its inexact inner mode through `inner_residual`), so `total` is
-        // exactly `fixed_beta + logdet_h + logdet_s` and the certificate's `kkt` residual is
-        // zero.
-        let atom_group = &self.layout.atom_group;
-        for group in 0..groups {
-            let frozen_logdet_h = 0.5
-                * evidence
-                    .smoothing
-                    .iter()
-                    .zip(atom_group)
-                    .filter(|(_, own)| **own == group)
-                    .map(|(moved, _)| moved)
-                    .sum::<f64>();
-            let mode_response_logdet_h = -0.5
-                * evidence.adjoint.beta.dot(&self.smoothing_state_direction(
-                    group,
-                    &lambda_smooth,
-                    &beta_offsets,
-                    beta_dim,
-                ));
-            let rank = self
-                .penalties
-                .iter()
-                .zip(atom_group)
-                .filter(|(_, own)| **own == group)
-                .map(|(penalty, _)| penalty.rank)
-                .sum::<usize>();
-            let logdet_h = frozen_logdet_h + mode_response_logdet_h;
-            let fixed_beta = 0.5 * energy[group];
-            let logdet_s = -0.5 * rank as f64;
-            gradient[group] = fixed_beta + logdet_h + logdet_s;
-            let lambda = rho[group].exp();
-            gradient_parts.push(RhoGradientParts {
-                index: group,
-                lambda,
-                block_quadratic: energy[group] / lambda,
-                rank,
-                dim: beta_dim,
-                fixed_beta,
-                logdet_h,
-                frozen_logdet_h,
-                mode_response_logdet_h,
-                logdet_s,
-                total: gradient[group],
-            });
-        }
-        // The ARD log precisions `u_c = log α_c` (#3433). The prior's value, gradient
-        // and majorizer curvature are degree-1 homogeneous in `α`, so each `∂/∂u_c` is
-        // the entry itself restricted to `c`. The rank is the active entries the coordinate
-        // prices, and `logdet_s` is the log partition's derivative.
-        let ard_logdet = ard_entries.contract(&evidence.variances, |entry| entry.majorizer);
-        let ard_response = ard_entries.contract(&evidence.adjoint.t, |entry| entry.grad);
-        for coordinate in 0..self.ard_layout.coordinates {
-            let index = groups + coordinate;
-            let energy = ard_entries.energy[coordinate];
-            let frozen_logdet_h = 0.5 * ard_logdet[coordinate];
-            let mode_response_logdet_h = -0.5 * ard_response[coordinate];
-            let logdet_h = frozen_logdet_h + mode_response_logdet_h;
-            let logdet_s = ard_entries.log_partition_gradient[coordinate];
-            gradient[index] = energy + logdet_h + logdet_s;
+
+        // Both ways in which `log|H|` moves belong to `logdet_h`. Nothing is folded in after the
+        // envelope (this lane charges its inexact inner mode through `inner_residual`), so the
+        // certificate's `kkt` residual is zero.
+        let mut gradient_parts = Vec::<RhoGradientParts>::with_capacity(rho.len());
+        let mut add = |slope: CriterionSlope, logdet_s: f64, rank: usize, dim: usize| {
+            let index = gradient_parts.len();
             let lambda = rho[index].exp();
+            let frozen_logdet_h = 0.5 * slope.log_det;
+            let mode_response_logdet_h = 0.5 * slope.response;
+            let logdet_h = frozen_logdet_h + mode_response_logdet_h;
             gradient_parts.push(RhoGradientParts {
                 index,
                 lambda,
-                block_quadratic: 2.0 * energy / lambda,
-                rank: ard_entries.priced[coordinate],
-                dim: evidence.adjoint.t.len(),
-                fixed_beta: energy,
+                block_quadratic: 2.0 * slope.energy / lambda,
+                rank,
+                dim,
+                fixed_beta: slope.energy,
                 logdet_h,
                 frozen_logdet_h,
                 mode_response_logdet_h,
                 logdet_s,
-                total: gradient[index],
+                total: slope.energy + logdet_h + logdet_s,
             });
+        };
+        let groups = self.layout.group_keys.len();
+        let mut by_group = vec![(CriterionSlope::default(), 0_usize); groups];
+        let atoms = evidence.penalties.iter().zip(&self.penalties);
+        for ((slope, penalty), &group) in atoms.zip(&self.layout.atom_group) {
+            by_group[group].0 += *slope;
+            by_group[group].1 += penalty.rank;
+        }
+        for (slope, rank) in by_group {
+            add(slope, -0.5 * rank as f64, rank, evidence.adjoint.beta.len());
+        }
+        for (atom, axes) in self.ard_layout.atom_coordinate.iter().enumerate() {
+            for (axis, coordinate) in axes.iter().enumerate() {
+                if coordinate.is_some() {
+                    add(
+                        evidence.priors[atom][axis],
+                        partition_slopes[atom][axis],
+                        self.term.uses(atom),
+                        evidence.adjoint.t.len(),
+                    );
+                }
+            }
         }
         // The log noise precision `u = log τ`. With `ỹ = √τ·y`, the target enters only the
-        // residual, so
-        //   ∂ℓ_pen/∂u = ½⟨ỹ − f, ỹ⟩ (envelope theorem), ∂(∇_θ ℓ_pen)/∂u = −½·Jᵀỹ,
-        // and the Gauss–Newton `log|H|` moves only through the inner mode.
-        let pullback = at.pull(|row| target.row(row));
-        {
-            let index = n_params - 1;
-            let residual = self
-                .term
-                .raw_residual(target.view())
-                .map_err(outer_error)?;
-            let fixed_beta = 0.5
-                * residual
-                    .iter()
-                    .zip(target.iter())
-                    .map(|(residual, value)| residual * value)
-                    .sum::<f64>();
-            let logdet_h = 0.25
-                * (evidence.adjoint.t.dot(&pullback.t) + evidence.adjoint.beta.dot(&pullback.beta));
-            let logdet_s = -0.5 * residual_dof;
-            gradient[index] = fixed_beta + logdet_h + logdet_s;
-            let lambda = log_precision.exp();
-            gradient_parts.push(RhoGradientParts {
-                index,
-                lambda,
-                block_quadratic: 2.0 * fixed_beta / lambda,
-                rank: residual_dof.max(0.0) as usize,
-                dim: target.len(),
-                fixed_beta,
-                logdet_h,
-                frozen_logdet_h: 0.0,
-                mode_response_logdet_h: logdet_h,
-                logdet_s,
-                total: gradient[index],
-            });
-        }
+        // residual, so `∂ℓ_pen/∂u = ½⟨ỹ − f, ỹ⟩` and `∂(∇_θ ℓ_pen)/∂u = −½·Jᵀỹ`, and
+        // `log|H|` moves only with the state.
+        let residual = self.term.raw_residual(target.view())?;
+        let pulled = at.pull(|row| target.row(row));
+        add(
+            CriterionSlope {
+                energy: 0.5 * (&residual * &target).sum(),
+                log_det: 0.0,
+                response: 0.5 * sae_inner(&evidence.adjoint, &pulled),
+            },
+            -0.5 * residual_dof,
+            residual_dof.max(0.0) as usize,
+            target.len(),
+        );
+        let gradient = gradient_parts.iter().map(|part| part.total).collect::<Array1<f64>>();
         if !cost.is_finite() || gradient.iter().any(|value| !value.is_finite()) {
-            return Err(outer_error(
-                "support LAML produced a non-finite value or gradient",
-            ));
+            return Err("support LAML produced a non-finite value or gradient".to_string());
         }
         Ok(SupportOuterEvaluation {
             cost,
             components,
             gradient,
             lambda_smooth,
-            ard_precisions: ard,
+            ard_precisions,
             fixed_point,
             gradient_parts,
             inner_residual,
@@ -873,15 +641,13 @@ impl OuterObjective for SaeSupportOuterObjective {
     }
 
     fn eval_cost(&mut self, rho: &Array1<f64>) -> Result<f64, EstimationError> {
-        self.evaluate_for_order(rho, OuterEvalOrder::Value)
-            .map(|evaluation| {
-                record_certificate_inner_residual(evaluation.inner_residual);
-                evaluation.cost
-            })
+        let evaluation = self.evaluate(rho)?;
+        record_certificate_inner_residual(evaluation.inner_residual);
+        Ok(evaluation.cost)
     }
 
     fn eval(&mut self, rho: &Array1<f64>) -> Result<OuterEval, EstimationError> {
-        let evaluation = self.evaluate_for_order(rho, OuterEvalOrder::ValueAndGradient)?;
+        let evaluation = self.evaluate(rho)?;
         record_certificate_parts(&evaluation.gradient_parts);
         record_certificate_inner_residual(evaluation.inner_residual);
         Ok(OuterEval {
@@ -892,32 +658,10 @@ impl OuterObjective for SaeSupportOuterObjective {
         })
     }
 
-    fn eval_with_order(
-        &mut self,
-        rho: &Array1<f64>,
-        order: OuterEvalOrder,
-    ) -> Result<OuterEval, EstimationError> {
-        let evaluation = self.evaluate_for_order(rho, order)?;
-        record_certificate_inner_residual(evaluation.inner_residual);
-        match order {
-            OuterEvalOrder::Value => Ok(OuterEval::value_only(evaluation.cost, rho.len(), None)),
-            OuterEvalOrder::ValueAndGradient | OuterEvalOrder::ValueGradientHessian => {
-                record_certificate_parts(&evaluation.gradient_parts);
-                Ok(OuterEval {
-                    cost: evaluation.cost,
-                    gradient: evaluation.gradient,
-                    hessian: HessianValue::Unavailable,
-                    inner_beta_hint: None,
-                })
-            }
-        }
-    }
-
     fn reset(&mut self) {
         self.term = self.initial_term.clone();
         self.decoder_log_precision = 0.0;
         self.last_evaluation = None;
-        self.state_revision = self.state_revision.wrapping_add(1);
     }
 
     fn seed_inner_state(&mut self, beta: &Array1<f64>) -> Result<SeedOutcome, EstimationError> {
@@ -930,115 +674,55 @@ impl OuterObjective for SaeSupportOuterObjective {
     }
 }
 
-/// The grouped smoothing coordinates' domain (#2812) at the entry state. Each
-/// atom's decoder data Gram against its native smooth penalty gives generalized
-/// eigenvalues `γ_j` on the penalty range. A group's eigenvalues are the union
-/// over its atoms, and its domain is `[ln(√ε·γ_min), ln(γ_max/√ε)]`: past either
-/// face every direction's share of the ρ-gradient is under its own round-off,
-/// so a railed strength is a structural result. A group whose penalized
-/// directions carry no data curvature keeps the precision box. This replaces
-/// the outer engine's ±30 fallback on this lane (SPEC rule 20, #2902 row 8).
-fn support_smoothing_domain(
-    term: &SaeSupportSparseTerm,
-    layout: &SaeSupportSmoothingLayout,
-) -> Result<(Array1<f64>, Array1<f64>), String> {
+/// Past `[ln(√ε·γ_min), ln(γ_max/√ε)]`, with `γ` the generalized eigenvalues of the data's
+/// curvature against a coordinate's own, every direction's share of its gradient is under
+/// round-off (#2812). So a strength that ends on a face is a structural result. A coordinate
+/// that no data curve keeps the precision box.
+fn log_strength_domain(gammas: &[f64]) -> (f64, f64) {
     use gam_solve::estimate::rho_domain;
-    let groups = layout.group_keys.len();
-    let mut gammas_by_group = vec![Vec::<f64>::new(); groups];
-    for atom_idx in 0..term.k_atoms() {
-        let gram = term.atom_decoder_gram(atom_idx)?;
-        if let Some(gammas) =
-            rho_domain::penalty_range_gammas_from_gram(&gram, term.atoms[atom_idx].smooth_penalty())
-        {
-            gammas_by_group[layout.atom_group[atom_idx]].extend(gammas);
-        }
-    }
-    let mut lower = Array1::<f64>::zeros(groups);
-    let mut upper = Array1::<f64>::zeros(groups);
-    for (group, gammas) in gammas_by_group.iter().enumerate() {
-        let (lo, hi) =
-            rho_domain::coordinate_domain(rho_domain::resolvability_interval(gammas), None);
-        lower[group] = lo;
-        upper[group] = hi;
-    }
-    Ok((lower, upper))
+    rho_domain::coordinate_domain(rho_domain::resolvability_interval(gammas), None)
 }
 
-/// The ARD log-precision coordinates' domain at the entry state, on the smoothing
-/// domain's rule (#2812, #3433). The prior's curvature on one slot axis is `α` times
-/// a unit coefficient, and the data's is that slot's Gauss–Newton `‖∂f/∂t_a‖²`, so
-/// the data curvatures are the coordinate's generalized eigenvalues `γ`
-/// ([`SaeSupportSparseTerm::support_ard_axis_curvature_ranges`]). A coordinate's
-/// eigenvalues are the extremes over the atom axes it prices, and past
-/// `[ln(√ε·γ_min), ln(γ_max/√ε)]` every slot's share of its gradient is under
-/// round-off. The data curvature is in noise units, so its extremes are taken over the
-/// noise precision's own domain. A coordinate whose axes carry no data curvature keeps the
-/// precision box.
-fn support_ard_domain(
-    term: &SaeSupportSparseTerm,
-    layout: &SaeSupportArdLayout,
-    (noise_lower, noise_upper): (f64, f64),
-) -> Result<(Array1<f64>, Array1<f64>), String> {
-    use gam_solve::estimate::rho_domain;
-    let ranges = term.support_ard_axis_curvature_ranges()?;
-    let mut gammas_by_coordinate = vec![Vec::<f64>::new(); layout.coordinates];
-    for (atom_ranges, axes) in ranges.iter().zip(&layout.atom_coordinate) {
-        for (&(smallest, largest), index) in atom_ranges.iter().zip(axes) {
-            if let Some(index) = *index
-                && largest > 0.0
-            {
-                gammas_by_coordinate[index]
-                    .extend([smallest * noise_lower.exp(), largest * noise_upper.exp()]);
-            }
-        }
-    }
-    let mut lower = Array1::<f64>::zeros(layout.coordinates);
-    let mut upper = Array1::<f64>::zeros(layout.coordinates);
-    for (index, gammas) in gammas_by_coordinate.iter().enumerate() {
-        let (lo, hi) =
-            rho_domain::coordinate_domain(rho_domain::resolvability_interval(gammas), None);
-        lower[index] = lo;
-        upper[index] = hi;
-    }
-    Ok((lower, upper))
+/// The target's inverse mean square, which is the noise precision's `γ`: below `√ε` of it the
+/// data's share of the gradient is under round-off, and above `1/√ε` of it so is the residual's.
+fn entry_noise_precision(target: ArrayView2<'_, f64>) -> f64 {
+    target.len() as f64 / target.iter().map(|value| value * value).sum::<f64>()
 }
 
-/// The log noise precision's domain and start. Its generalized eigenvalue is the target's
-/// inverse mean square: below `√ε` of it the data's share of the gradient is under
-/// round-off, and above `1/√ε` of it so is the residual's. The search starts where the
-/// noise is all of the target.
-fn support_noise_domain(target: ArrayView2<'_, f64>) -> (f64, f64, f64) {
-    use gam_solve::estimate::rho_domain;
-    let precision =
-        target.len() as f64 / target.iter().map(|value| value * value).sum::<f64>();
-    let (lower, upper) =
-        rho_domain::coordinate_domain(rho_domain::resolvability_interval(&[precision]), None);
-    (lower, upper, precision.ln().max(lower).min(upper))
-}
-
-/// The whole outer box, in the outer coordinates' order.
+/// The domain of every outer coordinate at the entry state, in their order.
 fn support_outer_domain(
     term: &SaeSupportSparseTerm,
     layout: &SaeSupportSmoothingLayout,
     ard_layout: &SaeSupportArdLayout,
     target: ArrayView2<'_, f64>,
-) -> Result<(Array1<f64>, Array1<f64>), String> {
-    let (smoothing_lower, smoothing_upper) = support_smoothing_domain(term, layout)?;
-    let (noise_lower, noise_upper, _) = support_noise_domain(target);
-    let (ard_lower, ard_upper) =
-        support_ard_domain(term, ard_layout, (noise_lower, noise_upper))?;
-    let concatenate = |smoothing: &Array1<f64>, ard: &Array1<f64>, noise: f64| {
-        smoothing
-            .iter()
-            .chain(ard.iter())
-            .copied()
-            .chain(std::iter::once(noise))
-            .collect::<Array1<f64>>()
-    };
-    Ok((
-        concatenate(&smoothing_lower, &ard_lower, noise_lower),
-        concatenate(&smoothing_upper, &ard_upper, noise_upper),
-    ))
+) -> Result<Vec<(f64, f64)>, String> {
+    // Each atom's data Gram against its penalty. A group has those of all its atoms.
+    let mut by_group = vec![Vec::<f64>::new(); layout.group_keys.len()];
+    for (atom, &group) in layout.atom_group.iter().enumerate() {
+        let gram = term.atom_decoder_gram(atom)?;
+        let penalty = term.atoms[atom].smooth_penalty();
+        let gammas =
+            gam_solve::estimate::rho_domain::penalty_range_gammas_from_gram(&gram, penalty);
+        by_group[group].extend(gammas.into_iter().flatten());
+    }
+    let mut domain = by_group
+        .iter()
+        .map(|gammas| log_strength_domain(gammas))
+        .collect::<Vec<_>>();
+    // A prior curves each row's coordinate by the precision itself, and the data by
+    // `‖∂f/∂t‖²` in noise units, so over the noise precision's own domain.
+    let noise = log_strength_domain(&[entry_noise_precision(target)]);
+    let ranges = term.support_ard_axis_curvature_ranges()?;
+    for (&(smallest, largest), index) in
+        ranges.iter().flatten().zip(ard_layout.atom_coordinate.iter().flatten())
+    {
+        if index.is_some() {
+            let gammas = [smallest * noise.0.exp(), largest * noise.1.exp()];
+            domain.push(log_strength_domain(if largest > 0.0 { &gammas } else { &[] }));
+        }
+    }
+    domain.push(noise);
+    Ok(domain)
 }
 
 /// Select topology-grouped smoothing strengths, the ARD log precisions and the noise
@@ -1053,59 +737,43 @@ pub fn run_sae_support_outer(
             request.initial_smoothness
         )));
     }
-    let layout = SaeSupportSmoothingLayout::from_term(&request.term);
-    if layout.group_keys.is_empty() {
+    let mut objective =
+        SaeSupportOuterObjective::new(request.term, request.target, &request.ard_precisions)
+            .map_err(outer_error)?;
+    let groups = objective.layout.group_keys.len();
+    if groups == 0 {
         return Err(outer_error(
             "support outer requires at least one smoothing group",
         ));
     }
-    let penalties = atom_penalties(&request.term).map_err(outer_error)?;
-    let ard_layout = SaeSupportArdLayout::from_term(&request.term, &request.ard_precisions)
-        .map_err(outer_error)?;
-    let (rho_lower, rho_upper) =
-        support_outer_domain(&request.term, &layout, &ard_layout, request.target.view())
-            .map_err(outer_error)?;
-    let (_, _, noise_seed) = support_noise_domain(request.target.view());
-    let ard_seed = ard_layout.seed();
-    let groups = layout.group_keys.len();
+    let domain = support_outer_domain(
+        &objective.term,
+        &objective.layout,
+        &objective.ard_layout,
+        objective.target.view(),
+    )
+    .map_err(outer_error)?;
+    // The caller's smoothness and ARD precisions, and all of the target taken for noise, placed
+    // in the domain the search has.
+    let initial_rho = std::iter::repeat_n(request.initial_smoothness.ln(), groups)
+        .chain(objective.ard_layout.seed())
+        .chain(std::iter::once(entry_noise_precision(objective.target.view()).ln()))
+        .zip(&domain)
+        .map(|(seed, &(lower, upper))| seed.max(lower).min(upper))
+        .collect::<Array1<f64>>();
+    let (rho_lower, rho_upper): (Vec<_>, Vec<_>) = domain.into_iter().unzip();
     // #2954: the criterion's rows and the reduced Schur's border are the
     // formation counts the certificate charges each gradient component's
     // rounding at. Its resolution is each group's own O(rank) scale, which the
-    // parts `evaluate_uncached` publishes carry; the response-cell count scaled a
+    // parts of each evaluation carry; the response-cell count scaled a
     // band the gradient never had.
-    let n_cells = request.target.len();
-    let (_, beta_dim) = request.term.beta_layout().map_err(outer_error)?;
-    let initial_term = request.term.clone();
-    // The inner fixed point certifies to the resolution its own objective has, not to
-    // a caller's number, so every driver of this engine gets the same derived value.
-    let inner_tolerance = request.term.fixed_point_tolerance();
-    let mut objective = SaeSupportOuterObjective {
-        term: request.term,
-        initial_term,
-        target: request.target,
-        decoder_log_precision: 0.0,
-        layout,
-        penalties,
-        ard_layout,
-        inner_tolerance,
-        last_evaluation: None,
-        state_revision: 0,
-        uncached_evaluations: 0,
-    };
-    // The caller's smoothness and ARD precisions, placed in the domain the search has.
-    let initial_log_smoothness = request.initial_smoothness.ln();
-    let initial_rho = std::iter::repeat_n(initial_log_smoothness, groups)
-        .chain(ard_seed)
-        .chain(std::iter::once(noise_seed))
-        .zip(rho_lower.iter().zip(&rho_upper))
-        .map(|(seed, (&lower, &upper))| seed.max(lower).min(upper))
-        .collect::<Array1<f64>>();
+    let (_, beta_dim) = objective.term.beta_layout().map_err(outer_error)?;
     let problem = OuterProblem::new(objective.n_params())
         .with_gradient(Derivative::Analytic)
         .with_hessian(DeclaredHessianForm::Unavailable)
         .with_disable_fixed_point(true)
-        .with_problem_size(n_cells, beta_dim)
-        .with_bounds(rho_lower, rho_upper)
+        .with_problem_size(objective.target.len(), beta_dim)
+        .with_bounds(rho_lower.into(), rho_upper.into())
         .with_initial_rho(initial_rho);
     let search = problem.run(&mut objective, SUPPORT_LAML_CONTEXT)?;
     let outer_certificate = search
@@ -1137,7 +805,7 @@ pub fn run_sae_support_outer(
         fixed_point: terminal.fixed_point,
         outer_iterations: search.iterations,
         outer_certificate,
-        inner_tolerance,
+        inner_tolerance: objective.inner_tolerance,
     })
 }
 
@@ -1448,30 +1116,16 @@ mod tests {
         )
         .expect("state");
         let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-        let layout = SaeSupportSmoothingLayout::from_term(&term);
-        assert_eq!(layout.group_keys.len(), 2, "fixture must expose two groups");
-        let penalties = atom_penalties(&term).expect("spectrum");
-        let ard_layout =
-            SaeSupportArdLayout::from_term(&term, entry_ard).expect("ARD layout");
+        let mut objective =
+            SaeSupportOuterObjective::new(term, array![[1.4], [4.3]], entry_ard).expect("objective");
+        objective.inner_tolerance = 1.0e-9;
+        assert_eq!(objective.layout.group_keys.len(), 2, "fixture must expose two groups");
         assert_eq!(
-            ard_layout.coordinates, 2,
+            objective.ard_layout.coordinates, 2,
             "fixture must expose one ARD log precision per Euclidean atom axis and hold the \
              periodic one"
         );
-        let initial_term = term.clone();
-        SaeSupportOuterObjective {
-            term,
-            initial_term,
-            target: array![[1.4], [4.3]],
-            decoder_log_precision: 0.0,
-            layout,
-            penalties,
-            ard_layout,
-            inner_tolerance: 1.0e-9,
-            last_evaluation: None,
-            state_revision: 0,
-            uncached_evaluations: 0,
-        }
+        objective
     }
 
     /// The fixtures' ARD precisions, `α = 1` on every atom axis: the circle's is
@@ -1490,41 +1144,26 @@ mod tests {
     }
 
     /// #2634 — the first-order bridge asks for a value during line search and
-    /// then for value+gradient at the accepted point. This objective computes
-    /// both in one evidence pass, so an exact repeated rho must consume that
-    /// pass once. A one-bit-different rho is the negative control: the cache is
-    /// exact, never a tolerance-based warm-start shortcut.
+    /// then for value+gradient at the accepted point. One evaluation computes both, so
+    /// an exact repeated rho must be answered from it: a mark left on it comes back. At a rho
+    /// that differs by one bit it does not, because the cache is exact, never a
+    /// tolerance-based warm-start shortcut.
     #[test]
     fn identical_value_then_gradient_evaluates_support_laml_once_2634() {
         let mut objective = build_objective();
         let rho = outer_point(&[0.0, 0.0], &UNIT_LOG_ARD);
-        let value = objective
-            .eval_with_order(&rho, OuterEvalOrder::Value)
-            .expect("value evaluation");
-        assert_eq!(objective.uncached_evaluations, 1);
+        let value = objective.eval_cost(&rho).expect("value evaluation");
+        let mark = value + 1.0e3;
+        objective.last_evaluation.as_mut().expect("kept").1.cost = mark;
 
-        let value_and_gradient = objective
-            .eval_with_order(&rho, OuterEvalOrder::ValueAndGradient)
-            .expect("the full evaluation reuses the value pass");
-        assert_eq!(
-            objective.uncached_evaluations, 1,
-            "an identical rho must not repeat the inner solve and evidence pass"
-        );
-        assert_eq!(value.cost.to_bits(), value_and_gradient.cost.to_bits());
-        assert!(
-            value_and_gradient.gradient.iter().all(|value| value.is_finite()),
-            "the reused full evaluation must retain its analytic gradient"
-        );
+        let full = objective.eval(&rho).expect("the full evaluation reuses the value pass");
+        assert_eq!(full.cost, mark, "an identical rho must not repeat the inner solve");
+        assert!(full.gradient.iter().all(|value| value.is_finite()));
 
         let mut adjacent = rho.clone();
         adjacent[0] = f64::from_bits(rho[0].to_bits() + 1);
-        objective
-            .eval_with_order(&adjacent, OuterEvalOrder::Value)
-            .expect("one-bit-adjacent rho evaluation");
-        assert_eq!(
-            objective.uncached_evaluations, 2,
-            "a one-bit rho change must invalidate the exact cache"
-        );
+        let fresh = objective.eval_cost(&adjacent).expect("one-bit-adjacent rho evaluation");
+        assert!((fresh - value).abs() < 1.0, "a one-bit rho change must be evaluated anew");
     }
 
     /// #2634 root gate: a smoothing gradient is the derivative of the fully
@@ -1616,8 +1255,8 @@ mod tests {
 
     /// Decisive oracle for the value↔gradient desync. The outer value carries the
     /// penalized objective `½·D_p` at unit dispersion, and the analytic gradient's
-    /// energy channel is `½·energy[g]` with
-    /// `energy[g] = Σ_{k∈g} λ_k β̂ᵀ S_k β̂ = penalty_energy_by_group`. Value/gradient
+    /// energy channel `fixed_beta` is `½·energy[g]` with
+    /// `energy[g] = Σ_{k∈g} λ_k β̂ᵀ S_k β̂`. Value/gradient
     /// consistency of that channel is EXACTLY the envelope identity
     /// `d D_p/dρ_g = energy[g]`.
     /// Central-differencing the production `D_p` (with a full clean inner re-solve
@@ -1634,19 +1273,11 @@ mod tests {
         let groups = objective.layout.group_keys.len();
 
         // Production `energy[g]` at the base inner optimum.
-        objective.reset();
-        let (lambda_base, ard_base) = objective.split(&base).expect("split");
-        objective
-            .term
-            .solve_fixed_point(
-                objective.target.view(),
-                &lambda_base,
-                &ard_base,
-                objective.inner_tolerance,
-            )
-            .expect("base inner fixed point");
-        let energy = objective.penalty_energy_by_group(&lambda_base);
-        assert_eq!(energy.len(), groups);
+        let evaluation = objective.evaluate(&base).expect("base evaluation");
+        let energy = evaluation.gradient_parts[..groups]
+            .iter()
+            .map(|part| 2.0 * part.fixed_beta)
+            .collect::<Vec<_>>();
         assert!(
             energy.iter().all(|value| value.is_finite() && *value > 0.0),
             "fixture must exercise strictly positive per-group penalty energy: {energy:?}"
@@ -1877,25 +1508,11 @@ mod tests {
         )
         .expect("state");
         let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-        let layout = SaeSupportSmoothingLayout::from_term(&term);
-        assert_eq!(layout.group_keys.len(), 2, "one smoothing group per atom");
-        let penalties = atom_penalties(&term).expect("spectrum");
-        let ard_layout =
-            SaeSupportArdLayout::from_term(&term, &unit_ard_precisions()).expect("ARD layout");
-        let initial_term = term.clone();
-        let mut objective = SaeSupportOuterObjective {
-            term,
-            initial_term,
-            target: target.clone(),
-            decoder_log_precision: 0.0,
-            layout,
-            penalties,
-            ard_layout,
-            inner_tolerance: 1.0e-9,
-            last_evaluation: None,
-            state_revision: 0,
-            uncached_evaluations: 0,
-        };
+        let mut objective =
+            SaeSupportOuterObjective::new(term, target.clone(), &unit_ard_precisions())
+                .expect("objective");
+        objective.inner_tolerance = 1.0e-9;
+        assert_eq!(objective.layout.group_keys.len(), 2, "one smoothing group per atom");
         // Unit ARD precisions: the dense rho below carries log α = 0 on every axis.
         let rho = outer_point(&[0.4_f64.ln(), 2.2_f64.ln()], &UNIT_LOG_ARD);
         let evaluation = objective.evaluate(&rho).expect("support route evaluates");
@@ -1917,9 +1534,9 @@ mod tests {
                 .term
                 .penalized_objective(objective.target.view(), &lambda, &ard)
                 .expect("penalized objective");
-            let ard_log_partition = objective
+            let (ard_log_partition, _) = objective
                 .term
-                .ard_log_partition_total(&ard)
+                .ard_log_partition(&ard)
                 .expect("ARD log partition");
             SaeSupportCriterionComponents {
                 penalized_objective,
@@ -2016,7 +1633,6 @@ mod tests {
             .iter()
             .map(|value| value * value)
             .sum::<f64>();
-        let smooth_energy = objective.penalty_energy_by_group(&lambda).iter().sum::<f64>();
 
         // Explicit fixed-state hypergradients of both values, per atom. The transferred
         // state is the support route's optimum, not the dense objective's, so the dense
@@ -2066,8 +1682,7 @@ mod tests {
             "[#2933 F27] support: cost={:.12e} rebuilt={support_rebuilt:.12e} \
              penalized_objective={:.9e} ard_log_partition={:.9e} row_log_det={:.9e} \
              reduced_log_det={:.9e} penalty_log_pdet={:.9e} rss={rss:.9e} \
-             smooth_energy={smooth_energy:.9e} explicit_gradient={support_gradient:?} \
-             profiled_gradient={:?}",
+             explicit_gradient={support_gradient:?} profiled_gradient={:?}",
             evaluation.cost,
             components.penalized_objective,
             components.ard_log_partition,
