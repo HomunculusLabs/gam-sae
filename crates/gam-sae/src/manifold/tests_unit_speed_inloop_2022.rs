@@ -22,7 +22,7 @@ use crate::assignment::{AssignmentMode, SaeAssignment};
 use crate::basis::{SaeBasisEvaluator, SaeBasisThirdJetCapability};
 use crate::chart_canonicalization::{CanonicalChartTopology, unit_speed_retraction};
 use crate::manifold::{SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array2, Array3, Array4, Array5, ArrayView2, array};
 use std::sync::Arc;
 

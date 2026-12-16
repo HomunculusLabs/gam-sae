@@ -28,7 +28,7 @@ use std::time::Instant;
 
 use gam::solver::arrow_schur::ArrowSolveOptions;
 use gam_sae::manifold::{AssignmentMode, SaeAssignment, SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 
 /// Bench configuration: `(k_atoms, basis_size, latent_dim, n_obs, p_out)`.
 /// Picked so `beta_dim = k_atoms * basis_size * p_out` and

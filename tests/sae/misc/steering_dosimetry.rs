@@ -42,7 +42,7 @@ use gam_sae::inference::steering::{
     AppliedDoseObservation, AppliedDoseProbe, SteerPlan, TargetDoseError, TargetDoseRequest,
     steer_delta, steer_to_target_nats,
 };
-use gam::terms::latent::{LatentCoordValues, LatentIdMode, LatentManifold};
+use gam_sae::latent_manifold::{LatentCoordValues, LatentManifold};
 use gam_sae::manifold::{PeriodicHarmonicEvaluator, SaeAssignment, SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldTerm};
 
 const R: f64 = 1.3;
@@ -98,7 +98,6 @@ fn planted_circle(t0: f64) -> (SaeManifoldTerm, RowMetric) {
     let logits = Array2::<f64>::zeros((n, 1));
     let coord_values = LatentCoordValues::from_matrix_with_manifold(
         coords.view(),
-        LatentIdMode::None,
         LatentManifold::Circle { period: 1.0 },
     );
     let assignment = SaeAssignment::new(logits, vec![coord_values], 1.0).expect("assignment");
@@ -309,7 +308,6 @@ fn planted_circle_tier0_scaled(t0: f64, scale: [f64; 2]) -> (SaeManifoldTerm, Ro
     let logits = Array2::<f64>::zeros((n, 1));
     let coord_values = LatentCoordValues::from_matrix_with_manifold(
         coords.view(),
-        LatentIdMode::None,
         LatentManifold::Circle { period: 1.0 },
     );
     let assignment = SaeAssignment::new(logits, vec![coord_values], 1.0).expect("assignment");

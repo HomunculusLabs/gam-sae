@@ -662,10 +662,7 @@ impl SaeManifoldTerm {
                 .coords
                 .iter()
                 .zip(snapshot.coords.iter())
-                .all(|(current, expected)| {
-                    current.latent_id() == expected.latent_id()
-                        && current.as_flat() == expected.as_flat()
-                });
+                .all(|(current, expected)| current == expected);
         let row_layout_matches = match (&self.last_row_layout, &snapshot.last_row_layout) {
             (Some(current), Some(expected)) => {
                 current.active_atoms == expected.active_atoms
@@ -9069,7 +9066,6 @@ impl SaeManifoldTerm {
             .map(|(c, src)| {
                 LatentCoordValues::from_matrix_with_manifold(
                     c.view(),
-                    LatentIdMode::None,
                     src.manifold().clone(),
                 )
             })

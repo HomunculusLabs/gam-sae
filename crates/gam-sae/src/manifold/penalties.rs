@@ -3710,7 +3710,7 @@ impl SaeManifoldTerm {
         // `A = [A_t | A_β]`, so `[[htt,cross],[crossᵀ,hbb]] = μ AᵀA` is PSD *as a
         // whole* and its Schur complement is PSD — but ONLY while all three
         // blocks stay that exact pullback. After assembly the latent blocks pass
-        // through `apply_riemannian_latent_geometry`, which on a *curved* chart
+        // through `apply_sae_riemannian_geometry`, which on a *curved* chart
         // rewrites `htt` with the (indefinite) Riemannian connection term and
         // column-projects the `htbeta` cross-block to `T_tM`, while the shared
         // `hbb` is left untouched. That projection breaks the `μ AᵀA` coherence:

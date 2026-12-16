@@ -7310,7 +7310,7 @@ mod learned_frame_cross_curvature_2933_f35_tests {
         let assignment = crate::assignment::SaeAssignment::from_blocks_with_mode_and_manifolds(
             Array2::<f64>::zeros((ROWS, 1)),
             vec![coords],
-            vec![gam_terms::latent::LatentManifold::Circle { period: 1.0 }],
+            vec![crate::latent_manifold::LatentManifold::Circle { period: 1.0 }],
             crate::assignment::AssignmentMode::softmax(1.0),
         )
         .expect("assignment shapes agree");
@@ -7365,8 +7365,8 @@ mod learned_frame_cross_curvature_2933_f35_tests {
             logits,
             vec![first_coords, second_coords],
             vec![
-                gam_terms::latent::LatentManifold::Circle { period: 1.0 },
-                gam_terms::latent::LatentManifold::Circle { period: 1.0 },
+                crate::latent_manifold::LatentManifold::Circle { period: 1.0 },
+                crate::latent_manifold::LatentManifold::Circle { period: 1.0 },
             ],
             crate::assignment::AssignmentMode::softmax(1.0),
         )

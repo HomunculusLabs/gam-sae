@@ -22,7 +22,6 @@
 use super::*;
 use crate::assignment::AssignmentMode;
 use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
-use gam_problem::LatentRetractionRegistry;
 use ndarray::{Array1, Array2, array};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -166,7 +165,6 @@ fn support_term(case: &QuotientCase, coords: &Array2<f64>) -> SaeSupportSparseTe
     let spec = SaeAssignmentAtomSpec {
         latent_dim: case.latent_dim,
         manifold: case.kind.latent_manifold(case.latent_dim),
-        retraction: LatentRetractionRegistry::all_euclidean(),
     };
     let state = SaeAssignmentState::from_topk_support_heterogeneous(
         n,
@@ -376,7 +374,6 @@ fn torus_cover_prior_mass(case: &QuotientCase, rho: &SaeManifoldRho, theta_span:
             ]];
             term.assignment.coords[0] = LatentCoordValues::from_matrix_with_manifold(
                 point.view(),
-                LatentIdMode::None,
                 manifold.clone(),
             );
             let neg_log_density = term.ard_value(rho).expect("ard value");
@@ -455,7 +452,6 @@ fn ambient_sphere_prior_mass(
             let point = array![[radius * phi.cos(), radius * phi.sin(), z]];
             term.assignment.coords[0] = LatentCoordValues::from_matrix_with_manifold(
                 point.view(),
-                LatentIdMode::None,
                 manifold.clone(),
             );
             let neg_log_density = term.ard_value(rho).expect("ard value");

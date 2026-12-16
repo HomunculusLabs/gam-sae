@@ -26,7 +26,7 @@
 use ndarray::{Array1, Array2, Array3};
 
 use gam_sae::manifold::{AssignmentMode, SaeAssignment, SaeAtomBasisKind, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 
 /// Deterministic pseudo-random f64 ∈ (-1, 1) via LCG, matching the sibling
 /// `sae_arrow_schur_large_scale` fixture.

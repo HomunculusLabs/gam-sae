@@ -31,8 +31,8 @@ turned = codes.values[row] @ rotation
 moved = activations[row] + sae.decode(gam_sae.Codes(codes.blocks[row], turned)) - sae.reconstruct(activations[row])
 ```
 
-`gam_sae.shape_of(points)` names what a cloud of points traces: a ring, a line, a ray, a
-sphere, clusters, or nothing.
+`sae.shapes(activations)` names what the codes of each block of two trace: a ring, a line, a
+ray, clusters, or nothing. `gam_sae.shape_of(points)` does the same for any cloud of points.
 
 With PyTorch, `gam_sae.torch` reads the activations of any module, runs the model on
 changed ones, predicts what a change does to the output, and measures it:

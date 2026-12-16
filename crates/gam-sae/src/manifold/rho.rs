@@ -157,7 +157,7 @@ pub struct SaeManifoldRho {
     /// The criterion moves with `kappa` only through the atom's penalty Gram —
     /// a constant-curvature atom's basis is a monomial patch in the TANGENT
     /// coordinate and does not depend on `kappa` — so the whole channel is
-    /// `gam_geometry::constant_curvature_dirichlet_penalty_kappa_derivative`.
+    /// `crate::curvature_penalty::constant_curvature_dirichlet_penalty_kappa_derivative`.
     pub kappa: Vec<f64>,
     /// Atom index owned by each entry of [`Self::kappa`], in the same order.
     ///

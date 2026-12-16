@@ -16,8 +16,9 @@ use faer::Side;
 use gam_linalg::faer_ndarray::FaerCholesky;
 use gam_linalg::roundoff::accumulation_growth;
 use gam_linalg::utils::splitmix64;
-use gam_math::gaussian_activation::GaussianActivation;
-use gam_math::probability::{normal_cdf, standard_normal_from_uniform_bits, standard_normal_quantile};
+use crate::gaussian_activation::GaussianActivation;
+use crate::compile::standard_normal_from_uniform_bits;
+use gam_math::probability::{normal_cdf, standard_normal_quantile};
 use ndarray::{Array1, Array2, ArrayView1, array, s};
 
 /// The declared probability that a correct compile fails one Monte Carlo test for a fresh seed, split evenly over the

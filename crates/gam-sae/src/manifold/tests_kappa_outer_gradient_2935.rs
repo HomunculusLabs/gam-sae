@@ -161,7 +161,6 @@ pub(super) fn displaced(term: &SaeManifoldTerm, step: &SaeArrowVector, scale: f6
         Array2::from_shape_vec(coords.dim(), step.t.to_vec()).expect("row-major coordinate layout");
     moved.assignment.coords[0] = LatentCoordValues::from_matrix_with_manifold(
         (&coords + &(coordinate_step * scale)).view(),
-        LatentIdMode::None,
         LatentManifold::Euclidean,
     );
     let decoder = moved.atoms[0].decoder_coefficients().clone();

@@ -1784,7 +1784,7 @@ impl SaeManifoldTerm {
         // on sphere / circle / interval), the local Jacobian rows that map
         // into the t-block tangent space must be projected via the per-row
         // tangent projector P_i.  This mirrors what
-        // `apply_riemannian_latent_geometry` does to `row.htbeta`, applied
+        // `apply_sae_riemannian_geometry` does to `row.htbeta`, applied
         // here to the (q × p) kron_jac so the Kronecker htbeta_matvec uses
         // the Riemannian-projected form.
         // Dense rows share one product manifold. Exact TopK rows may have
@@ -1875,7 +1875,7 @@ impl SaeManifoldTerm {
                 // and ext-coord point in that row's compact column order (see
                 // `compact_row_ext_manifold_and_point`) and apply the SAME three
                 // per-row Riemannian operations the dense
-                // `apply_riemannian_latent_geometry` applies — gradient tangent
+                // `apply_sae_riemannian_geometry` applies — gradient tangent
                 // projection of `gt`, the Riemannian Hessian correction of `htt`,
                 // and the column tangent projection of `htbeta` — plus the
                 // identical Kronecker `kron_jac` column projection. On the shared
@@ -1891,7 +1891,7 @@ impl SaeManifoldTerm {
                 // every compact row's product flat too, so the per-row pass below would
                 // return `g_t`, `H_tβ` and `kron_jac` unchanged and `H_tt` symmetrized
                 // (`LatentManifold::preserves_isometry_cross_block_coherence`): apply
-                // exactly that, as `ArrowSchurSystem::apply_riemannian_latent_geometry`
+                // exactly that, as `apply_sae_riemannian_geometry`
                 // does for dense rows.
                 let compact_manifold = self.ext_coord_manifold();
                 if !compact_manifold.is_euclidean()
@@ -1913,7 +1913,7 @@ impl SaeManifoldTerm {
                     let parallel =
                         n >= SAE_LOSS_PARALLEL_ROW_MIN && gam_runtime::parallel::at_top_level();
                     // gt / htt projection shared by both arms, exactly as
-                    // `apply_riemannian_latent_geometry` does for dense uniform-q rows.
+                    // `apply_sae_riemannian_geometry` does for dense uniform-q rows.
                     // Returns the row's `(manifold_i, point_i, gt_e)` so the caller can
                     // apply the htbeta / kron_jac leg with the SAME pre-projection state.
                     let project_gt_htt =
