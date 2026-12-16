@@ -330,163 +330,83 @@ fn placed_rows_find_their_own_circles() {
     );
 }
 
-/// #2576 — a linear atom's affine gauge is profiled to the prior-selected
-/// representative: the fit is unchanged, the penalized objective strictly
-/// decreases, the routed coordinates are centered, and a second profile finds
-/// nothing left to install.
+/// #2576 — `t = a + b·t'` leaves the image of a line or a parabola where it is, so only the
+/// priors choose among such coordinates. Started far from the best ones, the solve must end
+/// where neither `a` nor `b` lowers the priors' energy
+/// `½α Σt² + ½λ (g₁‖β₁‖² + g₂‖β₂‖²)`, with `g` the diagonal of the atom's penalty.
 #[test]
-fn linear_affine_gauge_profile_lowers_the_prior_at_a_fixed_fit_2576() {
+fn the_priors_choose_among_affine_coordinates_2576() {
     let rows = 8usize;
-    let evaluator: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
-    let probe = Array2::from_shape_vec((1, 1), vec![0.0]).expect("probe");
-    let (phi, jet) = evaluator.evaluate(probe.view()).expect("evaluate");
-    let atoms = vec![
-        SaeManifoldAtom::new_with_provided_function_gram(
-            "offset-line",
+    let (alpha, lambda) = (1.0, 0.5);
+    let cases = [
+        (
             SaeAtomBasisKind::Linear,
-            1,
-            phi,
-            jet,
             array![[0.3, -0.2], [2.0, 0.5]],
-            array![[0.0, 0.0], [0.0, 1.0]],
-        )
-        .expect("atom")
-        .with_basis_second_jet(evaluator),
-    ];
-    let coordinates: Vec<Vec<f64>> = (0..rows)
-        .map(|row| vec![5.0 + 3.0 * (row as f64 - 3.5) / 3.5])
-        .collect();
-    let state = SaeAssignmentState::from_topk_support_heterogeneous(
-        rows,
-        1,
-        1,
-        vec![SaeAssignmentAtomSpec::euclidean(1)],
-        vec![vec![0]; rows],
-        coordinates,
-    )
-    .expect("state");
-    let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let before = term.reconstruct().expect("fitted");
-    let target = before.mapv(|value| value + 1.0e-3);
-    let lambda = vec![0.5];
-    let ard = vec![vec![1.0]];
-    let objective_before = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-
-    assert_eq!(
-        term.profile_linear_affine_gauges(&lambda, &ard)
-            .expect("profile"),
-        1,
-        "an offset, unscaled linear atom must be profiled"
-    );
-    let after = term.reconstruct().expect("fitted");
-    let scale = before.iter().fold(1.0_f64, |acc, value| acc.max(value.abs()));
-    assert!(
-        before
-            .iter()
-            .zip(after.iter())
-            .all(|(left, right)| (left - right).abs() <= 1.0e-10 * scale),
-        "the affine gauge must leave the reconstruction unchanged"
-    );
-    let objective_after = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    assert!(
-        objective_after < objective_before,
-        "profiling must lower the penalized objective: {objective_before} -> {objective_after}"
-    );
-    let mean = (0..rows)
-        .map(|row| term.assignment.coords_for_slot(row, 0)[0])
-        .sum::<f64>()
-        / rows as f64;
-    assert!(mean.abs() <= 1.0e-12, "profiled coordinates must be centered, mean {mean}");
-    assert_eq!(
-        term.profile_linear_affine_gauges(&lambda, &ard)
-            .expect("profile"),
-        0,
-        "a profiled atom is already at its prior-selected representative"
-    );
-}
-
-/// #2576 — the degree-2 patch counterpart: profiling an offset, unscaled patch
-/// atom leaves the fit unchanged and strictly lowers the penalized objective,
-/// and a further profile never raises it.
-#[test]
-fn euclidean_patch_affine_gauge_profile_lowers_the_prior_at_a_fixed_fit_2576() {
-    let rows = 8usize;
-    let evaluator: Arc<dyn SaeBasisSecondJet> =
-        Arc::new(EuclideanPatchEvaluator::new(1, 2).expect("patch"));
-    let probe = Array2::from_shape_vec((1, 1), vec![0.0]).expect("probe");
-    let (phi, jet) = evaluator.evaluate(probe.view()).expect("evaluate");
-    // The flat Dirichlet Gram over reference rows [-1, 0, 1]: the sum of
-    // `∇φ(r)∇φ(r)ᵀ` with `∇φ = [0, 1, 2r]`, zero on the constant.
-    let atoms = vec![
-        SaeManifoldAtom::new_with_provided_function_gram(
-            "offset-patch",
+            array![0.0, 1.0],
+            (5.0, 3.0),
+        ),
+        // The slope's square summed over reference rows at −1, 0 and 1.
+        (
             SaeAtomBasisKind::EuclideanPatch,
-            1,
-            phi,
-            jet,
             array![[0.3, -0.2], [2.0, 0.5], [0.4, 0.1]],
-            array![[0.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 8.0]],
-        )
-        .expect("atom")
-        .with_basis_second_jet(evaluator),
+            array![0.0, 3.0, 8.0],
+            (2.5, 1.5),
+        ),
     ];
-    let coordinates: Vec<Vec<f64>> = (0..rows)
-        .map(|row| vec![2.5 + 1.5 * (row as f64 - 3.5) / 3.5])
-        .collect();
-    let state = SaeAssignmentState::from_topk_support_heterogeneous(
-        rows,
-        1,
-        1,
-        vec![SaeAssignmentAtomSpec::euclidean(1)],
-        vec![vec![0]; rows],
-        coordinates,
-    )
-    .expect("state");
-    let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
-    let before = term.reconstruct().expect("fitted");
-    let target = before.mapv(|value| value + 1.0e-3);
-    let lambda = vec![0.5];
-    let ard = vec![vec![1.0]];
-    let objective_before = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
+    for (kind, decoder, stiffness, (center, half_width)) in cases {
+        let evaluator: Arc<dyn SaeBasisSecondJet> =
+            Arc::new(EuclideanPatchEvaluator::new(1, decoder.nrows() - 1).expect("patch"));
+        let (phi, jet) = evaluator.evaluate(array![[0.0]].view()).expect("evaluate");
+        let atoms = vec![
+            SaeManifoldAtom::new_with_provided_function_gram(
+                "far-off",
+                kind.clone(),
+                1,
+                phi,
+                jet,
+                decoder,
+                Array2::from_diag(&stiffness),
+            )
+            .expect("atom")
+            .with_basis_second_jet(evaluator),
+        ];
+        let state = SaeAssignmentState::from_topk_support_heterogeneous(
+            rows,
+            1,
+            1,
+            vec![SaeAssignmentAtomSpec::euclidean(1)],
+            vec![vec![0]; rows],
+            (0..rows)
+                .map(|row| vec![center + half_width * (row as f64 - 3.5) / 3.5])
+                .collect(),
+        )
+        .expect("state");
+        let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
+        let target = term.reconstruct().expect("fitted");
+        let tolerance = term.fixed_point_tolerance();
+        term.solve_fixed_point(target.view(), &[lambda], &[vec![alpha]], tolerance)
+            .expect("solve");
 
-    assert_eq!(
-        term.profile_euclidean_patch_affine_gauges(&lambda, &ard)
-            .expect("profile"),
-        1,
-        "an offset, unscaled patch atom must be profiled"
-    );
-    let after = term.reconstruct().expect("fitted");
-    let scale = before.iter().fold(1.0_f64, |acc, value| acc.max(value.abs()));
-    assert!(
-        before
-            .iter()
-            .zip(after.iter())
-            .all(|(left, right)| (left - right).abs() <= 1.0e-9 * scale),
-        "the affine gauge must leave the reconstruction unchanged"
-    );
-    let objective_after = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    assert!(
-        objective_after < objective_before,
-        "profiling must lower the penalized objective: {objective_before} -> {objective_after}"
-    );
-    term.profile_euclidean_patch_affine_gauges(&lambda, &ard)
-        .expect("profile");
-    let objective_again = term
-        .penalized_objective(target.view(), &lambda, &ard)
-        .expect("objective");
-    assert!(
-        objective_again <= objective_after,
-        "a further profile must not raise the objective: {objective_after} -> {objective_again}"
-    );
+        let coordinates = (0..rows)
+            .map(|row| term.assignment.coords_for_slot(row, 0)[0])
+            .collect::<Array1<f64>>();
+        let decoder = term.atoms[0].decoder_coefficients();
+        // How the energy changes with `a` and with `ln b`. The slope of the image is
+        // `β₁ + 2aβ₂` in the moved coordinates, and `βₘ` grows as `bᵐ`.
+        let mut shift = -alpha * coordinates.sum();
+        let mut scale = -alpha * coordinates.dot(&coordinates);
+        let size = -scale;
+        for degree in 1..decoder.nrows() {
+            let own = decoder.row(degree);
+            scale += lambda * degree as f64 * stiffness[degree] * own.dot(&own);
+            if degree == 2 {
+                shift += 2.0 * lambda * stiffness[1] * decoder.row(1).dot(&own);
+            }
+        }
+        assert!(size > 1.0, "{kind:?}: the atom collapsed, Σt² = {size:.3e}");
+        assert!(shift.abs() < 1.0e-5 * size, "{kind:?}: a shift by {shift:.3e} is left");
+        assert!(scale.abs() < 1.0e-5 * size, "{kind:?}: a scale by {scale:.3e} is left");
+    }
 }
 
 /// #2933 F08 fixture: one degree-1 patch atom `f(t) = β₀ + β₁t` over eight rows
@@ -496,8 +416,7 @@ fn euclidean_patch_affine_gauge_profile_lowers_the_prior_at_a_fixed_fit_2576() {
 /// when `β₁*² = αT/λ = T`. The target `y = (β₁* + α/β₁*)·t₀` leaves the residual
 /// `r = α·t₀/β₁*`. That residual balances every coordinate's prior pull, and
 /// because `Σt₀ = 0` and `Σt₀r = αT/β₁* = λβ₁*` it balances both decoder
-/// gradients too. Neither affine profiler touches a degree-1 patch, so the orbit
-/// is left to the solve.
+/// gradients too.
 fn scale_orbit_fixture_2933(
     alpha: f64,
     orbit_scale: f64,

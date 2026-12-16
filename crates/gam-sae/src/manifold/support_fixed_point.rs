@@ -105,9 +105,6 @@ impl SaeSupportSparseTerm {
             iterations += 1;
             self.solve_decoders(&problem)?;
             self.solve_coordinates(target, ard_precisions)?;
-            self.profile_periodic_phase_origins(ard_precisions)?;
-            self.profile_linear_affine_gauges(lambda_smooth, ard_precisions)?;
-            self.profile_euclidean_patch_affine_gauges(lambda_smooth, ard_precisions)?;
             let objective = self.objective(&problem)?;
             let Some(newton_displacement) = self.newton_round(&problem, objective, &mut damping)?
             else {
