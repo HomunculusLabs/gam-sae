@@ -1,5 +1,6 @@
 //! The support-sparse term recovers planted shapes at `K <= P`: one circle, two circles
-//! present in every row, and a sphere. Every fit runs through [`fit_sae_support_sparse`] and is
+//! present in every row, a sphere, a torus, and dictionaries of circles of which each row
+//! holds a few. Every fit starts cold, runs through [`fit_sae_support_sparse`] and is
 //! scored by its explained variance and by how its fitted coordinates match the planted ones,
 //! because a chart can collapse behind a decent explained variance (#2691, #2027).
 
@@ -7,7 +8,8 @@ use super::tests::{deterministic_circle_noise, global_ev, planted_circle_data};
 use super::tests_chart_collapse_2691::{circular_recovery_r2, planted_circle_cloud};
 use super::tests_cocollapse_disjoint_2027::two_circle_whitened_target;
 use super::*;
-use std::f64::consts::TAU;
+use gam_linalg::utils::splitmix64_hash;
+use std::f64::consts::{PI, TAU};
 
 const SEEDS: std::ops::Range<u64> = 0..3;
 
@@ -18,11 +20,22 @@ fn fit(
     k: usize,
     random_state: u64,
 ) -> Result<SaeSupportSparseFit, String> {
+    fit_sparse(target, basis, dim, k, k, random_state)
+}
+
+fn fit_sparse(
+    target: ArrayView2<'_, f64>,
+    basis: &str,
+    dim: usize,
+    k: usize,
+    support_k: usize,
+    random_state: u64,
+) -> Result<SaeSupportSparseFit, String> {
     fit_sae_support_sparse(SaeSupportSparseFitRequest {
         target,
         atom_basis: vec![basis.to_string(); k],
         atom_dim: vec![dim; k],
-        support_k: k,
+        support_k,
         initial_smoothness: 1.0,
         trust_radius: 1.0,
         random_state,
@@ -277,5 +290,221 @@ fn support_term_recovers_a_planted_sphere() {
             );
         }
     }
+    cases.finish();
+}
+
+/// The dense fixtures' single shapes at their bars: a circle with a second harmonic, drawn by
+/// a flat two-dimensional chart and by one periodic harmonic (`R² > 0.9`), and a torus, drawn
+/// by one torus atom and by two periodic atoms on overlapping planes (`R² >= 0.5`).
+#[test]
+fn support_term_recovers_the_circle_and_torus_fixtures() {
+    let circle = Array2::from_shape_fn((180, 24), |(row, column)| {
+        let theta = TAU * (row as f64 * 0.061_803 + 0.13).fract();
+        let signal = match column {
+            0 => theta.cos(),
+            1 => theta.sin(),
+            2 => 0.4 * (2.0 * theta).cos(),
+            _ => 0.0,
+        };
+        signal + 0.03 * deterministic_circle_noise(row, column)
+    });
+    let phases = |row: usize| {
+        (
+            TAU * (row as f64 * 0.137).fract(),
+            TAU * (row as f64 * 0.241 + 0.13).fract(),
+        )
+    };
+    let torus = Array2::from_shape_fn((300, 4), |(row, column)| {
+        let (a, b) = phases(row);
+        [
+            a.sin() + 0.3 * b.cos(),
+            a.cos() + 0.2 * (a + b).sin(),
+            b.sin(),
+            0.5 * (a - b).cos(),
+        ][column]
+    });
+    let circles = Array2::from_shape_fn((600, 8), |(row, column)| {
+        let (a, b) = phases(row);
+        [a.cos(), a.sin(), b.cos(), b.sin()]
+            .iter()
+            .enumerate()
+            .map(|(term, value)| value / (1 + (column + term) % 7) as f64)
+            .sum()
+    });
+    let mut cases = Cases::default();
+    for seed in SEEDS {
+        for (name, z, basis, dim, k, bar) in [
+            ("circle in a flat chart", &circle, "euclidean", 2, 1, 0.9),
+            ("circle in one harmonic", &circle, "periodic", 1, 1, 0.9),
+            ("torus atom", &torus, "torus", 2, 1, 0.5),
+            ("torus as two circles", &circles, "periodic", 5, 2, 0.5),
+        ] {
+            cases.check(
+                &format!("fixture {name} seed={seed}"),
+                fit(z.view(), basis, dim, k, seed).map(|fit| {
+                    let ev = global_ev(z.view(), fit.fitted.view());
+                    (ev > bar, format!("ev={ev:.4}"))
+                }),
+            );
+        }
+    }
+    cases.finish();
+}
+
+fn uniform(row: usize, stream: usize) -> f64 {
+    let hash = splitmix64_hash(splitmix64_hash(row as u64) ^ stream as u64);
+    (hash >> 11) as f64 / (1_u64 << 53) as f64
+}
+
+/// `count` distinct circles of `k` for one row, in ascending order.
+fn draw(row: usize, k: usize, count: usize) -> Vec<usize> {
+    let mut circles = (0..k).collect::<Vec<_>>();
+    circles.sort_by(|&a, &b| uniform(row, 1000 + a).total_cmp(&uniform(row, 1000 + b)));
+    circles.truncate(count);
+    circles.sort_unstable();
+    circles
+}
+
+/// Fits a planted dictionary of `k` circles on orthogonal planes of `R^p`, where row `i` holds
+/// the circles `supports[i]` at amplitudes in `[0.85, 1.15)` under noise at 4% of the signal.
+///
+/// The bars are the dense K ladder's: every planted plane is within 0.25 rad of some atom's,
+/// and `R² >= 0.85`. Orthogonal planes cannot share an atom at that angle, so the first bar
+/// also matches the atoms one to one.
+fn check_dictionary(
+    cases: &mut Cases,
+    name: &str,
+    (n, p, k, support_k): (usize, usize, usize, usize),
+    supports: &[Vec<usize>],
+    seed: u64,
+) {
+    // Cosines are orthonormal; the column permutation keeps neighbours from being alike.
+    let axis = |index: usize| {
+        Array1::from_shape_fn(p, |column| {
+            let place = (column * 7 % p) as f64 + 0.5;
+            (2.0 / p as f64).sqrt() * (PI * place * (index + 1) as f64 / p as f64).cos()
+        })
+    };
+    let planes = (0..k)
+        .map(|circle| [axis(2 * circle), axis(2 * circle + 1)])
+        .collect::<Vec<_>>();
+    let mut z = Array2::<f64>::zeros((n, p));
+    for (row, support) in supports.iter().enumerate() {
+        for &circle in support {
+            let theta = TAU * uniform(row, 2 * circle);
+            let amplitude = 0.85 + 0.3 * uniform(row, 2 * circle + 1);
+            z.row_mut(row)
+                .scaled_add(amplitude * theta.cos(), &planes[circle][0]);
+            z.row_mut(row)
+                .scaled_add(amplitude * theta.sin(), &planes[circle][1]);
+        }
+    }
+    let sigma = 0.04 * (z.iter().map(|value| value * value).sum::<f64>() / z.len() as f64).sqrt();
+    z += &Array2::from_shape_fn((n, p), |(row, column)| {
+        sigma * deterministic_circle_noise(row, column)
+    });
+    let outcome = fit_sparse(z.view(), "periodic", 1, k, support_k, seed).map(|fit| {
+        let term = &fit.outer.term;
+        let nearest = planes
+            .iter()
+            .map(|plane| {
+                term.atoms
+                    .iter()
+                    .map(|atom| plane_angle(atom.decoder_coefficients().view(), plane))
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| a.total_cmp(b))
+                    .expect("the fit keeps at least one atom")
+            })
+            .collect::<Vec<(usize, f64)>>();
+        let worst = nearest.iter().fold(0.0_f64, |worst, near| worst.max(near.1));
+        let found = nearest.iter().filter(|near| near.1 < 0.25).count();
+        let held = supports
+            .iter()
+            .enumerate()
+            .flat_map(|(row, support)| support.iter().map(move |&circle| (row, circle)))
+            .filter(|&(row, circle)| {
+                term.assignment
+                    .support_indices(row)
+                    .contains(&(nearest[circle].0 as u32))
+            })
+            .count();
+        let planted = supports.iter().map(Vec::len).sum::<usize>();
+        let ev = global_ev(z.view(), fit.fitted.view());
+        (
+            found == k && ev >= 0.85,
+            format!(
+                "ev={ev:.4} planes found={found}/{k} worst angle={worst:.3} rad \
+                 planted memberships held={:.3} atoms kept={} outer iterations={}",
+                held as f64 / planted as f64,
+                term.atoms.len(),
+                fit.outer.outer_iterations
+            ),
+        )
+    });
+    cases.check(name, outcome);
+}
+
+/// The larger principal angle between a one-harmonic atom's plane and a planted one.
+fn plane_angle(decoder: ArrayView2<'_, f64>, plane: &[Array1<f64>; 2]) -> f64 {
+    let unit = |vector: Array1<f64>| {
+        let norm = vector.dot(&vector).sqrt();
+        if norm > 0.0 { vector / norm } else { vector }
+    };
+    let first = unit(decoder.row(1).to_owned());
+    let second = decoder.row(2).to_owned();
+    let second = unit(&second - &(&first * first.dot(&second)));
+    let [a, b] = [first.dot(&plane[0]), first.dot(&plane[1])];
+    let [c, d] = [second.dot(&plane[0]), second.dot(&plane[1])];
+    // Half the squared Frobenius norm and the determinant give both squared cosines.
+    let half = 0.5 * (a * a + b * b + c * c + d * d);
+    let determinant = a * d - b * c;
+    let smaller = half - (half * half - determinant * determinant).max(0.0).sqrt();
+    smaller.clamp(0.0, 1.0).sqrt().acos()
+}
+
+/// Every row holds exactly as many circles as the fit gives it.
+#[test]
+fn support_term_recovers_circles_at_a_known_support_size() {
+    let mut cases = Cases::default();
+    let supports = (0..800).map(|row| draw(row, 8, 2)).collect::<Vec<_>>();
+    for seed in SEEDS {
+        let name = format!("two of eight circles seed={seed}");
+        check_dictionary(&mut cases, &name, (800, 24, 8, 2), &supports, seed);
+    }
+    cases.finish();
+}
+
+/// The rows of the dense two-circle fixture: 30% hold only the first circle, 30% only the second
+/// and 40% both. Then one to three of eight circles, where the known size is right on average.
+#[test]
+fn support_term_recovers_circles_at_a_varying_support_size() {
+    let mut cases = Cases::default();
+    let pair = (0..600)
+        .map(|row| match row % 10 {
+            0..3 => vec![0],
+            3..6 => vec![1],
+            _ => vec![0, 1],
+        })
+        .collect::<Vec<_>>();
+    let eight = (0..800)
+        .map(|row| draw(row, 8, 1 + (3.0 * uniform(row, 999)) as usize))
+        .collect::<Vec<_>>();
+    for seed in SEEDS {
+        let name = format!("one or two of two circles seed={seed}");
+        check_dictionary(&mut cases, &name, (600, 24, 2, 2), &pair, seed);
+        let name = format!("one to three of eight circles seed={seed}");
+        check_dictionary(&mut cases, &name, (800, 24, 8, 2), &eight, seed);
+    }
+    cases.finish();
+}
+
+/// The dense ladder's first rung: 64 circles in `R^160`, about 13 of them in each row.
+#[test]
+fn support_term_recovers_the_ladder_of_sixty_four_circles() {
+    let mut cases = Cases::default();
+    let supports = (0..4000)
+        .map(|row| (0..64).filter(|&circle| uniform(row, 1000 + circle) < 0.2).collect())
+        .collect::<Vec<Vec<usize>>>();
+    check_dictionary(&mut cases, "ladder K=64", (4000, 160, 64, 13), &supports, 0);
     cases.finish();
 }
