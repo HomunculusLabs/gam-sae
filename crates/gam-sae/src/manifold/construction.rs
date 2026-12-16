@@ -3263,8 +3263,8 @@ impl SaeManifoldTerm {
 
     /// #2822 — an entry refuses an atom whose decoder is identically zero. Such a decoder has no
     /// column space: the atom's coordinates receive exactly zero gradient, and the decoder-frame
-    /// stage has no data-supported frame to install. On small_n's zero-seeded fixture (lane probe
-    /// g5m, job 1150258) the coordinate gradient was exactly 0 while the decoder gradient was 63.7,
+    /// stage has no data-supported frame to install. On small_n's zero-seeded fixture
+    /// the coordinate gradient was exactly 0 while the decoder gradient was 63.7,
     /// and frame activation collapsed the 72-wide border to 3. Only exact zero is refused: any
     /// nonzero coefficient spans a direction.
     fn refuse_identically_zero_decoders(&self) -> Result<(), String> {

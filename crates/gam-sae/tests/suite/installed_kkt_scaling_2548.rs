@@ -125,8 +125,8 @@ fn audit_does_not_certify_on_a_diagonal_scaled_residual_2933_f08() {
 
 /// #2263 — the native inner solve accepts a state on the affine-invariant
 /// Newton decrement, so the zero-step audit must accept that currency too.
-/// The numbers are the natively certified replay measured by guarded pool job
-/// 541721 at 5e8436c44: ‖g‖ 55.6 along smoothing directions with curvature
+/// The numbers are the natively certified replay measured by one run
+/// at 5e8436c44: ‖g‖ 55.6 along smoothing directions with curvature
 /// ~5e12, against a KKT band of 5.3e-5, while the decrement was 1.34e-11 of
 /// its scale. The perturbed decoder measured a decrement equal to its scale.
 ///

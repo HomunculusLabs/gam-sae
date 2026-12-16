@@ -38,7 +38,7 @@ const FRAME_FIXED_POINT_TOLERANCE: f64 = 1.0e-12;
 /// decoder lies in the span of the first `rank` output axes, so the fit activates
 /// a rank-`rank` frame on that span (the #2933 F35 fixture). `off_span_constant`
 /// adds a constant along output axis 2 at rank 2, a component outside the frame
-/// span. It does not bind the rank constraint: the joint root absorbs it (job 1280343
+/// span. It does not bind the rank constraint: the joint root absorbs it (one run
 /// measured `‖∇_B L·U⊥‖_F = 1.58e-4` against `‖∇_B L‖_F = 1.34`), so the bilinear
 /// cross curvature `E` is not material in any arm of this fixture.
 fn framed_circle(
@@ -507,8 +507,8 @@ fn a_refused_dense_integrated_route_still_integrates_the_frames_2933_f39() {
 /// solve's resolution tolerance), so the sums agree to `√ε` of the sum of the probe
 /// values' magnitudes. Both of the F39 rank-2 arms are probed, the target in the frame
 /// span and with an off-span constant, and each prints `‖∇_B L·U⊥‖_F`, the normal
-/// gradient the cross curvature `E` is built from. Neither arm makes `E` material (job
-/// 1280343), so this pin does not cover `E`.
+/// gradient the cross curvature `E` is built from. Neither arm makes `E` material,
+/// so this pin does not cover `E`.
 #[test]
 fn canonical_probes_of_the_lifted_factor_reproduce_the_dense_integrated_response_2933_f39() {
     for (label, off_span_constant) in [("in span", 0.0_f64), ("absorbed off-span constant", 0.3)] {

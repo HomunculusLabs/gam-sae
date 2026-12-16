@@ -3,7 +3,7 @@
 //! The dense criterion prices `½log|A|` off one pencil eigensystem of `A`. Its gradient used
 //! to decompose the same `A` again for each consumer entered without it: the rank-charge
 //! derivative's dispersion, the log-determinant channel geometry, and a second rank-charge
-//! derivative inside those channels. Probe 1161362 read one 7692-dimensional state
+//! derivative inside those channels. One probe read a 7692-dimensional state
 //! decomposed four times before its 900 s cap, about 140 s each, and the complete value and
 //! gradient would have decomposed it once more. The evaluation now owns the block and hands
 //! it to every consumer.
@@ -239,7 +239,7 @@ fn decompositions() -> u64 {
 
 /// #2267 — a value probe hands the gradient lane the evaluation it priced.
 ///
-/// Job 1244553 (the 635-row example, K=8) priced `ρ₁` in the value lane, then priced it again
+/// One run (the 635-row example, K=8) priced `ρ₁` in the value lane, then priced it again
 /// in the gradient lane from the probe's own handoff, to the same digits (`½log|A|=1.221477e4
 /// ½log|Φ|=1.217244e4`), at about 330 s a pricing. The handoff now carries that evaluation.
 ///
