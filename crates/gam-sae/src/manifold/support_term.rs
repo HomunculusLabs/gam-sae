@@ -1,12 +1,9 @@
 //! Canonical support-sparse curved term and fixed-point inner solve.
 //!
-//! Hard-TopK gates are read-only binary support. Consequently a row's only
-//! live local parameters are the heterogeneous coordinates
-//! `concat_{k in S_i} t_ik`; no gate/logit coordinate exists. This term owns
-//! that representation directly and evaluates basis values and analytic jets
-//! only for active `(row, atom)` pairs.
+//! A row uses the atoms of its support fully and no others, so its only local parameters are
+//! their coordinates, `concat_{k in S_i} t_ik`. This term owns that representation directly and
+//! evaluates basis values and analytic jets only for active `(row, atom)` pairs.
 
-use crate::assignment::AssignmentMode;
 use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
 use gam_math::sparse_grid::CompensatedSum;
 use ndarray::{Array1, Array2, ArrayView2};
@@ -574,8 +571,8 @@ impl RowSolveScratch {
     }
 }
 
-/// One row's atoms, their gates and their coordinates, slot by slot.
-type RowSupport = (Vec<u32>, Vec<f64>, Vec<f64>);
+/// One row's atoms and their coordinates, slot by slot.
+type RowSupport = (Vec<u32>, Vec<f64>);
 
 /// One hard-TopK curved model with no dense assignment specialization.
 #[derive(Debug, Clone)]
@@ -739,14 +736,6 @@ impl SaeSupportSparseTerm {
                 assignment.k_atoms()
             ));
         }
-        let support_k = match assignment.mode() {
-            AssignmentMode::TopK { k } => k,
-            other => {
-                return Err(format!(
-                    "SaeSupportSparseTerm::new requires hard TopK assignment state; got {other:?}"
-                ));
-            }
-        };
         let output_dim = atoms[0].output_dim();
         if output_dim == 0 {
             return Err(
@@ -787,12 +776,6 @@ impl SaeSupportSparseTerm {
         let mut atom_rows = vec![Vec::new(); k_atoms];
         for row in 0..assignment.n_obs() {
             let support = assignment.support_indices(row);
-            if support.len() > support_k || support.is_empty() {
-                return Err(format!(
-                    "SaeSupportSparseTerm::new: row {row} support width {} must be in 1..=top_k={support_k}",
-                    support.len()
-                ));
-            }
             for (slot, &atom) in support.iter().enumerate() {
                 atom_rows[atom as usize].push((row, slot));
             }
@@ -1947,7 +1930,6 @@ impl SaeSupportSparseTerm {
                     picked.sort_by_key(|entry| entry.0);
                     (
                         picked.iter().map(|e| e.0 as u32).collect::<Vec<u32>>(),
-                        picked.iter().map(|e| e.1).collect::<Vec<f64>>(),
                         picked.iter().map(|e| e.2).collect::<Vec<f64>>(),
                     )
                 })
@@ -2074,13 +2056,11 @@ impl SaeSupportSparseTerm {
             selected.sort_by_key(|candidate| candidate.atom);
             let row_indices: Vec<u32> =
                 selected.iter().map(|candidate| candidate.atom as u32).collect();
-            let row_gates: Vec<f64> =
-                selected.iter().map(|candidate| candidate.score).collect();
             let row_coords: Vec<f64> = selected
                 .into_iter()
                 .flat_map(|candidate| candidate.coords)
                 .collect();
-            Ok((row_indices, row_gates, row_coords))
+            Ok((row_indices, row_coords))
             })
             .collect::<Result<Vec<_>, String>>()?;
         self.with_supports(support_k, per_row)
@@ -2090,11 +2070,9 @@ impl SaeSupportSparseTerm {
     fn with_supports(&self, support_k: usize, rows: Vec<RowSupport>) -> Result<Self, String> {
         let n_rows = rows.len();
         let mut indices = Vec::with_capacity(n_rows);
-        let mut gate_params = Vec::with_capacity(n_rows);
         let mut coords = Vec::with_capacity(n_rows);
-        for (row_indices, row_gates, row_coords) in rows {
+        for (row_indices, row_coords) in rows {
             indices.push(row_indices);
-            gate_params.push(row_gates);
             coords.push(row_coords);
         }
         let atom_specs = self
@@ -2112,7 +2090,6 @@ impl SaeSupportSparseTerm {
             support_k,
             atom_specs,
             indices,
-            gate_params,
             coords,
         )?;
         Self::new(self.atoms.clone(), assignment)

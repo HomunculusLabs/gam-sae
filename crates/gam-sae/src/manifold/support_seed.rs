@@ -533,7 +533,6 @@ pub fn build_sae_support_seed(
         request.support_k,
         atom_specs,
         indices,
-        vec![vec![1.0; request.support_k]; n_obs],
         coords,
     )?;
     Ok(SaeSupportSeedReport {
@@ -870,7 +869,6 @@ pub struct SaeSupportRehydrateRequest {
     pub support_k: usize,
     pub random_state: u64,
     pub support_indices: Vec<Vec<u32>>,
-    pub support_values: Vec<Vec<f64>>,
     pub coords: Vec<Vec<f64>>,
     pub decoder_blocks: Vec<Array2<f64>>,
 }
@@ -914,7 +912,6 @@ pub fn rehydrate_sae_support_term(
         request.support_k,
         atom_specs,
         request.support_indices,
-        request.support_values,
         request.coords,
     )?;
     let seeded = build_sae_support_term_seed(SaeSupportTermSeedRequest {

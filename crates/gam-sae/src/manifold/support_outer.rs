@@ -2284,7 +2284,6 @@ mod tests {
             1,
             specs,
             vec![vec![0], vec![1]],
-            vec![vec![9.0], vec![-4.0]],
             vec![vec![0.1], vec![3.0, 1.0]],
         )
         .expect("state");
@@ -3170,7 +3169,6 @@ mod tests {
             SaeAssignmentAtomSpec::euclidean(2),
         ];
         let indices = (0..n).map(|row| vec![u32::from(row >= 4)]).collect::<Vec<_>>();
-        let gates = vec![vec![1.0]; n];
         let coords = (0..n)
             .map(|row| {
                 if row < 4 {
@@ -3181,7 +3179,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let state = SaeAssignmentState::from_topk_support_heterogeneous(
-            n, 2, 1, specs, indices, gates, coords,
+            n, 2, 1, specs, indices, coords,
         )
         .expect("state");
         let term = SaeSupportSparseTerm::new(atoms, state).expect("term");

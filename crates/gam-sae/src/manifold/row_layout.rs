@@ -295,7 +295,6 @@ mod support_state_tests {
                 SaeAssignmentAtomSpec::euclidean(1),
             ],
             vec![vec![2, 0], vec![3, 1]],
-            vec![vec![1.0; 2]; 2],
             vec![vec![0.0; 3], vec![0.0; 4]],
         )
         .expect("state builds");

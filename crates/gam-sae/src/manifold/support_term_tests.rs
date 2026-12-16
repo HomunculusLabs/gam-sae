@@ -327,7 +327,6 @@ fn frozen_decoder_solve_keeps_a_row_no_step_can_improve_2469() {
         1,
         vec![SaeAssignmentAtomSpec::euclidean(1)],
         vec![vec![0]],
-        vec![vec![1.0]],
         vec![vec![0.0]],
     )
     .expect("state");
@@ -366,7 +365,6 @@ fn frozen_decoder_solve_certifies_a_slow_row_past_256_sweeps_2469() {
         1,
         vec![SaeAssignmentAtomSpec::euclidean(1)],
         vec![vec![0]],
-        vec![vec![1.0]],
         vec![vec![0.0]],
     )
     .expect("state");
@@ -416,7 +414,6 @@ fn exact_generalized_mode_escapes_a_periodic_saddle_2634() {
         1,
         specs,
         vec![vec![0]],
-        vec![vec![1.0]],
         vec![vec![0.5]],
     )
     .expect("state");
@@ -476,7 +473,6 @@ fn linear_affine_gauge_profile_lowers_the_prior_at_a_fixed_fit_2576() {
         1,
         vec![SaeAssignmentAtomSpec::euclidean(1)],
         vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
         coordinates,
     )
     .expect("state");
@@ -558,7 +554,6 @@ fn euclidean_patch_affine_gauge_profile_lowers_the_prior_at_a_fixed_fit_2576() {
         1,
         vec![SaeAssignmentAtomSpec::euclidean(1)],
         vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
         coordinates,
     )
     .expect("state");
@@ -638,7 +633,6 @@ fn scale_orbit_fixture_2933(
         1,
         vec![SaeAssignmentAtomSpec::euclidean(1)],
         vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
         base.iter().map(|&t| vec![orbit_scale * t]).collect(),
     )
     .expect("state");
@@ -760,7 +754,6 @@ fn support_outer_fixture_2933() -> (SaeSupportSparseTerm, Array2<f64>, Vec<f64>,
         1,
         specs,
         vec![vec![0], vec![1]],
-        vec![vec![9.0], vec![-4.0]],
         vec![vec![0.1], vec![3.0, 1.0]],
     )
     .expect("state");
@@ -869,7 +862,6 @@ fn fixed_point_leaves_a_saddle_only_the_coupling_shows_2576() {
         1,
         vec![SaeAssignmentAtomSpec::euclidean(1)],
         vec![vec![0]; rows],
-        vec![vec![1.0]; rows],
         vec![vec![0.0]; rows],
     )
     .expect("state");
@@ -994,7 +986,6 @@ fn exact_arrow_decides_and_solves_as_the_dense_hessian() {
         2,
         specs,
         vec![vec![0, 1]; rows],
-        vec![vec![1.3, -0.8], vec![0.6, 2.1], vec![-1.7, 0.9], vec![2.4, -0.3]],
         vec![
             vec![0.1, 3.0, 1.0],
             vec![0.37, -0.5, 0.8],
@@ -1089,7 +1080,6 @@ fn exact_newton_displacement_solves_at_a_row_the_majorizer_does_not_curve_2933_f
         1,
         specs,
         vec![vec![0]; n],
-        vec![vec![1.0]; n],
         coordinates.iter().map(|&t| vec![t]).collect(),
     )
     .expect("state");
@@ -1171,7 +1161,6 @@ fn constant_redistribution_fixture_2576(
         2,
         specs,
         routes.iter().map(|route| route.to_vec()).collect(),
-        vec![vec![1.0, 1.0]; rows],
         (0..rows)
             .map(|row| vec![0.05 + 0.13 * row as f64, 0.61 - 0.07 * row as f64])
             .collect(),
@@ -1241,7 +1230,6 @@ fn sphere_gradient_and_hessian_match_the_objective_along_great_circles() {
             retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         }],
         vec![vec![0]; n],
-        vec![vec![1.0]; n],
         start.clone(),
     )
     .expect("state");
@@ -1343,7 +1331,6 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
             retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
         }],
         vec![vec![0]; n],
-        vec![vec![1.0]; n],
         start.clone(),
     )
     .expect("state");

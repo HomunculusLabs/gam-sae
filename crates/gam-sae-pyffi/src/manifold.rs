@@ -151,7 +151,7 @@ pub(crate) fn fit_manifold(
 
 fn codes<'py>(py: Python<'py>, term: &SaeSupportSparseTerm) -> Codes<'py> {
     let assignment = &term.assignment;
-    let (rows, active) = (term.n_obs(), assignment.support_indices(0).len());
+    let (rows, active) = (term.n_obs(), assignment.support_k());
     let width = (0..term.k_atoms())
         .map(|atom| assignment.atom_coord_dim(atom))
         .max()
@@ -234,7 +234,6 @@ impl ManifoldSae {
             output_dim: summary.mean.len(),
             support_k: summary.active,
             random_state: summary.seed,
-            support_values: saved.atoms.iter().map(|row| vec![1.0; row.len()]).collect(),
             support_indices: saved.atoms,
             coords: saved.coords,
             decoder_blocks: saved.decoders,

@@ -1,47 +1,12 @@
-//! Unified support-sparse assignment state for the SAE fit-path unification
-//! (design: gam#2232, Increment 1).
+//! Which atoms each row uses, and where on them it lies.
 //!
-//! [`SaeAssignmentState`] is the ONE per-row routing state the unified engine
-//! carries: per row it stores the active atom set `S_i ⊆ [K]` as
-//!
-//!   * `indices[i]`      — the active atom indices (`u32`), `|S_i|` of them;
-//!   * `gate_params[i]`  — one routing scalar per active atom (the dense
-//!     `logits[i, k]` value; the realized gate is derived from it through the
-//!     [`AssignmentMode`], so this is the *fundamental* stored parameter, and it
-//!     is exactly the `f64` the `SaeTopKCurvedBudget` "gate values" slot
-//!     budgets, one per active atom — see the layout contract below);
-//!   * `coords[i]`       — the on-manifold coordinates of ONLY the active atoms,
-//!     flattened in support order (`Σ_{k∈S_i} d_k` scalars per row).
-//!
-//! The dense `SaeAssignment` (`assignment.rs`) is the FULL-SUPPORT
-//! specialization of this state: `S_i = [0, K)` for every row, so the
-//! per-`(row, atom)` coordinate storage is the transpose of the dense
-//! `Vec<LatentCoordValues>` per-atom blocks, and `gate_params[i]` is the dense
-//! `logits` row.
-//!
-//! # Layout contract vs. the `SaeTopKCurvedBudget` ledger
-//!
-//! `manifold/streaming_plan.rs` charges the honest support-sparse assignment
-//! state as
-//!
-//! ```text
-//!   active_state_bytes = N · k_active · (2 + d_max) · 8
-//! ```
-//!
-//! (`sae_topk_curved_budget_from_budget`, streaming_plan.rs:482-485). The three
-//! `(2 + d_max)` terms are exactly this state's three per-row arrays: `1` for
-//! `indices`, `1` for `gate_params`, and `d_max` for `coords` — every cell an
-//! 8-byte word (`SAE_BYTES_PER_F64`; the `u32` index cell is budgeted as a full
-//! 8-byte slot, matching the ledger's uniform-word accounting). For a uniform
-//! `k_active = s`, `d_k = d_max` shape the ledger's charge
-//! `N · s · (2 + d_max) · 8` is therefore exactly this state's cell count at
-//! 8 bytes per cell.
+//! A row stores its active atoms and the coordinates on those atoms only, one block after the
+//! other in the order of the atoms. The memory ledger in `manifold/streaming_plan.rs` charges
+//! `N · support_k · (2 + d_max)` words for it.
 
 use gam_problem::LatentRetractionRegistry;
 use gam_terms::latent::LatentManifold;
 use ndarray::{Array1, Array2, ArrayView1};
-
-use crate::assignment::AssignmentMode;
 
 /// Per-atom coordinate metadata.
 #[derive(Debug, Clone)]
@@ -76,34 +41,26 @@ impl SaeAssignmentAtomSpec {
 
 }
 
-/// Support-sparse per-row assignment state (see module docs). Internal type: the
-/// unified engine's ONE routing state, of which the dense `SaeAssignment` is the
-/// full-support specialization.
+/// The support and coordinates of every row (see the module docs).
 #[derive(Debug, Clone)]
 pub struct SaeAssignmentState {
     n_obs: usize,
     k_atoms: usize,
-    /// Active atom indices per row (`indices[i]` sorted-ascending for a
-    /// full-support state; TopK constructors pass the routed support).
+    /// The most atoms a row may use.
+    support_k: usize,
+    /// Active atoms per row, ascending.
     indices: Vec<Vec<u32>>,
-    /// Routing scalar per active atom per row — the dense `logits[i, k]` value.
-    gate_params: Vec<Vec<f64>>,
     /// Active-atom coordinates per row, flattened in support order: for row `i`
     /// the concatenation over `j` of the `d_{indices[i][j]}` coordinate scalars.
     coords: Vec<Vec<f64>>,
     /// Per-atom coordinate metadata (length `K`).
     atom_coord_meta: Vec<AtomCoordMeta>,
-    mode: AssignmentMode,
 }
 
 impl SaeAssignmentState {
-    /// Construct the canonical hard-TopK state for heterogeneous atoms.
-    ///
-    /// Every input row contains exactly `support_k` distinct atom indices. Its
-    /// coordinate row is the concatenation of those atoms' unpadded coordinate
-    /// blocks in the same order. Construction sorts each support by atom index
-    /// and moves the corresponding gate/coordinate blocks with it, so logically
-    /// equivalent routings have one deterministic representation.
+    /// Every row names one to `support_k` distinct atoms. Its coordinate row is the
+    /// concatenation of those atoms' unpadded coordinate blocks in the same order. The supports
+    /// are sorted, and the coordinate blocks with them, so equal states are stored equally.
     #[must_use = "state build error must be handled"]
     pub fn from_topk_support_heterogeneous(
         n_obs: usize,
@@ -111,7 +68,6 @@ impl SaeAssignmentState {
         support_k: usize,
         atom_specs: Vec<SaeAssignmentAtomSpec>,
         mut indices: Vec<Vec<u32>>,
-        mut gate_params: Vec<Vec<f64>>,
         mut coords: Vec<Vec<f64>>,
     ) -> Result<Self, String> {
         if support_k == 0 || support_k > k_atoms {
@@ -143,29 +99,20 @@ impl SaeAssignmentState {
                 "SaeAssignmentState::from_topk_support_heterogeneous",
             )?;
         }
-        if indices.len() != n_obs || gate_params.len() != n_obs || coords.len() != n_obs {
+        if indices.len() != n_obs || coords.len() != n_obs {
             return Err(format!(
-                "SaeAssignmentState::from_topk_support_heterogeneous: per-row arrays must all have length N={n_obs}; \
-                 got indices={}, gate_params={}, coords={}",
+                "SaeAssignmentState::from_topk_support_heterogeneous: the state has N={n_obs} \
+                 rows; got {} supports and {} coordinate rows",
                 indices.len(),
-                gate_params.len(),
                 coords.len()
             ));
         }
         for i in 0..n_obs {
-            if indices[i].len() > support_k
-                || indices[i].is_empty()
-                || gate_params[i].len() != indices[i].len()
-            {
+            if indices[i].is_empty() || indices[i].len() > support_k {
                 return Err(format!(
-                    "SaeAssignmentState::from_topk_support_heterogeneous: row {i} widths must be indices={support_k}, gate_params={support_k}; got {}, {}",
-                    indices[i].len(),
-                    gate_params[i].len(),
-                ));
-            }
-            if gate_params[i].iter().any(|value| !value.is_finite()) {
-                return Err(format!(
-                    "SaeAssignmentState::from_topk_support_heterogeneous: row {i} contains a non-finite gate parameter"
+                    "SaeAssignmentState::from_topk_support_heterogeneous: row {i} must use 1 to \
+                     {support_k} atoms; got {}",
+                    indices[i].len()
                 ));
             }
             if coords[i].iter().any(|value| !value.is_finite()) {
@@ -193,7 +140,6 @@ impl SaeAssignmentState {
                 }
                 slots.push((
                     atom as u32,
-                    gate_params[i][slot],
                     coords[i][coord_cursor..end].to_vec(),
                 ));
                 coord_cursor = end;
@@ -211,8 +157,7 @@ impl SaeAssignmentState {
                 ));
             }
             indices[i] = slots.iter().map(|slot| slot.0).collect();
-            gate_params[i] = slots.iter().map(|slot| slot.1).collect();
-            coords[i] = slots.into_iter().flat_map(|slot| slot.2).collect();
+            coords[i] = slots.into_iter().flat_map(|slot| slot.1).collect();
         }
         let atom_coord_meta = atom_specs
             .into_iter()
@@ -225,11 +170,10 @@ impl SaeAssignmentState {
         Ok(Self {
             n_obs,
             k_atoms,
+            support_k,
             indices,
-            gate_params,
             coords,
             atom_coord_meta,
-            mode: AssignmentMode::top_k_support(support_k),
         })
     }
 
@@ -241,18 +185,14 @@ impl SaeAssignmentState {
         self.k_atoms
     }
 
-    pub fn mode(&self) -> AssignmentMode {
-        self.mode
+    /// The most atoms a row may use.
+    pub fn support_k(&self) -> usize {
+        self.support_k
     }
 
     /// Active atom indices `S_i` for `row`.
     pub fn support_indices(&self, row: usize) -> &[u32] {
         &self.indices[row]
-    }
-
-    /// Routing scalars (dense `logits` values) on `row`'s active support.
-    pub fn gate_params(&self, row: usize) -> &[f64] {
-        &self.gate_params[row]
     }
 
     /// The whole flattened active-atom coordinate block for `row`

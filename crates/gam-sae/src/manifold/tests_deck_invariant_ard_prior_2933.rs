@@ -174,7 +174,6 @@ fn support_term(case: &QuotientCase, coords: &Array2<f64>) -> SaeSupportSparseTe
         1,
         vec![spec],
         vec![vec![0]; n],
-        vec![vec![1.0]; n],
         (0..n).map(|row| coords.row(row).to_vec()).collect(),
     )
     .expect("support state");

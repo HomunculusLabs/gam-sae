@@ -288,9 +288,7 @@ impl SaeSupportSparseTerm {
     /// Offer every row the support the router picks for it on these decoders, and keep the
     /// offers that lower the row's own part of the objective by more than its rounding.
     fn improve_supports(&mut self, problem: &Problem<'_>, objective: f64) -> Result<bool, String> {
-        let AssignmentMode::TopK { k } = self.assignment.mode() else {
-            return Ok(false);
-        };
+        let k = self.assignment.support_k();
         let mut offered =
             self.reroute_fixed_decoder_ard(problem.target, k, 0, problem.ard_precisions)?;
         // The router places a row on a grid.
@@ -321,7 +319,6 @@ impl SaeSupportSparseTerm {
                 let from = if better { &offered.assignment } else { &self.assignment };
                 (
                     from.support_indices(row).to_vec(),
-                    from.gate_params(row).to_vec(),
                     from.coords_row(row).to_vec(),
                 )
             })
