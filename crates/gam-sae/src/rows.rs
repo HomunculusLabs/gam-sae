@@ -245,6 +245,8 @@ mod tests {
         let mut out = Array2::zeros((2, 2));
         rows.read(1, out.view_mut());
         assert_eq!(out, ndarray::array![[3.0, 4.0], [1.0, -2.0]]);
+        // A network file system keeps the name of a mapped file in the folder.
+        drop(rows);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
