@@ -50,6 +50,15 @@ class Dictionary:
         """``decode(encode(X))``."""
         return self.decode(self.encode(X))
 
+    def points(self, X: ArrayLike, codes: Codes, block: int) -> NDArray[np.float64]:
+        """The coordinates ``(n, 2)`` of one block of two atoms, ready for :func:`shape_of`.
+
+        ``codes`` are ``encode(X)``. A block is only used on rows where its coordinates are
+        large, so they leave the centre empty and look like a ring even on noise. Here each
+        is shortened by what it needed to win its row, which takes that effect out.
+        """
+        return _rust.unselected_codes(X, self.mean, self.decoder, *codes, block)
+
     def save(self, path: str | Path) -> None:
         """Write the model as a NumPy ``.npz`` archive."""
         with open(path, "wb") as file:
