@@ -34,7 +34,7 @@ use gam::solver::arrow_schur::{
     ArrowSchurError, ArrowSchurSystem, ArrowSolveOptions, BetaPenaltyOp,
     SPECTRAL_DEFLATION_REL_FLOOR, solve_arrow_newton_step_with_options,
 };
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::manifold::{AssignmentMode, PeriodicHarmonicEvaluator, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm};
 
 const M: usize = 3; // periodic basis: [const, sin, cos]

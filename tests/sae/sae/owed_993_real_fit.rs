@@ -36,7 +36,7 @@ use std::sync::Arc;
 use ndarray::{Array1, Array2};
 
 use gam::solver::structure_search::StructureMove;
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::structure_harvest::{HarvestParams, harvest_move_proposals};
 use gam_sae::manifold::{AssignmentMode, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm, TorusHarmonicEvaluator};
 

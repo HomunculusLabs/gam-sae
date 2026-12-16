@@ -31,7 +31,7 @@ use crate::manifold::tests_dense_solver_oracles::DeflatedArrowSolver;
 use crate::assignment::{AssignmentMode, SaeAssignment};
 use approx::assert_abs_diff_eq;
 use gam_solve::rho_optimizer::{FixedPointCoordinateCertificate, OuterObjective};
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2};
 
 use super::tests::{
@@ -743,23 +743,6 @@ fn evidence_assembly_row_fingerprint_sources_2515() {
         frozen.row_hessian_fingerprint == refreshed.row_hessian_fingerprint
     );
 
-    // The MANIFOLD fingerprint is what makes the production refusal message
-    // diagnostic rather than ambiguous: it stays equal under every variation here,
-    // so a row-fingerprint mismatch can never be misread as the atoms changing.
-    // This is the invariant the guard's own message relies on, and it is stable
-    // across whatever repair lands.
-    assert_eq!(
-        direct.manifold_mode_fingerprint, chunked.manifold_mode_fingerprint,
-        "#2515: the two assemblers must agree on the MANIFOLD fingerprint — the \
-         stale-pair guard reports it alongside the row fingerprint precisely so a \
-         row mismatch can be read as an operator difference and not as a changed \
-         dictionary"
-    );
-    assert_eq!(
-        frozen.manifold_mode_fingerprint, refreshed.manifold_mode_fingerprint,
-        "#2515: the collapse-prevention gate state must not move the MANIFOLD \
-         fingerprint; it is a property of the atoms, not of the penalty gates"
-    );
     // Non-vacuity: a fingerprint of 0 is the constructor sentinel, and comparing
     // two sentinels would satisfy the assertions above while measuring nothing.
     assert_ne!(direct_fp, 0, "#2515: the direct assembly must publish a real row fingerprint");

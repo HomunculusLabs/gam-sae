@@ -4,28 +4,18 @@
 //! other in the order of the atoms. The memory ledger in `manifold/streaming_plan.rs` charges
 //! `N · support_k · (2 + d_max)` words for it.
 
-use gam_problem::LatentRetractionRegistry;
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::{Array1, ArrayView1};
-
-/// Per-atom coordinate metadata.
-#[derive(Debug, Clone)]
-struct AtomCoordMeta {
-    latent_dim: usize,
-    manifold: LatentManifold,
-    retraction: LatentRetractionRegistry,
-}
 
 /// Coordinate geometry for one atom in a support-sparse assignment.
 ///
 /// Unlike the former `d_max` constructor, this is indexed by atom and therefore
 /// preserves mixed intrinsic dimensions and topologies without padding inactive
-/// coordinates. The retraction travels with the coordinate block.
+/// coordinates.
 #[derive(Debug, Clone)]
 pub struct SaeAssignmentAtomSpec {
     pub latent_dim: usize,
     pub manifold: LatentManifold,
-    pub retraction: LatentRetractionRegistry,
 }
 
 impl SaeAssignmentAtomSpec {
@@ -35,7 +25,6 @@ impl SaeAssignmentAtomSpec {
         Self {
             latent_dim,
             manifold: LatentManifold::Euclidean,
-            retraction: LatentRetractionRegistry::all_euclidean(),
         }
     }
 
@@ -54,7 +43,7 @@ pub struct SaeAssignmentState {
     /// the concatenation over `j` of the `d_{indices[i][j]}` coordinate scalars.
     coords: Vec<Vec<f64>>,
     /// Per-atom coordinate metadata (length `K`).
-    atom_coord_meta: Vec<AtomCoordMeta>,
+    atom_coord_meta: Vec<SaeAssignmentAtomSpec>,
 }
 
 impl SaeAssignmentState {
@@ -94,10 +83,6 @@ impl SaeAssignmentState {
                     spec.latent_dim
                 ));
             }
-            spec.retraction.validate_dim(
-                spec.latent_dim,
-                "SaeAssignmentState::from_topk_support_heterogeneous",
-            )?;
         }
         if indices.len() != n_obs || coords.len() != n_obs {
             return Err(format!(
@@ -159,21 +144,13 @@ impl SaeAssignmentState {
             indices[i] = slots.iter().map(|slot| slot.0).collect();
             coords[i] = slots.into_iter().flat_map(|slot| slot.1).collect();
         }
-        let atom_coord_meta = atom_specs
-            .into_iter()
-            .map(|spec| AtomCoordMeta {
-                latent_dim: spec.latent_dim,
-                manifold: spec.manifold,
-                retraction: spec.retraction,
-            })
-            .collect();
         Ok(Self {
             n_obs,
             k_atoms,
             support_k,
             indices,
             coords,
-            atom_coord_meta,
+            atom_coord_meta: atom_specs,
         })
     }
 
@@ -230,41 +207,16 @@ impl SaeAssignmentState {
     /// coordinates is the motion the retraction takes. A sphere normalizes the moved
     /// point instead.
     pub(crate) fn atom_retraction_adds_the_step(&self, atom: usize) -> bool {
-        let meta = &self.atom_coord_meta[atom];
-        if meta.retraction.is_all_euclidean() {
-            Self::manifold_retraction_adds_the_step(&meta.manifold)
-        } else {
-            meta.retraction.adds_the_step()
-        }
+        self.atom_coord_meta[atom].manifold.adds_the_step()
     }
 
-    fn manifold_retraction_adds_the_step(manifold: &LatentManifold) -> bool {
-        match manifold {
-            LatentManifold::Euclidean
-            | LatentManifold::Circle { .. }
-            | LatentManifold::Interval { .. } => true,
-            LatentManifold::Sphere { .. } => false,
-            LatentManifold::Product(parts)
-            | LatentManifold::ProductWithMetric {
-                manifolds: parts, ..
-            } => parts.iter().all(Self::manifold_retraction_adds_the_step),
-        }
-    }
-
-    /// Effective per-axis periodicity for one atom, including a retraction
-    /// override attached to an otherwise Euclidean coordinate block.
+    /// The period of each axis of one atom that has one.
     ///
-    /// `LatentManifold::Euclidean` is dimension-generic and therefore reports a
-    /// single topology axis. The assignment state owns the concrete atom
-    /// dimension, so every sparse-coordinate consumer must obtain its topology
-    /// here rather than index the raw manifold descriptor directly.
+    /// `LatentManifold::Euclidean` stands for any number of axes. The state knows how many the atom
+    /// has, so every consumer reads the periods here.
     pub fn atom_axis_periods(&self, atom: usize) -> Vec<Option<f64>> {
         let meta = &self.atom_coord_meta[atom];
-        let periods = if meta.manifold.is_euclidean() {
-            meta.retraction.axis_periods(meta.latent_dim)
-        } else {
-            meta.manifold.axis_periods()
-        };
+        let periods = meta.manifold.axis_periods(meta.latent_dim);
         assert_eq!(
             periods.len(),
             meta.latent_dim,
@@ -275,18 +227,13 @@ impl SaeAssignmentState {
         periods
     }
 
-    /// Coordinate-prior supports for one atom, resolved on the same declared
-    /// manifold and retraction override as [`Self::atom_axis_periods`].
+    /// The supports over which the prior of one atom's coordinates is normalized.
     pub fn atom_prior_supports(
         &self,
         atom: usize,
-    ) -> Vec<gam_terms::latent::CoordinatePriorSupport> {
+    ) -> Vec<crate::latent_manifold::CoordinatePriorSupport> {
         let meta = &self.atom_coord_meta[atom];
-        gam_terms::latent::coordinate_prior_supports(
-            &meta.manifold,
-            &meta.retraction,
-            meta.latent_dim,
-        )
+        meta.manifold.prior_supports(meta.latent_dim)
     }
 
     /// Coordinate block for one active support slot.
@@ -318,16 +265,10 @@ impl SaeAssignmentState {
             let atom = self.indices[row][slot] as usize;
             let meta = &self.atom_coord_meta[atom];
             let end = cursor + meta.latent_dim;
-            let mut current = Array1::from_vec(coords[cursor..end].to_vec());
-            let step = Array1::from_vec(delta[cursor..end].to_vec());
-            if meta.retraction.is_all_euclidean() {
-                current = meta.manifold.retract(current.view(), step.view());
-            } else {
-                meta.retraction
-                    .retract(&mut current.view_mut(), step.view());
-            }
+            let current = ArrayView1::from(&coords[cursor..end]);
+            let moved = meta.manifold.retract(current, ArrayView1::from(&delta[cursor..end]));
             coords[cursor..end]
-                .copy_from_slice(current.as_slice().expect("retraction is contiguous"));
+                .copy_from_slice(moved.as_slice().expect("retraction is contiguous"));
             cursor = end;
         }
         Ok(())

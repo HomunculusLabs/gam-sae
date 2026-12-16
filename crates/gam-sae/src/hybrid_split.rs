@@ -72,7 +72,7 @@ use gam_linalg::faer_ndarray::FaerSvd;
 use gam_solve::evidence::{
     HybridAtomCandidate, HybridAtomChoice, HybridSplitSelection, select_hybrid_split,
 };
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 
 /// The rank-aware Laplace negative-log-evidence of a reduced per-atom Gaussian
 /// reconstruction sub-model: `residual_objective + ½ log|H|` with no smoothing

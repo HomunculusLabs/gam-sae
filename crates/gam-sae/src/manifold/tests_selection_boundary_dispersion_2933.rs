@@ -33,7 +33,7 @@
 
 use super::tests::{TestPeriodicEvaluator, periodic_basis};
 use super::*;
-use gam_terms::latent::LatentManifold;
+use crate::latent_manifold::LatentManifold;
 use ndarray::array;
 
 /// Half the distance between the two decoded centers.

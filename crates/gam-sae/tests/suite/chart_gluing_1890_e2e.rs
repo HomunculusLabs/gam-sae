@@ -32,7 +32,7 @@ use gam_sae::structure_harvest::{
 };
 use gam_solve::structure_search::{MoveBudget, MoveVerdict, StructureMove};
 use gam_terms::inference::structure_evidence::StructureLedger;
-use gam_terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use ndarray::{Array1, Array2};
 use std::sync::Arc;
 

@@ -60,7 +60,7 @@
 
 use ndarray::{Array1, Array2};
 
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::manifold::{AssignmentMode, SaeAssignment, SaeManifoldRho};
 
 const D: usize = 1; // latent dim per atom (circle)

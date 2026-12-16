@@ -369,7 +369,6 @@ impl SaeSupportSparseTerm {
             .map(|template| SaeAssignmentAtomSpec {
                 latent_dim: template.latent_dim(),
                 manifold: template.basis_kind().latent_manifold(template.latent_dim()),
-                retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
             })
             .collect();
         let assignment = SaeAssignmentState::from_topk_support_heterogeneous(

@@ -836,7 +836,6 @@ pub(crate) fn near_singular_outer_gradient_cache() -> ArrowFactorCache {
         row_dims: Arc::from(vec![2usize].into_boxed_slice()),
         row_offsets: Arc::from(vec![0usize, 2usize].into_boxed_slice()),
         k: 1,
-        manifold_mode_fingerprint: 0,
         row_hessian_fingerprint: 0,
         pcg_diagnostics: ArrowPcgDiagnostics::default(),
         gauge_deflated_directions: 0,
@@ -867,7 +866,6 @@ pub(crate) fn diagonal_latent_cache(diagonal: &[f64]) -> ArrowFactorCache {
         row_dims: Arc::from(vec![dim].into_boxed_slice()),
         row_offsets: Arc::from(vec![0usize, dim].into_boxed_slice()),
         k: 0,
-        manifold_mode_fingerprint: 0,
         row_hessian_fingerprint: 0,
         pcg_diagnostics: ArrowPcgDiagnostics::default(),
         gauge_deflated_directions: 0,
@@ -1038,7 +1036,6 @@ pub(crate) fn rank_deficient_beta_outer_gradient_cache() -> ArrowFactorCache {
         row_dims: Arc::from(vec![1usize, 1usize, 1usize, 1usize].into_boxed_slice()),
         row_offsets: Arc::from(vec![0usize, 1usize, 2usize, 3usize, 4usize].into_boxed_slice()),
         k: 4,
-        manifold_mode_fingerprint: 0,
         row_hessian_fingerprint: 0,
         pcg_diagnostics: ArrowPcgDiagnostics::default(),
         gauge_deflated_directions: 0,
@@ -1347,7 +1344,6 @@ pub(crate) struct FiniteDifferenceStratumCertificate {
     row_dims: Vec<usize>,
     row_offsets: Vec<usize>,
     beta_dim: usize,
-    manifold_mode_fingerprint: u64,
     solver_mode: ArrowSolverMode,
     gauge_deflated_directions: usize,
     deflated_per_row: Vec<usize>,
@@ -1368,7 +1364,6 @@ impl FiniteDifferenceStratumCertificate {
             row_dims: cache.row_dims.to_vec(),
             row_offsets: cache.row_offsets.to_vec(),
             beta_dim: cache.k,
-            manifold_mode_fingerprint: cache.manifold_mode_fingerprint,
             solver_mode: cache.solver_mode,
             gauge_deflated_directions: cache.gauge_deflated_directions,
             deflated_per_row: cache.deflated_row_directions.iter().map(Vec::len).collect(),
@@ -1413,9 +1408,6 @@ impl FiniteDifferenceStratumCertificate {
         }
         if self.beta_dim != endpoint.beta_dim {
             changed.push("beta_dim");
-        }
-        if self.manifold_mode_fingerprint != endpoint.manifold_mode_fingerprint {
-            changed.push("manifold_mode");
         }
         if self.solver_mode != endpoint.solver_mode {
             changed.push("solver_mode");

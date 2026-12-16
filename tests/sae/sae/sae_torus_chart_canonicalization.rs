@@ -27,7 +27,7 @@
 
 use faer::Side as FaerSide;
 use gam::linalg::faer_ndarray::{FaerCholesky, fast_ata, fast_atb};
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::chart_canonicalization::CHART_RECOMPOSITION_REL_TOL;
 use gam_sae::identifiability::{GeneratorFamily, VerdictProvenance};
 use gam_sae::manifold::{AssignmentMode, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm, TorusHarmonicEvaluator};

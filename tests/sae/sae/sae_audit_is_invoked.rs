@@ -34,7 +34,7 @@
 //! degree-2 monomial patch `{1, t, t²}`; a rank-0 atom carries the zero
 //! function, whose jets are exactly zero.
 
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::manifold::{
     AssignmentMode, EuclideanPatchEvaluator, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator,
     SaeManifoldAtom, SaeManifoldRho, SaeManifoldTerm,

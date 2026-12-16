@@ -1,5 +1,5 @@
 use gam::solver::rho_optimizer::OuterObjective;
-use gam::terms::latent::{LatentCoordValues, LatentIdMode, LatentManifold};
+use gam_sae::latent_manifold::{LatentCoordValues, LatentManifold};
 use gam_sae::manifold::{
     AssignmentMode, GumbelTemperatureSchedule, SaeAssignment, SaeManifoldAtom,
     SaeManifoldOuterObjective, SaeManifoldRho, SaeManifoldTerm, ScheduleKind,
@@ -113,7 +113,7 @@ impl gam_sae::basis::SaeBasisSecondJet for IdentityBasis {
 #[test]
 fn latent_coord_assignment_decode_roundtrip_matches_dictionary_atom() {
     let coords =
-        LatentCoordValues::from_matrix_with_manifold(array![[0.3, -0.7], [1.2, 0.5]].view(), LatentIdMode::None, LatentManifold::Euclidean);
+        LatentCoordValues::from_matrix_with_manifold(array![[0.3, -0.7], [1.2, 0.5]].view(), LatentManifold::Euclidean);
     let logits = array![[20.0, -20.0], [-20.0, 20.0]];
     let assignment = SaeAssignment::from_blocks_with_mode_and_manifolds(
         logits,

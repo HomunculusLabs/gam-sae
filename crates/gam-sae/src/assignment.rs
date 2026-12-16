@@ -9,7 +9,7 @@ use gam_terms::analytic_penalties::{
     OrderedBetaBernoulliLogitAdjointData, OrderedBetaBernoulliPenalty,
     SoftmaxAssignmentSparsityPenalty, resolve_learnable_weight, softmax_entropy_log_partition,
 };
-use gam_terms::latent::{LatentCoordValues, LatentIdMode, LatentManifold};
+use crate::latent_manifold::{LatentCoordValues, LatentManifold};
 
 /// Shared per-atom row support measure.
 ///
@@ -781,7 +781,7 @@ impl SaeAssignment {
             .iter()
             .zip(manifolds)
             .map(|(c, manifold)| {
-                LatentCoordValues::from_matrix_with_manifold(c.view(), LatentIdMode::None, manifold)
+                LatentCoordValues::from_matrix_with_manifold(c.view(), manifold)
             })
             .collect();
         Self::with_mode(logits, coords, mode)

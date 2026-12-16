@@ -122,8 +122,8 @@ pub(crate) use gam_terms::analytic_penalties::{
 // must be PUBLIC — pub(crate) here broke every CI test-build shard (E0603).
 pub use gam_terms::analytic_penalties::resolve_learnable_weight;
 
-pub use gam_terms::latent::LatentManifold;
-pub(crate) use gam_terms::latent::{LatentCoordValues, LatentIdMode};
+pub use crate::latent_manifold::LatentManifold;
+pub(crate) use crate::latent_manifold::LatentCoordValues;
 
 pub(crate) use gam_linalg::faer_ndarray::{FaerCholesky, FaerCholeskyFactor, FaerEigh, FaerSvd, fast_ab, fast_atb, with_nested_parallel};
 

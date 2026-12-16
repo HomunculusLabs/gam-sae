@@ -38,7 +38,7 @@
 
 use gam::linalg::faer_ndarray::FaerSvd;
 use gam::solver::rho_optimizer::OuterProblem;
-use gam::terms::latent::LatentManifold;
+use gam_sae::latent_manifold::LatentManifold;
 use gam_sae::manifold::{AssignmentMode, PeriodicHarmonicEvaluator, SaeAssignment, SaeAtomBasisKind, SaeBasisEvaluator, SaeManifoldAtom, SaeManifoldOuterObjective, SaeManifoldRho, SaeManifoldTerm};
 use ndarray::{Array1, Array2, Array3, ArrayView2, s};
 use std::sync::Arc;
