@@ -19,6 +19,7 @@ gam-problem.workspace = true
 gam-runtime.workspace = true
 gam-solve.workspace = true
 gam-terms.workspace = true
+libm = "0.2.16"
 log = "0.4.29"
 memmap2 = "0.9.10"
 ndarray = { version = "0.17.2", features = ["serde", "rayon"] }

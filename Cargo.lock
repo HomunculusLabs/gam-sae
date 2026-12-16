@@ -3586,6 +3586,7 @@ dependencies = [
  "gam-runtime",
  "gam-solve",
  "gam-terms",
+ "libm",
  "log",
  "memmap2",
  "ndarray 0.17.2",
