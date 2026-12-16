@@ -25,7 +25,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+        shell: sudo python3 {0}
+        run: |
+          import shutil
+          for path in ("/usr/share/dotnet", "/usr/local/lib/android", "/opt/ghc", "/opt/hostedtoolcache/CodeQL"):
+              shutil.rmtree(path, ignore_errors=True)
       - uses: actions/cache@v4
         with:
           path: |
