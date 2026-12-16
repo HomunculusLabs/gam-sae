@@ -16,9 +16,8 @@ that circle into pieces. This repository has two fits that keep such a feature w
 A fit is returned only when it met its stopping rule. Otherwise it raises
 `gam_sae.ConvergenceError`.
 
-Start with `fit_dictionary`. `fit_manifold` needs more atoms than the activations have
-columns, and it is slow. On circles that share a small space it can run for an hour and
-fail, or stop at a poor fit, so check `explained_variance`.
+Start with `fit_dictionary`. `fit_manifold` is much slower. Where many circles share a small
+space it can fail or stop at a poor fit, so check `explained_variance`.
 
 ## Example
 
