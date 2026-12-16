@@ -1376,8 +1376,7 @@ pub fn fit_transport_map(
     let mut defect = 0.0_f64;
     let mut grad = Array1::<f64>::zeros(m);
     for i in 0..n {
-        let speed = deriv[i].abs();
-        let gap = speed - 1.0;
+        let gap = deriv[i].abs() - 1.0;
         defect += gap * gap;
         let sgn = if deriv[i] >= 0.0 { 1.0 } else { -1.0 };
         for j in 0..m {
