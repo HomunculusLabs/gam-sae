@@ -14,15 +14,56 @@ use rayon::prelude::*;
 /// already picked is lost in single precision.
 const DEPENDENT: f64 = 1.0e-6;
 
-/// Numbers handled together, so that they stay in the first-level cache.
-const CACHED: usize = 4096;
+/// Atoms whose correlations are brought up to date together, unless one block has more.
+const TILE: usize = 32;
+
+/// Numbers in one step of a loop. It is fixed, so every processor adds in the same order
+/// and gets the same bits.
+const LANES: usize = 16;
 
 pub(super) struct Pursuit<'a> {
     atoms: ArrayView2<'a, f32>,
     block_size: usize,
-    /// The atoms' inner products.
-    table: Option<Array2<f32>>,
+    table: Option<Table>,
     arch: Arch,
+}
+
+/// The atoms' inner products.
+struct Table {
+    products: Array2<f32>,
+    /// Atoms in one tile: whole blocks.
+    tile: usize,
+    /// For each atom and tile, the largest norm of the atom's products with one block.
+    peaks: Array2<f32>,
+}
+
+impl Table {
+    fn new(atoms: ArrayView2<'_, f32>, b: usize) -> Self {
+        let count = atoms.nrows();
+        let mut products = Array2::zeros((count, count));
+        multiply_transposed(products.view_mut(), atoms, atoms);
+        let tile = b * (TILE / b).max(1);
+        let mut peaks = Array2::zeros((count, count.div_ceil(tile)));
+        (
+            peaks.outer_iter_mut().into_par_iter(),
+            products.outer_iter().into_par_iter(),
+        )
+            .into_par_iter()
+            .for_each(|(mut peaks, products)| {
+                let products = products.as_slice().expect(CONTIGUOUS);
+                for (peak, part) in peaks.iter_mut().zip(products.chunks(tile)) {
+                    let energies = part
+                        .chunks_exact(b)
+                        .map(|block| block.iter().map(|v| v * v).sum::<f32>());
+                    *peak = energies.fold(0.0, f32::max).sqrt();
+                }
+            });
+        Self {
+            products,
+            tile,
+            peaks,
+        }
+    }
 }
 
 impl<'a> Pursuit<'a> {
@@ -34,11 +75,7 @@ impl<'a> Pursuit<'a> {
             .saturating_mul(count as u64)
             .saturating_mul(4);
         let stored = uses >= count && bytes <= process_memory_availability().capacity_bytes() / 4;
-        let table = stored.then(|| {
-            let mut table = Array2::zeros((count, count));
-            multiply_transposed(table.view_mut(), atoms, atoms);
-            table
-        });
+        let table = stored.then(|| Table::new(atoms, block_size));
         Self {
             atoms,
             block_size,
@@ -96,8 +133,8 @@ impl<'a> Pursuit<'a> {
                     let row = row.as_slice().expect(CONTIGUOUS);
                     let picked = picked.as_slice().expect(CONTIGUOUS);
                     let support = support.as_slice_mut().expect(CONTIGUOUS);
-                    let new = fresh.solve(self, row, picked);
-                    let old = kept.solve(self, row, support);
+                    let new = self.solve(fresh, row, picked);
+                    let old = self.solve(kept, row, support);
                     let (explained, solution) = if new > old + 4.0 * rounding(energy) {
                         support.copy_from_slice(picked);
                         (new, &fresh.solution)
@@ -113,31 +150,30 @@ impl<'a> Pursuit<'a> {
             );
     }
 
-    /// Pick by updating every atom's correlation with the unexplained part of the row.
+    /// Pick from the rows' correlations with the atoms and the atoms' inner products.
     fn pick(
         &self,
-        table: &Array2<f32>,
+        table: &Table,
         rows: ArrayView2<'_, f32>,
         energies: &[f64],
         mut picked: ArrayViewMut2<'_, (u32, f32)>,
-        mut residuals: ArrayViewMut2<'_, f32>,
+        mut correlations: ArrayViewMut2<'_, f32>,
     ) {
-        multiply_transposed(residuals.view_mut(), rows, self.atoms);
-        let directions = self.atoms.nrows() * self.block_size * picked.ncols();
+        multiply_transposed(correlations.view_mut(), rows, self.atoms);
         (
-            residuals.outer_iter_mut().into_par_iter(),
+            correlations.outer_iter().into_par_iter(),
             energies,
             picked.outer_iter_mut().into_par_iter(),
         )
             .into_par_iter()
             .for_each_init(
-                || vec![0.0f32; directions],
-                |directions, (mut residual, &energy, mut picked)| {
-                    let residual = residual.as_slice_mut().expect(CONTIGUOUS);
+                Search::default,
+                |search, (correlations, &energy, mut picked)| {
+                    let correlations = correlations.as_slice().expect(CONTIGUOUS);
                     let picked = picked.as_slice_mut().expect(CONTIGUOUS);
                     let floor = rounding(energy) as f32;
                     self.arch.dispatch(|| {
-                        pick_row(table, self.block_size, floor, residual, directions, picked)
+                        search.pick(table, self.block_size, floor, correlations, picked)
                     });
                 },
             );
@@ -169,14 +205,18 @@ impl<'a> Pursuit<'a> {
                         let correlations = correlations.as_slice().expect(CONTIGUOUS);
                         let picked = picked.as_slice_mut().expect(CONTIGUOUS);
                         let floor = rounding(energy) as f32;
-                        picked[slot] = self
-                            .arch
-                            .dispatch(|| strongest(correlations, b, &picked[..slot], floor));
+                        picked[slot] = self.arch.dispatch(|| {
+                            let mut lead = Lead::new(floor);
+                            for (part, values) in correlations.chunks(TILE * b).enumerate() {
+                                lead.enter(part * TILE, values, b, &picked[..slot]);
+                            }
+                            lead.pick()
+                        });
                         if picked[slot].0 == EMPTY {
                             return;
                         }
                         let support: Vec<u32> = picked[..=slot].iter().map(|pick| pick.0).collect();
-                        squares.solve(self, row.as_slice().expect(CONTIGUOUS), &support);
+                        self.solve(squares, row.as_slice().expect(CONTIGUOUS), &support);
                         left.assign(&row);
                         for (index, &code) in squares.solution.iter().enumerate() {
                             let atom = self.atoms.row(support[index / b] as usize * b + index % b);
@@ -194,9 +234,26 @@ impl<'a> Pursuit<'a> {
 
     fn product(&self, i: usize, j: usize) -> f64 {
         match &self.table {
-            Some(table) => f64::from(table[[i, j]]),
+            Some(table) => f64::from(table.products[[i, j]]),
             None => self.arch.dispatch(|| dot(self.atom(i), self.atom(j))),
         }
+    }
+
+    /// Solve for the codes of `row` on `support`, in slot order, and return the squared
+    /// norm they explain.
+    fn solve(&self, squares: &mut LeastSquares, row: &[f32], support: &[u32]) -> f64 {
+        let b = self.block_size;
+        let size = support.iter().take_while(|&&block| block != EMPTY).count() * b;
+        let atom = |i: usize| support[i / b] as usize * b + i % b;
+        squares.clear();
+        for i in 0..size {
+            squares.add(
+                |j| self.product(atom(i), atom(j)),
+                || self.arch.dispatch(|| dot(row, self.atom(atom(i)))),
+            );
+        }
+        squares.solve();
+        squares.forward.iter().map(|part| part * part).sum()
     }
 }
 
@@ -205,96 +262,192 @@ fn rounding(energy: f64) -> f64 {
     f64::from(f32::EPSILON) * energy
 }
 
-/// Fill `picked`. `residual` starts as the row's correlations with the atoms.
-#[inline(always)]
-fn pick_row(
-    table: &Array2<f32>,
-    b: usize,
-    floor: f32,
-    residual: &mut [f32],
-    directions: &mut [f32],
-    picked: &mut [(u32, f32)],
-) {
-    let atoms = residual.len();
-    let mut rank = 0;
-    for slot in 0..picked.len() {
-        picked[slot] = strongest(residual, b, &picked[..slot], floor);
-        let block = picked[slot].0;
-        if block == EMPTY {
-            return;
+/// The blocks of one row that the pursuit picks.
+///
+/// Most tiles never come near the best block. So each has a bound that no block in it
+/// can exceed, and only tiles whose bound is above the runner-up are brought up to date.
+/// When the codes change, a bound grows by the changes times the table's peaks.
+#[derive(Default)]
+struct Search {
+    /// For each tile, a bound on the norm of any block's correlations with the
+    /// unexplained part of the row.
+    bounds: Vec<f32>,
+    squares: LeastSquares,
+    /// The codes that the bounds take into account.
+    codes: Vec<f64>,
+    /// The correlations of one tile with the unexplained part.
+    left: Vec<f32>,
+}
+
+impl Search {
+    /// Fill `picked` from the row's `correlations` with the atoms.
+    #[inline(always)]
+    fn pick(
+        &mut self,
+        table: &Table,
+        b: usize,
+        floor: f32,
+        correlations: &[f32],
+        picked: &mut [(u32, f32)],
+    ) {
+        let Self {
+            bounds,
+            squares,
+            codes,
+            left,
+        } = self;
+        let count = correlations.len();
+        let products = table.products.as_slice().expect(CONTIGUOUS);
+        let peaks = table.peaks.as_slice().expect(CONTIGUOUS);
+        let tiles = count.div_ceil(table.tile);
+        bounds.clear();
+        bounds.resize(tiles, f32::INFINITY);
+        squares.clear();
+        codes.clear();
+        for slot in 0..picked.len() {
+            let atom = |picked: &[(u32, f32)], i: usize| picked[i / b].0 as usize * b + i % b;
+            let mut lead = Lead::new(floor);
+            // The tiles that promise most come first, so that the others can be skipped.
+            let first = highest(bounds, None);
+            let second = highest(bounds, first);
+            let others = (0..tiles).filter(|&tile| Some(tile) != first && Some(tile) != second);
+            for tile in first.into_iter().chain(second).chain(others) {
+                if bounds[tile] * bounds[tile] <= lead.next {
+                    continue;
+                }
+                let start = tile * table.tile;
+                let end = (start + table.tile).min(count);
+                left.clear();
+                left.extend_from_slice(&correlations[start..end]);
+                for (i, &code) in codes.iter().enumerate() {
+                    let row = atom(picked, i) * count;
+                    subtract(left, code as f32, &products[row + start..row + end]);
+                }
+                bounds[tile] = lead.enter(start / b, left, b, &picked[..slot]).sqrt();
+            }
+            picked[slot] = lead.pick();
+            if picked[slot].0 == EMPTY || slot + 1 == picked.len() {
+                return;
+            }
+            for i in slot * b..(slot + 1) * b {
+                let row = atom(picked, i);
+                squares.add(
+                    |j| f64::from(products[row * count + atom(picked, j)]),
+                    || f64::from(correlations[row]),
+                );
+            }
+            squares.solve();
+            codes.resize(squares.solution.len(), 0.0);
+            for (i, (code, &solved)) in codes.iter_mut().zip(&squares.solution).enumerate() {
+                let change = (solved - *code).abs() as f32;
+                let peaks = &peaks[atom(picked, i) * tiles..][..tiles];
+                for (bound, peak) in bounds.iter_mut().zip(peaks) {
+                    *bound += change * peak;
+                }
+                *code = solved;
+            }
         }
-        for atom in block as usize * b..(block as usize + 1) * b {
-            // Correlations of all atoms with the part of `atom` that is orthogonal to
-            // the directions picked so far.
-            let (earlier, rest) = directions.split_at_mut(rank * atoms);
-            let direction = &mut rest[..atoms];
-            let row = table.row(atom);
-            direction.copy_from_slice(row.as_slice().expect(CONTIGUOUS));
-            let length = f64::from(direction[atom]);
-            for (part, direction) in direction.chunks_mut(CACHED).enumerate() {
-                for earlier in earlier.chunks_exact(atoms) {
-                    let overlap = earlier[atom];
-                    for (value, other) in direction.iter_mut().zip(&earlier[part * CACHED..]) {
-                        *value -= overlap * other;
+    }
+}
+
+/// The position of the largest number, leaving out `except`.
+#[inline(always)]
+fn highest(values: &[f32], except: Option<usize>) -> Option<usize> {
+    let mut best = (f32::NEG_INFINITY, None);
+    for (place, &value) in values.iter().enumerate() {
+        if value > best.0 && Some(place) != except {
+            best = (value, Some(place));
+        }
+    }
+    best.1
+}
+
+/// `values -= factor · other`.
+#[inline(always)]
+fn subtract(values: &mut [f32], factor: f32, other: &[f32]) {
+    let ((values, rest), (other, other_rest)) =
+        (values.as_chunks_mut::<LANES>(), other.as_chunks::<LANES>());
+    for (values, other) in values.iter_mut().zip(other) {
+        for lane in 0..LANES {
+            values[lane] -= factor * other[lane];
+        }
+    }
+    for (value, other) in rest.iter_mut().zip(other_rest) {
+        *value -= factor * other;
+    }
+}
+
+/// The block with the most energy so far, and the energy of the next one.
+struct Lead {
+    block: u32,
+    energy: f32,
+    next: f32,
+}
+
+impl Lead {
+    /// Only blocks with more than `floor` count.
+    fn new(floor: f32) -> Self {
+        Self {
+            block: EMPTY,
+            energy: floor,
+            next: floor,
+        }
+    }
+
+    /// Enter blocks numbered from `first`, at most [`TILE`], with their correlations
+    /// `values`. Those in `taken` do not count. Returns the most energy one of them has.
+    #[inline(always)]
+    fn enter(&mut self, first: usize, values: &[f32], b: usize, taken: &[(u32, f32)]) -> f32 {
+        let mut energies = [0.0f32; TILE];
+        match b {
+            1 => sum_squares::<1>(&mut energies, values),
+            2 => sum_squares::<2>(&mut energies, values),
+            _ => {
+                for (energy, block) in energies.iter_mut().zip(values.chunks_exact(b)) {
+                    *energy = block.iter().map(|v| v * v).sum();
+                }
+            }
+        }
+        let mut most = [0.0f32; LANES];
+        for energies in energies.as_chunks::<LANES>().0 {
+            for lane in 0..LANES {
+                most[lane] = most[lane].max(energies[lane]);
+            }
+        }
+        let most = most.into_iter().fold(0.0, f32::max);
+        if most > self.next {
+            for (block, &energy) in (first as u32..).zip(&energies) {
+                if energy > self.next && !taken.iter().any(|pick| pick.0 == block) {
+                    if energy > self.energy {
+                        self.next = self.energy;
+                        self.energy = energy;
+                        self.block = block;
+                    } else {
+                        self.next = energy;
                     }
                 }
             }
-            let left = direction[atom];
-            if f64::from(left) <= DEPENDENT * length {
-                continue;
-            }
-            let scale = left.sqrt().recip();
-            let amount = residual[atom] * scale;
-            for (value, residual) in direction.iter_mut().zip(residual.iter_mut()) {
-                *value *= scale;
-                *residual -= amount * *value;
-            }
-            rank += 1;
         }
+        most
+    }
+
+    /// The block, or [`EMPTY`], and how much more energy it has than the next one.
+    fn pick(self) -> (u32, f32) {
+        (self.block, self.energy - self.next)
     }
 }
 
-/// The block outside `taken` with the most energy in `residual`, or [`EMPTY`] if none
-/// has more than `floor`; and how much more that is than the next block has.
+/// The squared norms of blocks of `B`.
 #[inline(always)]
-fn strongest(residual: &[f32], b: usize, taken: &[(u32, f32)], floor: f32) -> (u32, f32) {
-    const BLOCKS: usize = 64;
-    const LANES: usize = 16;
-    let (mut best, mut next) = ((floor, EMPTY), floor);
-    for (chunk, part) in residual.chunks(BLOCKS * b).enumerate() {
-        let (whole, rest) = part.as_chunks::<LANES>();
-        let mut most = [0.0f32; LANES];
-        for values in whole {
-            for lane in 0..LANES {
-                most[lane] = most[lane].max(values[lane] * values[lane]);
-            }
-        }
-        let most = rest.iter().map(|v| v * v).chain(most).fold(0.0, f32::max);
-        // A block's energy is at most `b` times its largest square.
-        if b as f32 * most <= next {
-            continue;
-        }
-        for (index, part) in part.chunks_exact(b).enumerate() {
-            let gain = part.iter().map(|v| v * v).sum::<f32>();
-            let block = (chunk * BLOCKS + index) as u32;
-            if gain > next && !taken.iter().any(|pick| pick.0 == block) {
-                if gain > best.0 {
-                    next = best.0;
-                    best = (gain, block);
-                } else {
-                    next = gain;
-                }
-            }
-        }
+fn sum_squares<const B: usize>(energies: &mut [f32; TILE], values: &[f32]) {
+    for (energy, block) in energies.iter_mut().zip(values.as_chunks::<B>().0) {
+        *energy = block.iter().map(|v| v * v).sum();
     }
-    (best.1, best.0 - next)
 }
 
-/// The inner product of two rows. The number of lanes is fixed, so every processor adds
-/// in the same order and gets the same bits.
+/// The inner product of two rows.
 #[inline(always)]
 fn dot(a: &[f32], b: &[f32]) -> f64 {
-    const LANES: usize = 16;
     let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
     let mut sums = [0.0f64; LANES];
     for (a, b) in a.iter().zip(b) {
@@ -309,63 +462,65 @@ fn dot(a: &[f32], b: &[f32]) -> f64 {
     sums.into_iter().chain(rest).sum()
 }
 
-/// Least squares on the atoms of a support, by Cholesky on their inner products.
+/// Least squares on a growing list of atoms, by Cholesky on their inner products.
 #[derive(Default)]
 struct LeastSquares {
+    /// The lower triangle, row by row.
     factor: Vec<f64>,
+    /// The part of the row along each step of the factor.
+    forward: Vec<f64>,
     solution: Vec<f64>,
 }
 
 impl LeastSquares {
-    /// Solve for the codes of `row`, in slot order, and return the squared norm they
-    /// explain. An atom the earlier ones already span gets the code zero.
-    fn solve(&mut self, pursuit: &Pursuit<'_>, row: &[f32], support: &[u32]) -> f64 {
-        let b = pursuit.block_size;
-        let size = support.iter().take_while(|&&block| block != EMPTY).count() * b;
-        let atom = |i: usize| support[i / b] as usize * b + i % b;
+    fn clear(&mut self) {
         self.factor.clear();
-        self.factor.resize(size * size, 0.0);
-        self.solution.clear();
-        self.solution.resize(size, 0.0);
-        let (factor, solution) = (&mut self.factor, &mut self.solution);
-        let mut explained = 0.0;
-        for i in 0..size {
-            for j in 0..=i {
-                let mut value = pursuit.product(atom(i), atom(j));
-                let length = value;
-                for m in 0..j {
-                    value -= factor[i * size + m] * factor[j * size + m];
-                }
-                factor[i * size + j] = if i != j {
-                    let pivot = factor[j * size + j];
-                    if pivot > 0.0 { value / pivot } else { 0.0 }
-                } else if value > DEPENDENT * length {
-                    value.sqrt()
-                } else {
-                    0.0
-                };
+        self.forward.clear();
+    }
+
+    /// Add an atom, given its inner products with the atoms so far and with itself, and
+    /// with the row. An atom that the earlier ones already span gets the code zero.
+    #[inline(always)]
+    fn add(&mut self, product: impl Fn(usize) -> f64, correlation: impl FnOnce() -> f64) {
+        let own = self.forward.len();
+        let start = self.factor.len();
+        for j in 0..=own {
+            let length = product(j);
+            let other = j * (j + 1) / 2;
+            let mut value = length;
+            for m in 0..j {
+                value -= self.factor[start + m] * self.factor[other + m];
             }
-            let pivot = factor[i * size + i];
-            if pivot > 0.0 {
-                let mut value = pursuit.arch.dispatch(|| dot(row, pursuit.atom(atom(i))));
-                for m in 0..i {
-                    value -= factor[i * size + m] * solution[m];
-                }
-                solution[i] = value / pivot;
-                explained += solution[i] * solution[i];
+            self.factor.push(if j == own {
+                if value > DEPENDENT * length { value.sqrt() } else { 0.0 }
+            } else {
+                let pivot = self.factor[other + j];
+                if pivot > 0.0 { value / pivot } else { 0.0 }
+            });
+        }
+        let pivot = self.factor[start + own];
+        self.forward.push(if pivot > 0.0 {
+            let row = &self.factor[start..start + own];
+            let known: f64 = row.iter().zip(&self.forward).map(|(a, b)| a * b).sum();
+            (correlation() - known) / pivot
+        } else {
+            0.0
+        });
+    }
+
+    /// Bring `solution` up to date.
+    #[inline(always)]
+    fn solve(&mut self) {
+        self.solution.clone_from(&self.forward);
+        for i in (0..self.solution.len()).rev() {
+            let row = &self.factor[i * (i + 1) / 2..][..=i];
+            let (earlier, rest) = self.solution.split_at_mut(i);
+            let pivot = row[i];
+            rest[0] = if pivot > 0.0 { rest[0] / pivot } else { 0.0 };
+            for (value, factor) in earlier.iter_mut().zip(row) {
+                *value -= factor * rest[0];
             }
         }
-        for i in (0..size).rev() {
-            let pivot = factor[i * size + i];
-            if pivot > 0.0 {
-                let mut value = solution[i];
-                for m in i + 1..size {
-                    value -= factor[m * size + i] * solution[m];
-                }
-                solution[i] = value / pivot;
-            }
-        }
-        explained
     }
 }
 
@@ -374,20 +529,29 @@ mod tests {
     use super::*;
     use gam_linalg::utils::splitmix64;
 
+    fn random(state: &mut u64) -> f32 {
+        (splitmix64(state) >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+    }
+
     #[test]
     fn the_strongest_block_is_found_at_every_size() {
         let mut state = 3;
         for b in 1..4 {
-            for blocks in [1, 15, 64, 65, 200] {
-                let residual: Vec<f32> = (0..blocks * b)
-                    .map(|_| (splitmix64(&mut state) >> 40) as f32 / (1u64 << 23) as f32 - 1.0)
-                    .collect();
-                let mut order: Vec<(f32, u32)> = residual
+            for blocks in [1, 15, 32, 65, 200] {
+                let values: Vec<f32> = (0..blocks * b).map(|_| random(&mut state)).collect();
+                let mut order: Vec<(f32, u32)> = values
                     .chunks_exact(b)
                     .zip(0..)
                     .map(|(part, block)| (part.iter().map(|v| v * v).sum(), block))
                     .collect();
                 order.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let find = |taken: &[(u32, f32)], floor: f32| {
+                    let mut lead = Lead::new(floor);
+                    for (part, values) in values.chunks(TILE * b).enumerate() {
+                        lead.enter(part * TILE, values, b, taken);
+                    }
+                    lead.pick()
+                };
                 let taken: Vec<(u32, f32)> = order
                     .iter()
                     .take(3)
@@ -395,10 +559,56 @@ mod tests {
                     .collect();
                 let energy = |place: usize| order.get(place).map_or(0.0, |pick| pick.0);
                 let block = order.get(3).map_or(EMPTY, |pick| pick.1);
-                let margin = energy(3) - energy(4);
-                assert_eq!(strongest(&residual, b, &taken, 0.0), (block, margin));
-                assert_eq!(strongest(&residual, b, &[], order[0].0), (EMPTY, 0.0));
+                assert_eq!(find(&taken, 0.0), (block, energy(3) - energy(4)));
+                assert_eq!(find(&[], order[0].0), (EMPTY, 0.0));
             }
+        }
+    }
+
+    /// Skipping tiles must not change a pick or a margin: without the table, every
+    /// correlation is computed anew for every slot. The atoms come in near copies, so
+    /// one pick moves the correlations of many others.
+    #[test]
+    fn the_table_picks_what_full_correlations_pick() {
+        let (width, active, n) = (24, 5, 200);
+        let mut state = 5;
+        for (b, blocks) in [(1, 150), (2, 90), (3, 50), (40, 7)] {
+            let width = width.max(6 * b);
+            let count = b * blocks;
+            let mut atoms = Array2::<f32>::zeros((count, width));
+            for atom in 0..count {
+                for column in 0..width {
+                    let near = if atom >= 7 * b { atoms[[atom - 7 * b, column]] } else { 0.0 };
+                    atoms[[atom, column]] = near + 0.3 * random(&mut state);
+                }
+                let length = atoms.row(atom).dot(&atoms.row(atom)).sqrt();
+                atoms.row_mut(atom).mapv_inplace(|v| v / length);
+            }
+            let rows = Array2::from_shape_simple_fn((n, width), || random(&mut state));
+            let code = |uses: usize| {
+                let pursuit = Pursuit::new(atoms.view(), b, uses);
+                assert_eq!(pursuit.table.is_some(), uses > 0);
+                let mut support = Array2::from_elem((n, active), EMPTY);
+                let mut codes = Array2::zeros((n, active * b));
+                let mut losses = vec![0.0; n];
+                let mut margins = vec![0.0; blocks];
+                pursuit.code(
+                    rows.view(),
+                    support.view_mut(),
+                    codes.view_mut(),
+                    &mut losses,
+                    &mut margins,
+                    Array2::zeros((n, count)).view_mut(),
+                );
+                (support, losses, margins)
+            };
+            let (table, full) = (code(usize::MAX), code(0));
+            assert_eq!(table.0, full.0, "blocks of {b}");
+            let pairs = |a: &[f64], b: &[f64]| {
+                a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)
+            };
+            assert!(pairs(&table.1, &full.1) < 1.0e-4, "blocks of {b}");
+            assert!(pairs(&table.2, &full.2) < 1.0e-2, "blocks of {b}");
         }
     }
 }

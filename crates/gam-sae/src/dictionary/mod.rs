@@ -35,7 +35,7 @@ pub use fit::{DictionaryConfig, DictionaryFit, fit};
 use crate::rows::Rows;
 use faer::linalg::matmul::matmul;
 use faer::{Accum, MatMut, MatRef, get_global_parallelism};
-use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, ArrayViewMut2, s};
+use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, ArrayViewMut2, Axis, s};
 use pursuit::Pursuit;
 use rayon::prelude::*;
 
@@ -220,8 +220,13 @@ fn code_rows(
     for start in (0..n).step_by(batch) {
         let taken = start..(start + batch).min(n);
         let mut part = centred.slice_mut(s![..taken.len(), ..]);
-        rows.read(start, part.view_mut());
-        part -= &dictionary.mean;
+        part.axis_chunks_iter_mut(Axis(0), 64)
+            .into_par_iter()
+            .enumerate()
+            .for_each(|(chunk, mut part)| {
+                rows.read(start + 64 * chunk, part.view_mut());
+                part -= &dictionary.mean;
+            });
         let part = part.view();
         let mut support = codes.support.slice_mut(s![taken.clone(), ..]);
         let mut values = codes.values.slice_mut(s![taken.clone(), ..]);
