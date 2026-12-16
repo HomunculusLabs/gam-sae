@@ -52,7 +52,6 @@ use crate::rows::Rows;
 use faer::linalg::matmul::matmul;
 use faer::{Accum, MatMut, MatRef, get_global_parallelism};
 use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, ArrayViewMut2, Axis, s};
-pub(crate) use pursuit::DEPENDENT;
 use pursuit::Pursuit;
 use rayon::prelude::*;
 
@@ -208,7 +207,7 @@ fn moments(rows: &impl Rows) -> Result<(Array1<f32>, f64), String> {
 }
 
 /// `out = left · rightᵀ`.
-pub(crate) fn multiply_transposed(
+fn multiply_transposed(
     mut out: ArrayViewMut2<'_, f32>,
     left: ArrayView2<'_, f32>,
     right: ArrayView2<'_, f32>,

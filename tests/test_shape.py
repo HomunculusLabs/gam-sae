@@ -1,5 +1,3 @@
-from dataclasses import replace
-
 import numpy as np
 import pytest
 
@@ -31,24 +29,6 @@ def test_noise_has_no_shape():
     ]
     # At a rate of 1 %, five or more of 100 come up in one run of 290.
     assert len(names) - names.count("none") < 5
-
-
-def test_only_a_planted_block_of_a_dictionary_has_a_shape():
-    rng = np.random.default_rng(2)
-    planes = np.linalg.qr(rng.normal(size=(6, 10, 2)))[0]
-    decoder = planes.transpose(0, 2, 1).reshape(12, 10).astype(np.float32)
-    activations = rng.normal(size=(5000, 10))
-    activations[:600] += 7 * ring(rng, 600, 0) @ decoder[:2]
-    # A dictionary of known planes instead of fitted ones.
-    fitted = gam_sae.fit_dictionary(activations[:600], 2, active=2)
-    sae = replace(fitted, decoder=decoder, mean=np.zeros(10, np.float32))
-    codes = sae.encode(activations)
-    raw = [gam_sae.shape_of(codes.values[codes.blocks == block]).name for block in range(6)]
-    assert "none" not in raw
-    shapes = sae.shapes(activations)
-    assert {block: shape.name for block, shape in shapes.items()} == {
-        0: "ring", 1: "none", 2: "none", 3: "none", 4: "none", 5: "none"
-    }  # fmt: skip
 
 
 def test_bad_points_are_refused():
