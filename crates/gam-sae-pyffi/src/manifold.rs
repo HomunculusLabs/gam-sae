@@ -33,6 +33,7 @@ struct Summary {
     seed: u64,
     mean: Vec<f64>,
     ard_precisions: Vec<Vec<f64>>,
+    noise_precision: f64,
     smoothing: Vec<f64>,
     explained_variance: f64,
     criterion: f64,
@@ -48,7 +49,7 @@ struct Saved {
     coords: Vec<Vec<f64>>,
 }
 
-const FORMAT: &str = "gam_sae.ManifoldSAE/1";
+const FORMAT: &str = "gam_sae.ManifoldSAE/2";
 
 #[derive(FromPyObject)]
 pub(crate) enum Shapes {
@@ -141,6 +142,7 @@ pub(crate) fn fit_manifold(
             mean: fit.training_mean,
             certificate: certificate(&fit.outer).map_err(value_error)?,
             ard_precisions: fit.outer.ard_precisions,
+            noise_precision: fit.outer.noise_precision,
             smoothing: fit.outer.lambda_smooth,
             explained_variance: fit.reconstruction_r2,
             criterion: fit.outer.criterion.value(),
@@ -175,7 +177,6 @@ fn codes<'py>(py: Python<'py>, term: &SaeSupportSparseTerm) -> Codes<'py> {
 }
 
 impl ManifoldSae {
-    /// Route rows through the frozen decoders and solve their coordinates.
     fn solve(&self, x: ArrayView2<'_, f64>) -> Result<SaeSupportSparseTerm, String> {
         let summary = &self.summary;
         if x.ncols() != summary.mean.len() || x.nrows() == 0 {
@@ -190,17 +191,12 @@ impl ManifoldSae {
             return Err("X contains a value that is not finite".to_string());
         }
         let target = &x - &ArrayView1::from(&summary.mean);
-        let mut term =
-            self.term
-                .reroute_fixed_decoder(target.view(), summary.active, summary.seed)?;
-        let tolerance = term.fixed_point_tolerance();
-        term.solve_coordinates_fixed_decoder(
+        self.term.place_rows(
             target.view(),
             &summary.ard_precisions,
-            tolerance,
+            summary.noise_precision,
             TRUST_RADIUS,
-        )?;
-        Ok(term)
+        )
     }
 
     fn saved(&self) -> Saved {

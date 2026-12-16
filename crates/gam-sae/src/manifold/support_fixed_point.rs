@@ -4,8 +4,8 @@
 //! One round sweeps the decoders and the coordinates once, each given the other, and then
 //! takes one Newton step on both together with the exact Hessian. The sweeps are cheap but
 //! cannot move along a direction that couples the two, so on their own they crawl. The step is
-//! damped only by curvature its last model turned out to lack. At a minimum every row is
-//! offered the support a router picks for it, and the solve goes on if that helps.
+//! damped only by curvature its last model turned out to lack. At a minimum the rows may
+//! exchange atoms, and the solve goes on if one does.
 
 use super::exact_arrow::{ExactHessian, FallingDirection, least_shift};
 use super::*;
@@ -43,12 +43,12 @@ impl SaeSupportNewtonDisplacement {
 
 /// What one inner solve is given.
 #[derive(Clone, Copy)]
-struct Problem<'a> {
-    target: ArrayView2<'a, f64>,
-    lambda_smooth: &'a [f64],
-    ard_precisions: &'a [Vec<f64>],
-    tolerance: f64,
-    trust_radius: f64,
+pub(super) struct Problem<'a> {
+    pub(super) target: ArrayView2<'a, f64>,
+    pub(super) lambda_smooth: &'a [f64],
+    pub(super) ard_precisions: &'a [Vec<f64>],
+    pub(super) tolerance: f64,
+    pub(super) trust_radius: f64,
 }
 
 /// The continuous state of a term.
@@ -115,7 +115,9 @@ impl SaeSupportSparseTerm {
             else {
                 continue;
             };
-            if self.improve_supports(&problem, objective)? {
+            let places = self.places(ard_precisions)?;
+            let resolution = self.objective_descent_resolution(objective);
+            if self.improve_supports(&places, &problem, resolution)? {
                 damping.unmeasured = f64::INFINITY;
                 continue;
             }
@@ -283,48 +285,6 @@ impl SaeSupportSparseTerm {
             radius *= 0.5;
         }
         Ok(false)
-    }
-
-    /// Offer every row the support the router picks for it on these decoders, and keep the
-    /// offers that lower the row's own part of the objective by more than its rounding.
-    fn improve_supports(&mut self, problem: &Problem<'_>, objective: f64) -> Result<bool, String> {
-        let k = self.assignment.support_k();
-        let mut offered =
-            self.reroute_fixed_decoder_ard(problem.target, k, 0, problem.ard_precisions)?;
-        // The router places a row on a grid.
-        offered.solve_coordinates_near_unit_scale(
-            problem.target,
-            problem.ard_precisions,
-            problem.tolerance,
-            problem.trust_radius,
-        )?;
-        let resolution = self.objective_descent_resolution(objective);
-        let kept = self.row_objectives(&self.raw_residual(problem.target)?, problem.ard_precisions);
-        let new =
-            offered.row_objectives(&offered.raw_residual(problem.target)?, problem.ard_precisions);
-        let better = kept
-            .iter()
-            .zip(&new)
-            .map(|(kept, new)| kept - new > resolution)
-            .collect::<Vec<_>>();
-        let count = better.iter().filter(|&&better| better).count();
-        log::debug!("support offer: {count} of {} rows take it", better.len());
-        if count == 0 {
-            return Ok(false);
-        }
-        let supports = better
-            .iter()
-            .enumerate()
-            .map(|(row, &better)| {
-                let from = if better { &offered.assignment } else { &self.assignment };
-                (
-                    from.support_indices(row).to_vec(),
-                    from.coords_row(row).to_vec(),
-                )
-            })
-            .collect();
-        *self = self.with_supports(k, supports)?;
-        Ok(true)
     }
 
     fn state(&self) -> State {

@@ -152,13 +152,13 @@ fn support_fit_is_the_same_in_any_units() {
             let centered = Array2::from_shape_fn(z.dim(), |(row, column)| {
                 z[[row, column]] - fit.training_mean[column]
             });
-            let mut routed = fit.outer.term.reroute_fixed_decoder(centered.view(), 1, 0)?;
-            let tolerance = routed.fixed_point_tolerance();
-            routed
-                .solve_coordinates_fixed_decoder(
+            let routed = fit
+                .outer
+                .term
+                .place_rows(
                     centered.view(),
                     &fit.outer.ard_precisions,
-                    tolerance,
+                    fit.outer.noise_precision,
                     1.0,
                 )
                 .map_err(|error| format!("new rows: {error}"))?;
@@ -403,8 +403,16 @@ fn support_term_recovers_more_circles_than_columns() {
             });
             cases.check(
                 &format!("one of {k} circles in {p} columns seed={seed}"),
-                fit_sparse(target.view(), "periodic", 1, k, 1, seed).map(|fit| {
+                fit_sparse(target.view(), "periodic", 1, k, 1, seed).and_then(|fit| {
                     let ev = global_ev(target.view(), fit.fitted.view());
+                    let centered = &target - &ArrayView1::from(&fit.training_mean);
+                    let placed = fit.outer.term.place_rows(
+                        centered.view(),
+                        &fit.outer.ard_precisions,
+                        fit.outer.noise_precision,
+                        1.0,
+                    )?;
+                    let placed_ev = global_ev(centered.view(), placed.reconstruct()?.view());
                     let assignment = &fit.outer.term.assignment;
                     let atom_of = |row: usize| assignment.support_indices(row)[0];
                     let (mut share, mut phase) = (1.0_f64, 1.0_f64);
@@ -424,10 +432,13 @@ fn support_term_recovers_more_circles_than_columns() {
                         let turns = Array1::from_shape_fn(own.len(), |index| theta[own[index]]);
                         phase = phase.min(circular_recovery_r2(&coords, &turns));
                     }
-                    (
-                        ev > 0.95 && share > 0.9 && phase > 0.9,
-                        format!("ev={ev:.4} smallest share={share:.3} phase R2={phase:.3}"),
-                    )
+                    Ok((
+                        ev > 0.95 && share > 0.9 && phase > 0.9 && placed_ev > ev - 0.01,
+                        format!(
+                            "ev={ev:.4} as new rows={placed_ev:.4} smallest share={share:.3} \
+                             phase R2={phase:.3}"
+                        ),
+                    ))
                 }),
             );
         }

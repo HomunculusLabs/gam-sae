@@ -17,6 +17,8 @@ use super::*;
 mod exact_arrow;
 #[path = "support_fixed_point.rs"]
 mod fixed_point;
+#[path = "support_routing.rs"]
+mod routing;
 
 use exact_arrow::{ExactHessian, least_shift};
 pub use fixed_point::{SaeSupportFixedPointReport, SaeSupportNewtonDisplacement};
@@ -1739,342 +1741,10 @@ impl SaeSupportSparseTerm {
         self.output_dim
     }
 
-    /// Route new rows against this fitted decoder without constructing a
-    /// `rows × K` score matrix. Candidate reconstruction improvements are
-    /// streamed one atom at a time and only the best `support_k` candidates,
-    /// including their heterogeneous coordinates, survive for each row.
-    pub fn reroute_fixed_decoder(
-        &self,
-        target: ArrayView2<'_, f64>,
-        support_k: usize,
-        random_state: u64,
-    ) -> Result<Self, String> {
-        let zero_prior: Vec<Vec<f64>> = self
-            .atoms
-            .iter()
-            .map(|atom| vec![0.0_f64; atom.latent_dim()])
-            .collect();
-        self.reroute_fixed_decoder_ard(target, support_k, random_state, &zero_prior)
-    }
-
-    /// [`Self::reroute_fixed_decoder`] scoring the coordinate prior too, so the
-    /// greedy step and the caller's acceptance test agree on the objective.
-    pub fn reroute_fixed_decoder_ard(
-        &self,
-        target: ArrayView2<'_, f64>,
-        support_k: usize,
-        random_state: u64,
-        ard_precisions: &[Vec<f64>],
-    ) -> Result<Self, String> {
-        if ard_precisions.len() != self.k_atoms() {
-            return Err(format!(
-                "reroute_fixed_decoder_ard: ard_precisions length {} must equal K={}",
-                ard_precisions.len(),
-                self.k_atoms()
-            ));
-        }
-        if target.ncols() != self.output_dim || target.nrows() == 0 {
-            return Err(format!(
-                "SaeSupportSparseTerm::reroute_fixed_decoder: target {:?} must have positive rows and P={}",
-                target.dim(),
-                self.output_dim
-            ));
-        }
-        if support_k == 0 || support_k > self.k_atoms() {
-            return Err(format!(
-                "SaeSupportSparseTerm::reroute_fixed_decoder requires 1 <= support_k <= K={}; got {support_k}",
-                self.k_atoms()
-            ));
-        }
-        if target.iter().any(|value| !value.is_finite()) {
-            return Err(
-                "SaeSupportSparseTerm::reroute_fixed_decoder: target contains a non-finite value"
-                    .into(),
-            );
-        }
-
-        struct Candidate {
-            atom: usize,
-            score: f64,
-            coords: Vec<f64>,
-        }
-        let better = |left: &Candidate, right: &Candidate| {
-            left.score > right.score || (left.score == right.score && left.atom < right.atom)
-        };
-        // Each row's routing reads only that row and the frozen decoders, so the
-        // sweep is parallel by construction; an indexed `collect` restores row
-        // order, making the result identical to the serial sweep it replaces.
-        // This is the dominant cost of an out-of-sample reconstruct -- it scores
-        // every atom against every row -- and it was leaving a 30-core box at
-        // load 10.
-        // ---- residual-greedy (OMP) routing --------------------------------
-        // Marginal top-s is not the right selection rule for a K > P dictionary:
-        // the atoms are necessarily coherent (Welch), so the s best-individually
-        // atoms are near-duplicates and span far less than the s best jointly.
-        // Greedy against the running residual fixes that; the chart argmax is
-        // taken on a grid so the score is a property of the atom's image rather
-        // than of its index.
-        // One trial coordinate per basis coefficient. A basis carrying `m`
-        // coefficients cannot resolve more than about `m` independent features
-        // along its chart, so `m` is the basis's own resolution rather than a
-        // tuning constant. Atoms may carry different widths, so slots are
-        // addressed through a prefix offset instead of a uniform stride.
-        //
-        // Multi-axis atoms fall through to the marginal path below: a product
-        // grid is exponential in the latent dimension, and the overcomplete
-        // lane this serves admits 1-D charts.
-        if self.atoms.iter().all(|atom| atom.latent_dim() == 1) {
-            let k_atoms = self.k_atoms();
-            let mut grid_offset = Vec::with_capacity(k_atoms + 1);
-            let mut slot_atom = Vec::new();
-            let mut slots = 0usize;
-            for (atom_index, atom) in self.atoms.iter().enumerate() {
-                grid_offset.push(slots);
-                let width = atom.basis_size().max(2);
-                slot_atom.extend(std::iter::repeat(atom_index).take(width));
-                slots += width;
-            }
-            grid_offset.push(slots);
-            let mut gamma = Array2::<f64>::zeros((slots, self.output_dim));
-            let mut theta = vec![0.0_f64; slots];
-            for (atom_index, atom) in self.atoms.iter().enumerate() {
-                let evaluator = atom
-                    .basis_evaluator
-                    .as_ref()
-                    .ok_or_else(|| format!("reroute omp: atom {atom_index} has no evaluator"))?;
-                let width = grid_offset[atom_index + 1] - grid_offset[atom_index];
-                for g in 0..width {
-                    // A periodic cell's endpoints are the same point, so its grid takes
-                    // cell centres.
-                    let t = if matches!(atom.basis_kind(), SaeAtomBasisKind::Periodic) {
-                        (g as f64 + 0.5) / width as f64
-                    } else {
-                        // Half-open, as it has always been. The closed form
-                        // drops `t = 0` at width 2, and `gamma(0) = b0` is the
-                        // grid point nearest every row's optimum for a `linear`
-                        // atom -- routed coordinates sit in about [-0.02, 0.02]
-                        // while this grid spans [-1, 1]. Its gain is a lower
-                        // bound on the exact gain, so removing it can only cost.
-                        // The real fix for these atoms is the closed-form
-                        // optimal-`t` gain, not a redistribution of two points.
-                        -1.0 + 2.0 * (g as f64 / width as f64)
-                    };
-                    let coordinate = Array2::from_shape_vec((1, 1), vec![t])
-                        .map_err(|error| format!("reroute grid: {error}"))?;
-                    let (phi, _) = evaluator.evaluate(coordinate.view())?;
-                    let decoded = phi.row(0).dot(atom.decoder_coefficients());
-                    let slot = grid_offset[atom_index] + g;
-                    for channel in 0..self.output_dim {
-                        gamma[[slot, channel]] = decoded[channel];
-                    }
-                    theta[slot] = t;
-                }
-            }
-            let self_term: Vec<f64> = (0..slots)
-                .map(|slot| {
-                    (0..self.output_dim)
-                        .map(|c| gamma[[slot, c]] * gamma[[slot, c]])
-                        .sum::<f64>()
-                })
-                .collect();
-            // `2 * V(alpha, t)` -- the prior the objective charges for placing a
-            // row at this chart coordinate, on the same scale as `gain`.
-            let prior_term: Vec<f64> = (0..slots)
-                .map(|slot| {
-                    let atom_index = slot_atom[slot];
-                    let period = self.atom_ard_axis_periods(atom_index)[0];
-                    2.0 * ArdAxisPrior::eval(ard_precisions[atom_index][0], theta[slot], period)
-                        .value
-                })
-                .collect();
-
-            let routed: Vec<RowSupport> = (0..target.nrows())
-                .into_par_iter()
-                .map(|row| {
-                    let mut residual: Vec<f64> =
-                        (0..self.output_dim).map(|c| target[[row, c]]).collect();
-                    let mut taken = vec![false; k_atoms];
-                    let mut picked: Vec<(usize, f64, f64)> = Vec::with_capacity(support_k);
-                    for _ in 0..support_k {
-                        let mut best_gain = f64::NEG_INFINITY;
-                        let mut best_atom = usize::MAX;
-                        let mut best_theta = 0.0;
-                        let mut best_slot = 0usize;
-                        for atom_index in 0..k_atoms {
-                            if taken[atom_index] {
-                                continue;
-                            }
-                            for slot in grid_offset[atom_index]..grid_offset[atom_index + 1] {
-                                let mut cross = 0.0;
-                                for c in 0..self.output_dim {
-                                    cross += residual[c] * gamma[[slot, c]];
-                                }
-                                let gain = 2.0 * cross - self_term[slot] - prior_term[slot];
-                                if gain > best_gain {
-                                    best_gain = gain;
-                                    best_atom = atom_index;
-                                    best_theta = theta[slot];
-                                    best_slot = slot;
-                                }
-                            }
-                        }
-                        if best_atom == usize::MAX {
-                            break;
-                        }
-                        taken[best_atom] = true;
-                        for c in 0..self.output_dim {
-                            residual[c] -= gamma[[best_slot, c]];
-                        }
-                        picked.push((best_atom, best_gain, best_theta));
-                    }
-                    picked.sort_by_key(|entry| entry.0);
-                    (
-                        picked.iter().map(|e| e.0 as u32).collect::<Vec<u32>>(),
-                        picked.iter().map(|e| e.2).collect::<Vec<f64>>(),
-                    )
-                })
-                .collect();
-
-            return self.with_supports(support_k, routed);
-        }
-        let per_row: Vec<RowSupport> = target
-            .axis_iter(ndarray::Axis(0))
-            .into_par_iter()
-            .map(|row| -> Result<RowSupport, String> {
-            let mut selected = Vec::<Candidate>::with_capacity(support_k);
-            for (atom_index, atom) in self.atoms.iter().enumerate() {
-                // The hashed coordinate is only a stand-in for "where on this atom's
-                // curve does this row sit". Scoring an atom at an arbitrary point
-                // makes selection near-uncorrelated with which atoms can actually
-                // represent the row, so a 1-D atom searches its own curve at the
-                // basis's resolution before being scored. A multi-axis atom, whose
-                // product grid is exponential, searches where its own rows sit.
-                let route_grid = atom.basis_size().max(2);
-                let candidate_coords = if atom.latent_dim() == 1 {
-                    let periodic = matches!(
-                        atom.basis_kind(),
-                        super::SaeAtomBasisKind::Periodic
-                    );
-                    let mut best_t = 0.0_f64;
-                    let mut best_s = f64::NEG_INFINITY;
-                    for g in 0..route_grid {
-                        let frac = g as f64 / route_grid as f64;
-                        let t_try = if periodic { frac } else { -1.0 + 2.0 * frac };
-                        let c_try = Array2::from_shape_vec((1, 1), vec![t_try])
-                            .map_err(|error| format!("reroute grid: {error}"))?;
-                        if let Some(ev) = atom.basis_evaluator.as_ref() {
-                            let (phi_try, _) = ev.evaluate(c_try.view())?;
-                            let dec = phi_try.row(0).dot(atom.decoder_coefficients());
-                            let s_try: f64 = row
-                                .iter()
-                                .zip(dec.iter())
-                                .map(|(truth, fit)| 2.0 * truth * fit - fit * fit)
-                                .sum();
-                            if s_try > best_s {
-                                best_s = s_try;
-                                best_t = t_try;
-                            }
-                        }
-                    }
-                    vec![best_t]
-                } else {
-                    // One trial per basis coefficient, the 1-D grid's resolution rule,
-                    // taken evenly from the coordinates this atom's own rows converged to:
-                    // points on its manifold, where its image is used, in any units.
-                    let own = &self.atom_rows[atom_index];
-                    let trials = atom.basis_size().max(2).min(own.len());
-                    let phase = gam_linalg::utils::splitmix64_hash(
-                        random_state.wrapping_add(atom_index as u64),
-                    ) as usize;
-                    let mut best_s = f64::NEG_INFINITY;
-                    let mut best_cand = atom
-                        .basis_kind()
-                        .latent_manifold(atom.latent_dim())
-                        .project_point(Array1::<f64>::zeros(atom.latent_dim()).view())
-                        .to_vec();
-                    for trial in 0..trials {
-                        let (own_row, own_slot) =
-                            own[(phase % own.len() + trial * own.len() / trials) % own.len()];
-                        let cand = self.assignment.coords_for_slot(own_row, own_slot).to_vec();
-                        let c_try =
-                            Array2::from_shape_vec((1, atom.latent_dim()), cand.clone())
-                                .map_err(|error| {
-                                    format!("reroute d>=2 trial: {error}")
-                                })?;
-                        if let Some(ev) = atom.basis_evaluator.as_ref() {
-                            let (phi_try, _) = ev.evaluate(c_try.view())?;
-                            let dec = phi_try.row(0).dot(atom.decoder_coefficients());
-                            let s_try: f64 = row
-                                .iter()
-                                .zip(dec.iter())
-                                .map(|(truth, fit)| 2.0 * truth * fit - fit * fit)
-                                .sum();
-                            if s_try > best_s {
-                                best_s = s_try;
-                                best_cand = cand;
-                            }
-                        }
-                    }
-                    best_cand
-                };
-                let coordinate =
-                    Array2::from_shape_vec((1, atom.latent_dim()), candidate_coords.clone())
-                        .map_err(|error| {
-                            format!("SaeSupportSparseTerm::reroute_fixed_decoder: {error}")
-                        })?;
-                let evaluator = atom.basis_evaluator.as_ref().ok_or_else(|| {
-                    format!(
-                        "SaeSupportSparseTerm::reroute_fixed_decoder: atom {atom_index} has no evaluator"
-                    )
-                })?;
-                let (phi, _) = evaluator.evaluate(coordinate.view())?;
-                let decoded = phi.row(0).dot(atom.decoder_coefficients());
-                let score = row
-                    .iter()
-                    .zip(decoded.iter())
-                    .map(|(truth, fit)| 2.0 * truth * fit - fit * fit)
-                    .sum::<f64>();
-                let candidate = Candidate {
-                    atom: atom_index,
-                    score,
-                    coords: candidate_coords,
-                };
-                if selected.len() < support_k {
-                    selected.push(candidate);
-                } else {
-                    let mut worst = 0usize;
-                    for slot in 1..selected.len() {
-                        if better(&selected[worst], &selected[slot]) {
-                            worst = slot;
-                        }
-                    }
-                    if better(&candidate, &selected[worst]) {
-                        selected[worst] = candidate;
-                    }
-                }
-            }
-            selected.sort_by_key(|candidate| candidate.atom);
-            let row_indices: Vec<u32> =
-                selected.iter().map(|candidate| candidate.atom as u32).collect();
-            let row_coords: Vec<f64> = selected
-                .into_iter()
-                .flat_map(|candidate| candidate.coords)
-                .collect();
-            Ok((row_indices, row_coords))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        self.with_supports(support_k, per_row)
-    }
-
     /// These atoms with other rows, or the same rows on other supports.
-    fn with_supports(&self, support_k: usize, rows: Vec<RowSupport>) -> Result<Self, String> {
+    fn with_supports(&self, rows: Vec<RowSupport>) -> Result<Self, String> {
         let n_rows = rows.len();
-        let mut indices = Vec::with_capacity(n_rows);
-        let mut coords = Vec::with_capacity(n_rows);
-        for (row_indices, row_coords) in rows {
-            indices.push(row_indices);
-            coords.push(row_coords);
-        }
+        let (indices, coords) = rows.into_iter().unzip();
         let atom_specs = self
             .atoms
             .iter()
@@ -2087,7 +1757,7 @@ impl SaeSupportSparseTerm {
         let assignment = SaeAssignmentState::from_topk_support_heterogeneous(
             n_rows,
             self.k_atoms(),
-            support_k,
+            self.assignment.support_k(),
             atom_specs,
             indices,
             coords,
@@ -4205,20 +3875,27 @@ impl SaeSupportSparseTerm {
         Ok((projector, projected))
     }
 
+    /// The prior energy of a point on an atom.
+    fn point_prior(&self, atom: usize, point: &[f64], ard_precisions: &[Vec<f64>]) -> f64 {
+        point
+            .iter()
+            .zip(&ard_precisions[atom])
+            .zip(self.atom_ard_axis_periods(atom))
+            .map(|((&coordinate, &precision), &period)| {
+                ArdAxisPrior::eval(precision, coordinate, period).value
+            })
+            .sum()
+    }
+
     /// The prior energy of one row's coordinates.
     fn row_prior(&self, row: usize, ard_precisions: &[Vec<f64>]) -> f64 {
-        let mut value = 0.0_f64;
-        for (slot, &atom) in self.assignment.support_indices(row).iter().enumerate() {
-            let atom = atom as usize;
-            let periods = self.atom_ard_axis_periods(atom);
-            for (axis, &coordinate) in
-                self.assignment.coords_for_slot(row, slot).iter().enumerate()
-            {
-                value +=
-                    ArdAxisPrior::eval(ard_precisions[atom][axis], coordinate, periods[axis]).value;
-            }
-        }
-        value
+        let support = self.assignment.support_indices(row);
+        (0..support.len())
+            .map(|slot| {
+                let point = self.assignment.coords_for_slot(row, slot);
+                self.point_prior(support[slot] as usize, point, ard_precisions)
+            })
+            .sum()
     }
 
     /// Each row's own part of the penalized objective: what it leaves unexplained, and its
@@ -4238,48 +3915,7 @@ impl SaeSupportSparseTerm {
     /// gradient is within `tolerance` of its own scale, or when no step changes its objective
     /// or its gradient by more than their rounding. Every step makes such a change and the
     /// objective is bounded below, so the sweeps end without a budget (#2469, SPEC rule 23).
-    ///
-    /// The solve runs in units of the target's root mean square, because the tolerance is
-    /// relative to objectives of order one.
-    pub fn solve_coordinates_fixed_decoder(
-        &mut self,
-        target: ArrayView2<'_, f64>,
-        ard_precisions: &[Vec<f64>],
-        tolerance: f64,
-        trust_radius: f64,
-    ) -> Result<usize, String> {
-        let energy = target.iter().map(|value| value * value).sum::<f64>() / target.len() as f64;
-        if !(energy.is_finite() && energy > 0.0) {
-            return self.solve_coordinates_near_unit_scale(
-                target,
-                ard_precisions,
-                tolerance,
-                trust_radius,
-            );
-        }
-        let decoders = self
-            .atoms
-            .iter()
-            .map(|atom| atom.decoder_coefficients().clone())
-            .collect::<Vec<_>>();
-        self.scale_decoders(energy.sqrt().recip());
-        let precisions = ard_precisions
-            .iter()
-            .map(|axes| axes.iter().map(|alpha| alpha / energy).collect())
-            .collect::<Vec<Vec<f64>>>();
-        let sweeps = self.solve_coordinates_near_unit_scale(
-            (&target / energy.sqrt()).view(),
-            &precisions,
-            tolerance,
-            trust_radius,
-        );
-        for (atom, decoder) in self.atoms.iter_mut().zip(decoders) {
-            atom.set_decoder_coefficients(decoder)?;
-        }
-        sweeps
-    }
-
-    fn solve_coordinates_near_unit_scale(
+    fn solve_coordinates(
         &mut self,
         target: ArrayView2<'_, f64>,
         ard_precisions: &[Vec<f64>],
@@ -4288,7 +3924,7 @@ impl SaeSupportSparseTerm {
     ) -> Result<usize, String> {
         if target.dim() != (self.n_obs(), self.output_dim) {
             return Err(format!(
-                "SaeSupportSparseTerm::solve_coordinates_fixed_decoder: target {:?} != ({}, {})",
+                "SaeSupportSparseTerm::solve_coordinates: target {:?} != ({}, {})",
                 target.dim(),
                 self.n_obs(),
                 self.output_dim

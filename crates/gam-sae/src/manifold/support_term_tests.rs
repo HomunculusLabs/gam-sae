@@ -336,7 +336,7 @@ fn frozen_decoder_solve_keeps_a_row_no_step_can_improve_2469() {
     let gradient = 1.0e8 * (target[[0, 0]] + target[[0, 1]]);
     assert!(gradient > 2.0 * tolerance, "the row must miss the tolerance; gradient {gradient:.3e}");
     let sweeps = term
-        .solve_coordinates_fixed_decoder(target.view(), &[vec![0.0]], tolerance, 1.0)
+        .solve_coordinates(target.view(), &[vec![0.0]], tolerance, 1.0)
         .expect("a row at the limit of its rounding is solved");
     assert_eq!(sweeps, 1);
     assert_eq!(term.assignment.coords_row(0), [0.0]);
@@ -373,7 +373,7 @@ fn frozen_decoder_solve_certifies_a_slow_row_past_256_sweeps_2469() {
     let ard = vec![vec![1.0e-6_f64]];
     let tolerance = term.fixed_point_tolerance();
     let sweeps = term
-        .solve_coordinates_fixed_decoder(target.view(), &ard, tolerance, 1.0e-2)
+        .solve_coordinates(target.view(), &ard, tolerance, 1.0e-2)
         .expect("a slow row is solved");
     assert!(
         sweeps > 256,
@@ -438,6 +438,96 @@ fn exact_generalized_mode_escapes_a_periodic_saddle_2634() {
         (coordinate - coordinate.round()).abs() <= 1.0e-6,
         "the prior's minimum is at zero, not {coordinate}"
     );
+}
+
+/// Ten circles in eight columns, five in the first four and five in the last four, each row on
+/// one of either kind. The planes of one kind meet at 36° or more, and each circle starts its
+/// turn elsewhere, so a point of one circle is often nearer to a tried point of another than to
+/// one of its own. Every new row must still find its two circles and lie on them exactly, and
+/// what it finds must not depend on the rows given with it.
+#[test]
+fn placed_rows_find_their_own_circles() {
+    let evaluator: Arc<dyn SaeBasisSecondJet> =
+        Arc::new(PeriodicHarmonicEvaluator::new(3).expect("periodic"));
+    let (rows, circles) = (200_usize, 10_usize);
+    let atoms = (0..circles)
+        .map(|circle| {
+            let (tilt, turn) = (
+                std::f64::consts::PI * (circle % 5) as f64 / 5.0,
+                std::f64::consts::TAU * circle as f64 / 15.0,
+            );
+            let first = 4 * (circle / 5);
+            let mut decoder = Array2::<f64>::zeros((3, 8));
+            for (basis, [along, across]) in
+                [[turn.cos(), turn.sin()], [-turn.sin(), turn.cos()]].into_iter().enumerate()
+            {
+                decoder[[basis + 1, first]] = along * tilt.cos();
+                decoder[[basis + 1, first + 1]] = across * tilt.cos();
+                decoder[[basis + 1, first + 2]] = along * tilt.sin();
+                decoder[[basis + 1, first + 3]] = across * tilt.sin();
+            }
+            atom(
+                "circle",
+                SaeAtomBasisKind::Periodic,
+                1,
+                Arc::clone(&evaluator),
+                &[0.0],
+                decoder,
+            )
+        })
+        .collect::<Vec<_>>();
+    let specs = vec![
+        SaeAssignmentAtomSpec {
+            latent_dim: 1,
+            manifold: SaeAtomBasisKind::Periodic.latent_manifold(1),
+            retraction: gam_problem::LatentRetractionRegistry::all_euclidean(),
+        };
+        circles
+    ];
+    let supports = (0..rows)
+        .map(|row| vec![(row % 5) as u32, (5 + row / 5 % 5) as u32])
+        .collect::<Vec<_>>();
+    let turns = |shift: f64| {
+        (0..rows)
+            .map(|row| {
+                let row = row as f64;
+                vec![(0.618_034 * row + shift).fract(), (0.754_878 * row + shift).fract()]
+            })
+            .collect::<Vec<_>>()
+    };
+    let build = |shift: f64| {
+        let state = SaeAssignmentState::from_topk_support_heterogeneous(
+            rows,
+            circles,
+            2,
+            specs.clone(),
+            supports.clone(),
+            turns(shift),
+        )
+        .expect("state");
+        SaeSupportSparseTerm::new(atoms.clone(), state).expect("term")
+    };
+    let fitted = build(0.0);
+    let target = build(0.03).reconstruct().expect("new rows");
+    let prior = vec![vec![0.0]; circles];
+    let place = |target: ArrayView2<'_, f64>| {
+        fitted.place_rows(target, &prior, 1.0e4, 1.0).expect("placed rows")
+    };
+    let placed = place(target.view());
+    for (row, support) in supports.iter().enumerate() {
+        assert_eq!(placed.assignment.support_indices(row), support.as_slice(), "row {row}");
+    }
+    let left = placed.raw_residual(target.view()).expect("residual");
+    let largest = left.iter().fold(0.0_f64, |largest, value| largest.max(value.abs()));
+    assert!(largest < 1.0e-6, "a row is {largest:.3e} off its circles");
+
+    let alone = place(target.slice(ndarray::s![7..8, ..]));
+    assert_eq!(alone.assignment.support_indices(0), placed.assignment.support_indices(7));
+    for (alone, together) in
+        alone.assignment.coords_row(0).iter().zip(placed.assignment.coords_row(7))
+    {
+        assert!((alone - together).abs() < 1.0e-9, "{alone} alone, {together} together");
+    }
 }
 
 /// #2576 — a linear atom's affine gauge is profiled to the prior-selected
@@ -1338,7 +1428,7 @@ fn sphere_rows_certify_the_tangent_coordinate_gradient_4006() {
     let ard = vec![vec![0.0_f64; 3]];
     let tolerance = term.fixed_point_tolerance();
     let sweeps = term
-        .solve_coordinates_fixed_decoder(target.view(), &ard, tolerance, 0.25)
+        .solve_coordinates(target.view(), &ard, tolerance, 0.25)
         .expect("a Riemannian stationary sphere row certifies");
     assert_eq!(sweeps, 1);
     for row in 0..n {
