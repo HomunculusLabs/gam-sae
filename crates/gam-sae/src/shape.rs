@@ -261,18 +261,29 @@ fn compare(points: ArrayView2<'_, f64>, enough: f64) -> Result<(Candidate, f64),
     } else {
         (clusters, f64::INFINITY)
     };
+    // Two separate clouds are clusters, so only single clouds speak against those.
+    let single = best.kind == ShapeKind::Clusters;
+    let filled = |q: usize| {
+        if q > b {
+            Ok(f64::NEG_INFINITY)
+        } else if single {
+            Ok(alone(points, &moments, Law::Ball, q)?.0.score)
+        } else {
+            Ok(hidden_law(points, &moments, Law::Ball, q)?.score)
+        }
+    };
     let clouds: [&dyn Fn() -> Result<f64, String>; 5] = [
         &|| Ok(gaussian_cloud(&moments, n)),
         &|| student_cloud(points, &moments),
-        &|| two_clouds(points, &moments),
-        &|| Ok(hidden_law(points, &moments, Law::Ball, 2)?.score),
         &|| {
-            if b > 2 {
-                Ok(hidden_law(points, &moments, Law::Ball, 3)?.score)
-            } else {
+            if single {
                 Ok(f64::NEG_INFINITY)
+            } else {
+                two_clouds(points, &moments)
             }
         },
+        &|| filled(2),
+        &|| filled(3),
     ];
     for cloud in clouds {
         margin = margin.min(best.score - cloud()?);
@@ -307,6 +318,7 @@ fn gaussian_cloud(moments: &Moments, n: usize) -> f64 {
 }
 
 /// A Gaussian cloud that holds a share of the points.
+#[derive(Clone)]
 struct Cloud {
     share: f64,
     mean: Array1<f64>,
@@ -595,17 +607,27 @@ impl Law {
     }
 }
 
-/// Fit `z = c + A u + σ ε` from the principal axes of the points, then with a cloud beside it, and keep the best. The
-/// likelihood has a maximum with the cloud around the shape and one with the cloud inside it, so there is a start for each.
+/// `z = c + A u + σ ε` for all the points, fitted from their principal axes, with its `c`, `A` and noise variance.
+fn alone(
+    points: ArrayView2<'_, f64>,
+    moments: &Moments,
+    law: Law,
+    q: usize,
+) -> Result<(Candidate, Array2<f64>, f64), String> {
+    let (map, noise) = law.start(points, moments, q);
+    trace(points, moments, law, map, noise, None)?
+        .ok_or_else(|| "a shape lost its points".to_string())
+}
+
+/// The better of [`alone`] and the same with a Gaussian cloud beside it. The likelihood has a maximum with the cloud around
+/// the shape and one with the cloud inside it, so there is a start for each.
 fn hidden_law(
     points: ArrayView2<'_, f64>,
     moments: &Moments,
     law: Law,
     q: usize,
 ) -> Result<Candidate, String> {
-    let (map, noise) = law.start(points, moments, q);
-    let (mut best, map, noise) =
-        trace(points, moments, law, map, noise, None)?.ok_or("a shape lost its points")?;
+    let (mut best, map, noise) = alone(points, moments, law, q)?;
     let around = Cloud {
         share: 0.5,
         mean: moments.mean.clone(),
@@ -636,6 +658,9 @@ fn hidden_law(
 
 /// EM over the nodes of a law, from the given `c` and `A` (the rows of `map`) and noise variance. `None` when too few
 /// points are left on the shape or in the cloud beside it.
+///
+/// EM creeps where a shape shrinks onto noise. So after every two passes it leaps along the path of `c`, `A` and the noise
+/// (SQUAREM, Varadhan and Roland 2008), and goes back if that has lowered the likelihood.
 fn trace(
     points: ArrayView2<'_, f64>,
     moments: &Moments,
@@ -667,6 +692,8 @@ fn trace(
         let (nodes, log_weights, coarse) = law.nodes(&spacing, n);
         let mut last = f64::NEG_INFINITY;
         let mut share;
+        let mut path: Vec<(Array2<f64>, f64)> = Vec::new();
+        let mut before_leap = None;
         loop {
             let elsewhere = cloud
                 .as_ref()
@@ -682,6 +709,12 @@ fn trace(
                 points,
                 elsewhere.as_ref(),
             );
+            if let Some(back) = before_leap.take()
+                && pass.log_likelihood < last
+            {
+                (map, noise, cloud) = back;
+                continue;
+            }
             if pass.log_likelihood - last < TOLERANCE {
                 last = pass.log_likelihood;
                 break;
@@ -711,6 +744,22 @@ fn trace(
                     &pass.members.mapv(|member| 1.0 - member),
                     noise,
                 )?);
+            }
+            path.push((map.clone(), noise.ln()));
+            if let [(map_0, noise_0), (map_1, noise_1), (map_2, noise_2)] = path.as_slice() {
+                let (step, noise_step) = (map_1 - map_0, noise_1 - noise_0);
+                let (bend, noise_bend) = (map_2 - map_1 - &step, noise_2 - noise_1 - noise_step);
+                let length = |map: &Array2<f64>, noise: f64| {
+                    (map.iter().map(|v| v * v).sum::<f64>() / moments.variances[0] + noise * noise).sqrt()
+                };
+                let stretch = length(&step, noise_step) / length(&bend, noise_bend);
+                if stretch > 1.0 && stretch.is_finite() {
+                    before_leap = Some((map.clone(), noise, cloud.clone()));
+                    let square = stretch * stretch;
+                    map = map_0 + &(step * (2.0 * stretch)) + &(bend * square);
+                    noise = (noise_0 + 2.0 * stretch * noise_step + square * noise_bend).exp().max(floor);
+                }
+                path.clear();
             }
         }
         // Done when the nodes are as close as the final noise asks for, or as close as the sample allows.
@@ -894,7 +943,9 @@ impl Mixture {
 /// The best score of a mixture of two or more components as a density, and the best one as clusters.
 ///
 /// Each number of components starts from the fit with one fewer, with one component split along its longest axis; every
-/// component is tried. The search ends when two more components in a row have not improved the density.
+/// component is tried. A single one is as long in every direction, in coordinates in which its covariance is the identity,
+/// so it is split along each principal axis of the points. The search ends when two more components in a row have not
+/// improved the density.
 fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Candidate), String> {
     let (n, b) = points.dim();
     let centred = &points - &moments.mean;
@@ -929,15 +980,29 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
             None,
         );
         let mut best: Option<(f64, Mixture)> = None;
+        let mut splits: Vec<(usize, Array1<f64>)> = Vec::new();
         for split in 0..k - 1 {
-            let centre = current.centres.row(split).to_owned();
+            let centre = current.centres.row(split);
             let scatter = Array2::from_shape_fn((b, b), |(i, j)| {
                 pass.sums[[split, i * b + j]] / pass.counts[split] - centre[i] * centre[j]
             });
             let (values, axes) = scatter
                 .eigh(Side::Lower)
                 .map_err(|error| format!("axes of a cluster: {error}"))?;
-            let step = &axes.column(b - 1) * values[b - 1].max(0.0).sqrt();
+            splits.push((
+                split,
+                &axes.column(b - 1) * values[b - 1].max(0.0).sqrt(),
+            ));
+        }
+        if k == 2 {
+            splits = Array2::<f64>::eye(b)
+                .rows()
+                .into_iter()
+                .map(|axis| (0, axis.to_owned()))
+                .collect();
+        }
+        for (split, step) in splits {
+            let centre = current.centres.row(split).to_owned();
             let mut centres = concatenate![
                 Axis(0),
                 current.centres,

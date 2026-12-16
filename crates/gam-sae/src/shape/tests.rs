@@ -85,6 +85,20 @@ fn a_shape_is_found_beside_a_cloud() {
 }
 
 #[test]
+fn two_separate_clusters_are_found_on_every_draw() {
+    for noise in [0.1, 0.3] {
+        for n in [100, 500] {
+            for seed in 0..10 {
+                let points = planted(ShapeKind::Clusters, n, 2, noise, 1000 + seed);
+                let shape = shape_of(points.view(), RATE, seed).unwrap();
+                let found = (shape.kind, shape.count);
+                assert_eq!(found, (ShapeKind::Clusters, 2), "noise {noise}, {n} points, seed {seed}: {shape:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_ring_is_found_around_a_tight_cloud() {
     // More than half of the points lie in a blob at the centre, as narrow as the noise of the ring.
     let on = planted(ShapeKind::Ring, 600, 2, 0.15, 33);
