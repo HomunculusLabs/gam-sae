@@ -718,19 +718,6 @@ pub(crate) fn centered_tss_rounding_band(rows: usize, energy: f64) -> f64 {
     gam_linalg::roundoff::accumulation_growth(rows + 1).powi(2) * energy
 }
 
-/// Rounding band of a total sum of squares assembled from streamed moments,
-/// `Σ_c (Σx_c² − (Σx_c)²/n)`. For a constant column the two accumulations are
-/// equal and cancel, so each difference is resolved only to
-/// `γ_{2n+1}·(Σx_c² + (Σx_c)²/n)`; the `p` columns commit `p − 1` more additions.
-pub(crate) fn streamed_tss_rounding_band(rows: usize, col_sum: &[f64], col_sumsq: &[f64]) -> f64 {
-    let magnitude: f64 = col_sum
-        .iter()
-        .zip(col_sumsq)
-        .map(|(&sum, &sumsq)| sumsq + sum * sum / rows as f64)
-        .sum();
-    gam_linalg::roundoff::accumulation_growth(2 * rows + col_sum.len()) * magnitude
-}
-
 /// `1 − RSS/TSS` of the dictionary lanes, with `band` the rounding residue of the
 /// TSS computation. Data whose TSS sits inside it carry no variance to explain: a
 /// reconstruction inside the same band reproduces them (EV 1), any other

@@ -41,7 +41,6 @@ use gam_terms::inference::structure_evidence::StructureLedger;
 
 use crate::migration_ledger::{BirthSeed, MoveEvidence, MoveStage, SaeMigrationLedger};
 use crate::structure_harvest;
-use crate::tiered::Tier0Mean;
 
 use super::SaeDecrementAgainstResolution;
 use super::{
@@ -442,7 +441,7 @@ fn external_nonstationary_report(
 /// termination fiction.  Tier-0 is closed form; the vanished set records the
 /// structural boundary that selected it.
 pub struct SaeNullFitReport {
-    pub tier0: Tier0Mean,
+    pub training_mean: Array1<f64>,
     pub fitted: Array2<f64>,
     pub residual_sum_squares: f64,
     pub reconstruction_r2: f64,
@@ -688,12 +687,12 @@ fn exact_null_report(
     // Same 0.0-for-undefined presentation as the primary report, and the same
     // reason for branching on the total rather than on the result.
     let reconstruction_r2 = if total_sum_squares > 0.0 {
-        crate::tiered::explained_variance_from_sums(residual_sum_squares, total_sum_squares)
+        super::cross_fit::explained_variance_from_sums(residual_sum_squares, total_sum_squares)
     } else {
         0.0
     };
     SaeNullFitReport {
-        tier0: Tier0Mean { mean },
+        training_mean: mean,
         fitted,
         residual_sum_squares,
         reconstruction_r2,
@@ -1034,7 +1033,7 @@ pub fn run_sae_manifold_fit(mut request: SaeFitRequest) -> Result<SaeFitOutcome,
                 .map_err(SaeFitError::Fit)?;
         }
         SaeFitOutcome::Null(report) => {
-            report.tier0 = Tier0Mean { mean: mu };
+            report.training_mean = mu;
             tier0_frame.lift_reconstruction(&mut report.fitted);
             report.residual_sum_squares = tier0_residual_sum_squares;
             report.reconstruction_r2 = 0.0;
@@ -1232,12 +1231,11 @@ mod vanished_stage_tests {
             ),
         };
         assert_eq!(report.vanished_atoms.iter().collect::<Vec<_>>(), vec![0]);
-        assert_eq!(report.tier0.mean, Array1::<f64>::zeros(2));
+        assert_eq!(report.training_mean, Array1::<f64>::zeros(2));
         assert!(report.residual_sum_squares.is_finite());
         assert_eq!(report.fitted, Array2::<f64>::zeros((8, 2)));
     }
 }
-
 
 /// Post-solve pipeline shared by the native fit entry and the
 /// zero-optimization certification entry (#2263/#2266): the #977/#997
@@ -1646,7 +1644,7 @@ fn finalize_sae_fit_report(
     // non-finite, and reporting that as 0.0 would disguise a broken fit as a
     // useless one.
     let reconstruction_r2 = if tss > 0.0 {
-        crate::tiered::explained_variance_from_sums(rss, tss)
+        super::cross_fit::explained_variance_from_sums(rss, tss)
     } else {
         0.0
     };

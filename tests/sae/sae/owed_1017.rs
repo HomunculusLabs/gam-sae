@@ -13,9 +13,7 @@
 //! predicate so the few-row/wide-border SAE LLM shape actually registers the
 //! batched work the old dense `(n, k)` floor missed.
 //!
-//! The A100 device==CPU 1e-10 numeric parity is verified by the box harness
-//! (`examples/sae_perf_harness.rs`) and cannot be observed on a device-absent
-//! CI host. What IS CPU-observable — and what this gate pins — is the ROUTING
+//! Device==CPU parity cannot be observed on a device-absent CI host. What IS CPU-observable — and what this gate pins — is the ROUTING
 //! contract that makes the device seam reachable at all:
 //!
 //!   1. The escalation entry the SAE inner loop calls
@@ -183,9 +181,7 @@ fn matvec_dispatch_predicate_admits_sae_llm_shape_rejects_tiny() {
 /// in the issue: "objective/line-search ... Host reads back scalars only"). The
 /// resident frame's `log_det_hessian()` (GPU host) and the device-resident inner
 /// fit's reported `log_det_hessian` must equal the value the outer EFS/BFGS loop
-/// would otherwise compute on the host. The A100 path asserts resident-vs-host
-/// log|H| parity in `examples/device_resident_inner_1017.rs`; that example never
-/// runs in CPU CI.
+/// would otherwise compute on the host.
 ///
 /// This gate pins the host side of that parity: the dense-reference oracle
 /// (`solve_arrow_newton_step_dense_reference`) — the EXACT path a GPU host falls

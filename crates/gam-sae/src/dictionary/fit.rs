@@ -163,7 +163,8 @@ impl State {
                 &self.dictionary,
                 &mut self.codes,
                 &mut self.losses,
-                Some((&mut cross, &mut self.margins)),
+                &mut self.margins,
+                Some(&mut cross),
             );
             self.error = self.losses.iter().sum();
             if !self.error.is_finite() {
@@ -196,9 +197,9 @@ impl State {
         }
     }
 
-    /// Give up blocks that the runner-up could almost replace, for directions along
-    /// which more is left unexplained. The error can rise at first. Says whether any
-    /// block was exchanged.
+    /// Give up blocks that the runner-up could almost replace, for directions that
+    /// would explain more. The error can rise at first. Says whether any block was
+    /// exchanged.
     fn exchange(&mut self, rows: &impl Rows, seed: u64) -> bool {
         let (b, width) = (self.dictionary.block_size, rows.width());
         let from = draw(&self.losses, self.margins.len(), seed);
@@ -208,22 +209,24 @@ impl State {
             let length = direction.dot(&direction).sqrt();
             direction /= length.max(f32::MIN_POSITIVE);
         }
-        let mut left = self.left_along(rows, directions.view());
+        let mut gains = self.gains(rows, directions.view());
         let mut blocks: Vec<usize> = (0..self.margins.len()).collect();
         blocks.sort_by(|&i, &j| self.margins[i].total_cmp(&self.margins[j]));
         let mut exchanged = false;
         for block in blocks {
-            let best = (0..left.len()).max_by(|&i, &j| left[i].total_cmp(&left[j]));
-            let Some(best) = best.filter(|&best| left[best] > self.margins[block]) else {
+            let best = (0..gains.len()).max_by(|&i, &j| gains[i].total_cmp(&gains[j]));
+            let Some(best) = best.filter(|&best| gains[best] > self.margins[block]) else {
                 break;
             };
-            let (taken, direction) = (left[best], directions.row(best));
-            left.par_iter_mut()
+            // A direction like this one would mostly explain the same rows.
+            let (taken, direction) = (gains[best], directions.row(best));
+            gains
+                .par_iter_mut()
                 .zip(directions.outer_iter())
-                .for_each(|(left, other)| {
-                    *left -= taken * f64::from(other.dot(&direction)).powi(2);
+                .for_each(|(gain, other)| {
+                    *gain -= taken * f64::from(other.dot(&direction)).powi(2);
                 });
-            left[best] = 0.0;
+            gains[best] = 0.0;
             let mut atoms = self
                 .dictionary
                 .atoms
@@ -233,15 +236,15 @@ impl State {
             exchanged = true;
         }
         if exchanged {
-            self.fill(rows, seed);
+            self.fill(rows, splitmix64_hash(seed));
         }
         exchanged
     }
 
-    /// Squared length of all rows' unexplained parts along each direction.
-    fn left_along(&self, rows: &impl Rows, directions: ArrayView2<'_, f32>) -> Vec<f64> {
+    /// What each direction would explain if every row had a free slot for it.
+    fn gains(&self, rows: &impl Rows, directions: ArrayView2<'_, f32>) -> Vec<f64> {
         let n = rows.len();
-        let mut left = vec![0.0; directions.nrows()];
+        let mut gains = vec![0.0; directions.nrows()];
         let batch = batch_rows(directions.nrows(), n);
         let mut part = Array2::<f32>::zeros((batch, rows.width()));
         let mut along = Array2::<f32>::zeros((batch, directions.nrows()));
@@ -252,12 +255,12 @@ impl State {
             let mut along = along.slice_mut(s![..size, ..]);
             multiply_transposed(along.view_mut(), part.view(), directions);
             for row in along.outer_iter() {
-                for (left, &value) in left.iter_mut().zip(row) {
-                    *left += f64::from(value) * f64::from(value);
+                for (gain, &value) in gains.iter_mut().zip(row) {
+                    *gain += f64::from(value) * f64::from(value);
                 }
             }
         }
-        left
+        gains
     }
 
     /// What the codes leave unexplained of the rows from `start`.

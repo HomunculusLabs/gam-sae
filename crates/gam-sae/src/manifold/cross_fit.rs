@@ -272,7 +272,7 @@ pub(crate) fn cross_fit_reconstruction_ev(
         let test = folds.held_out(fold);
         let rss = subspace_rss(data, &test, mean.view(), basis.view());
         held_out_rss += rss;
-        per_fold.push(crate::tiered::explained_variance_from_sums(
+        per_fold.push(explained_variance_from_sums(
             rss,
             total_sum_of_squares(data, &test, center.view()),
         ));
@@ -283,14 +283,20 @@ pub(crate) fn cross_fit_reconstruction_ev(
              held-out {held_out_rss:e})"
         ));
     }
-    let naive = crate::tiered::explained_variance_from_sums(naive_rss, tss);
-    let cross_fit = crate::tiered::explained_variance_from_sums(held_out_rss, tss);
+    let naive = explained_variance_from_sums(naive_rss, tss);
+    let cross_fit = explained_variance_from_sums(held_out_rss, tss);
     Ok(CrossFitReport {
         naive,
         cross_fit,
         optimism: naive - cross_fit,
         per_fold,
     })
+}
+
+/// `1 − RSS/TSS`. `NaN` when there is no variance to explain: the ratio is then
+/// undefined, and a report that wants to show 0 has to say so itself.
+pub(crate) fn explained_variance_from_sums(rss: f64, tss: f64) -> f64 {
+    if tss > 0.0 { 1.0 - rss / tss } else { f64::NAN }
 }
 
 #[cfg(test)]
