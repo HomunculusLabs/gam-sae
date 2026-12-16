@@ -23,8 +23,8 @@ fn main() -> Result<(), String> {
     let seconds = start.elapsed().as_secs_f64();
     println!(
         "{} passes in {seconds:.1} s, {:.2} s each",
-        fitted.errors.len(),
-        seconds / fitted.errors.len() as f64
+        fitted.passes,
+        seconds / fitted.passes as f64
     );
     println!("explained in training rows: {:.6}", fitted.explained_variance());
     println!(
