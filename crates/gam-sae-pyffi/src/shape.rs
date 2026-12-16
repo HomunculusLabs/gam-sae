@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 pub(crate) struct Shape {
     name: &'static str,
     count: usize,
+    share: f64,
     size: f64,
     noise: f64,
     gain: f64,
@@ -18,8 +19,8 @@ pub(crate) struct Shape {
 impl Shape {
     fn __repr__(&self) -> String {
         format!(
-            "Shape(name={:?}, count={}, size={:.3}, noise={:.3}, gain={:.3}, p_value={:.3})",
-            self.name, self.count, self.size, self.noise, self.gain, self.p_value
+            "Shape(name={:?}, count={}, share={:.2}, size={:.3}, noise={:.3}, gain={:.3}, p_value={:.3})",
+            self.name, self.count, self.share, self.size, self.noise, self.gain, self.p_value
         )
     }
 }
@@ -38,6 +39,7 @@ pub(crate) fn shape_of(
     Ok(Shape {
         name: shape.kind.name(),
         count: shape.count,
+        share: shape.share,
         size: shape.size,
         noise: shape.noise,
         gain: shape.gain,

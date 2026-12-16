@@ -12,11 +12,12 @@ def ring(rng, rows, noise):
 def test_a_ring_is_named():
     shape = gam_sae.shape_of(ring(np.random.default_rng(0), 300, 0.2))
     assert (shape.name, shape.count) == ("ring", 1)
+    assert shape.share > 0.9
     assert shape.size == pytest.approx(1, abs=0.1)
     assert shape.noise == pytest.approx(0.2, abs=0.04)
     assert shape.gain > 0
     assert shape.p_value == pytest.approx(0.01)
-    assert repr(shape).startswith('Shape(name="ring", count=1, size=')
+    assert repr(shape).startswith('Shape(name="ring", count=1, share=')
 
 
 def test_noise_has_no_shape():

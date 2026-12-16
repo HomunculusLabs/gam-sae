@@ -44,6 +44,7 @@ fn each_shape_is_named_with_its_size_and_noise() {
     ] {
         let shape = shape_of(planted(kind, 400, b, 0.15, 5).view(), RATE, 0).unwrap();
         assert_eq!((shape.kind, shape.count), (kind, count), "{shape:?}");
+        assert!(shape.share > 0.9, "{shape:?}");
         assert!((shape.size - size).abs() < 0.12 * size, "{shape:?}");
         assert!((shape.noise - 0.15).abs() < 0.03, "{shape:?}");
         assert!(shape.gain > 0.0 && shape.p_value == RATE, "{shape:?}");
@@ -59,6 +60,19 @@ fn a_shape_is_the_same_after_a_turn_a_shift_and_a_change_of_scale() {
     assert_eq!(one.kind, other.kind);
     assert!((one.gain - other.gain).abs() < 1e-3, "{one:?} {other:?}");
     assert!((30.0 * one.size - other.size).abs() < 0.03 * other.size, "{one:?} {other:?}");
+}
+
+#[test]
+fn a_shape_is_found_beside_a_cloud() {
+    // 250 points on the shape, 250 in a wide cloud around its centre.
+    for kind in [ShapeKind::Ring, ShapeKind::Ray] {
+        let on = planted(kind, 250, 2, 0.1, 31);
+        let off = planted(ShapeKind::None, 250, 2, 0.5, 32);
+        let shape = shape_of(concatenate![Axis(0), on, off].view(), RATE, 0).unwrap();
+        assert_eq!(shape.kind, kind, "{shape:?}");
+        assert!((shape.share - 0.5).abs() < 0.1, "{shape:?}");
+        assert!((shape.size - 1.0).abs() < 0.15, "{shape:?}");
+    }
 }
 
 #[test]
@@ -91,7 +105,7 @@ fn a_filled_disc_and_heavy_tails_are_no_shape() {
     for points in [disc + noise, tails] {
         let shape = shape_of(points.view(), RATE, 0).unwrap();
         assert_eq!(shape.kind, ShapeKind::None, "{shape:?}");
-        assert_eq!((shape.count, shape.size), (1, 0.0));
+        assert_eq!((shape.count, shape.share, shape.size), (1, 0.0, 0.0));
     }
 }
 
