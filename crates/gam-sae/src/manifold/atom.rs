@@ -553,8 +553,7 @@ pub struct SaeManifoldAtom {
     /// are in range exactly when [`Self::validate_shape_contract`] holds, and
     /// nothing else in the loop can check it: the loop runs on a rayon worker,
     /// so a violation is an `ndarray: index out of bounds` abort with no row,
-    /// no atom, and no attributable frame (measured on both halves of the
-    /// contract in `examples/issue_2572_contract_probe.rs`).
+    /// no atom, and no attributable frame.
     ///
     /// While this was a `pub` field the contract was established once, in
     /// [`Self::new`], and then maintained by convention across ~20 replacement

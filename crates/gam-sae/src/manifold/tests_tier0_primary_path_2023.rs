@@ -7,7 +7,7 @@
 //! runs the whole fit on the de-meaned frame, and hands back a fitted term that
 //! SELF-CONTAINS μ — so the tiered schedule's Tier-0 "seed policy" is realized by
 //! the primary path, not a separate surface. Two properties, exercised through the
-//! exact typed seed→fit pipeline the bindings drive (`examples/sae_fit.rs`):
+//! exact typed seed→fit pipeline:
 //!
 //! 1. A raw circle target carrying a large global DC gets μ installed on the
 //!    returned term equal to the column mean, and the reported reconstruction is
@@ -99,7 +99,7 @@ mod tests {
 
     /// Drive the full typed pipeline (`build_sae_minimal_seed` →
     /// `build_sae_fit_seed` → `run_sae_manifold_fit`) on `target`, returning the fit
-    /// report. Mirrors `examples/sae_fit.rs` with a single periodic atom.
+    /// report, with a single periodic atom.
     fn run_primary(target: Array2<f64>) -> crate::manifold::SaeFitReport {
         let assignment_kind = SaeFitAssignmentKind::Softmax;
         let minimal = build_sae_minimal_seed(SaeMinimalSeedRequest {

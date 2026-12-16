@@ -96,7 +96,7 @@ mod tests {
     const PRODUCTION_INNER_ITERATIONS: usize = 50;
 
     /// Drive the full typed primary pipeline on `target` (mirrors
-    /// `examples/sae_fit.rs` / the tier0 primary test with a single periodic atom).
+    /// the tier0 primary test with a single periodic atom).
     /// The structured-residual alternation runs UNCONDITIONALLY inside this entry
     /// (it is not gated by `run_outer_rho_search`/`run_structure_search`), so this
     /// exercises the degeneracy guard directly. `smoothness` is the seed's
