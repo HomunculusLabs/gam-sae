@@ -67,11 +67,8 @@ use rayon::prelude::*;
 ///
 /// `Δ²/12` is the small-cell law, so this crossover is a high-resolution
 /// approximation, accurate only while `πR̂/(√3σ)` is large; near the crossover
-/// the codebook holds a few cells and the finite code
-/// (`description_length::circle_phase_code`) differs. It prices neither the
-/// support nor the decoder, so it cannot decide whether a ring pays: the atomic
-/// replacement ledger ([`crate::manifold::curve_promotion`]) adjudicates on
-/// [`ring_recognition`] and its own finite codebook and never reads this screen
+/// the codebook holds a few cells and its exact code differs. It prices neither
+/// the support nor the decoder, so it cannot decide whether a ring pays
 /// (#2933 F23). [`CurlVerdict::geometry_ok`] still conjoins it.
 ///
 /// Derived (#2469): `π/√3`, the zero of the per-row gain above, written to
@@ -330,9 +327,9 @@ pub fn curl_verdict(
     // Per-row circle coding gain ½·ln(3R̂²/(π²σ²)) in nats, in its small-cell
     // approximation (arc cells with noise Δ²/12). Equivalently ln(R̂/σ) − ln(π/√3):
     // the shape constant −0.5954… is what makes the gain vanish at the
-    // RD_CROSSOVER_FACTOR radius, not at R̂ = σ. At coarse resolution the finite
-    // phase code differs (`description_length::circle_phase_code`); this value only
-    // screens and ranks race candidates (#2933 F23).
+    // RD_CROSSOVER_FACTOR radius, not at R̂ = σ. At coarse resolution the exact
+    // phase code differs; this value only screens and ranks race candidates
+    // (#2933 F23).
     let gain_nats_per_row = {
         use std::f64::consts::PI;
         0.5 * (3.0 * radius * radius / (PI * PI * sigma * sigma)).ln()
