@@ -130,7 +130,7 @@ fn pearson(a: &[f64], b: &[f64]) -> f64 {
 /// and price it with the chart's Fisher metric at the step's midpoint,
 /// `Δyᵀ G(y_m) Δy` with `y_m = (1 − ε/2)·y`. The flat `‖Δy‖²` alone is exact only at
 /// the basepoint: on these real rows it under-prices this radial step by `cos²θ`
-/// (median defect 0.575 in census job 505903), which is what these bars exist to
+/// (median defect 0.575 in one run), which is what these bars exist to
 /// catch. We measure the defects HONESTLY (median and tail relative error) and bound
 /// them, and require the predicted dose to track the chart's dose near-perfectly
 /// across rows.
@@ -163,7 +163,7 @@ fn qwen_behavior_nats_calibration_matches_exact_kl_2015() {
         // price differs from the chart's dose by about that much and the midpoint price
         // by about its square over four, a finite-step curvature, not a calibration
         // defect. At a fixed ε it grows without bound as a row's overlap with the
-        // basepoint vanishes: guarded job 558087 at 3aab85774 read the chart-dose
+        // basepoint vanishes: one run at 3aab85774 read the chart-dose
         // defect as median 4.704e-7, p95 1.154e-3, max 5.827e-2 (s/r² ≈ 480 on the
         // worst row), and the few edge rows carrying it took the correlation to
         // 0.999700. Stepping each row in its own radial scale, `ε·min(1, r²/s)`, leaves
@@ -232,7 +232,7 @@ fn qwen_behavior_nats_calibration_matches_exact_kl_2015() {
     // row carrying basepoint mass M on such tokens reads a KL defect near M/(2s) at
     // any small ε, whatever the chart does. Real next-token rows are peaky, so the
     // TAIL of the KL defect measures that divergence geometry, not the chart. At
-    // 96b42e9e8 (guarded sw0k job 543027) the endpoint Fisher-metric dose left the KL
+    // 96b42e9e8 the endpoint Fisher-metric dose left the KL
     // median inside its bar while the KL p95 read 2.855e-1. The bulk claim stays
     // denominated in exact KL. The every-row claims, and the tracking claim, are
     // denominated in the chart's exact dose, where the flat-metric defect (about s,

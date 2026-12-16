@@ -221,7 +221,7 @@ fn worst_column_heldout_residual(coords: &Array2<f64>, z: &Array2<f64>) -> f64 {
 /// holding its budgeted rows reaches further in ambient space. Grown as a prefix of the
 /// ambient distance order, patches at the sparsely sampled outer windings reached across
 /// the winding gap, and the nerve gained 1-cycles a contractible sheet does not have
-/// (fe919657d, job 531104: nerve b₁ = 3, 2 and 9 on the three taller zoo rolls, 2 on the
+/// (fe919657d: nerve b₁ = 3, 2 and 9 on the three taller zoo rolls, 2 on the
 /// roll grid). Membership now joins a patch only through the atlas's neighbourhood graph,
 /// which has no edge across the gap. Every roll must read `disk`, and its developed chart
 /// must reconstruct held-out rows nearer the planted unrolled chart than the two-PC seed,
@@ -346,7 +346,7 @@ fn developed_swiss_roll_chart_is_unrolled_2280() {
 ///
 /// Every residual is the WORST ambient column's. The zoo roll's height carries about
 /// 1% of the ambient variance, so the pooled fraction put the two-PC seed, which drops
-/// the height entirely, below the oracle (measured at `fe919657d`, job 531104:
+/// the height entirely, below the oracle (measured at `fe919657d`:
 /// pooled 1.09e-2 vs 3.13e-2), and the manipulation check failed on a seed that
 /// reconstructs none of one ambient coordinate (its height column read 1.20).
 #[test]

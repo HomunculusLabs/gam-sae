@@ -349,11 +349,11 @@ fn residual_curvature_plan_equals_the_per_apply_form_on_threshold_gate_strata_27
         // The fixture draws its target from the state it returns, so against that
         // target every row residual is round-off, the contractions are round-off, and
         // a relative 1e-6 change to one is absorbed by the O(1) ARD and threshold
-        // remainders: job 448182 saw the mutation arm leave the apply bit-identical
+        // remainders: one run saw the mutation arm leave the apply bit-identical
         // at straddle=false. The two arms therefore read a fixed offset of the target
         // that the frozen state does not interpolate, which gives both legs a residual
         // of order 0.05. The cache stays factored at the interpolated target: the
-        // criterion's observed information reads the residual, and job 510613 saw the
+        // criterion's observed information reads the residual, and one run saw the
         // offset target refuse there as `IndefiniteObservedInformation`. Both arms
         // read the same target and the same cache, so the comparison does not depend
         // on which target the cache was factored at.

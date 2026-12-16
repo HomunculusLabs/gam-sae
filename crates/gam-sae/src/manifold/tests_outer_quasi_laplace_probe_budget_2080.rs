@@ -855,7 +855,7 @@ fn run_ceiling_vs_pathology_instrument(cfg: CeilingPathologyConfig) -> CeilingPa
     // #2080: no hand-set outer budget. The search runs to its own certificate or to the
     // engine's typed non-convergence, as the acceptances in this file do since 9d46bfa66.
     // Under an 8-iteration budget the run stopped at that budget before its certificate
-    // (job 1230144: termination=iteration_budget); without it the run certifies (job 1264867).
+    // (termination=iteration_budget); without it the run certifies.
     let mut problem = OuterProblem::new(n_params);
     if cfg.pin_initial_rho {
         problem = problem.with_initial_rho(seed.clone());
@@ -921,7 +921,7 @@ fn run_ceiling_vs_pathology_instrument(cfg: CeilingPathologyConfig) -> CeilingPa
 
 /// #2080 — the wide-`p` (p=96) K=2 outer penalized quasi-Laplace fit certifies its outer optimum
 /// and recovers a materially positive EV. With the gate prior's logit Jacobian the criterion is
-/// continuous: job 617363 read all 128 priced states outside the exact-A rank band, with no basin
+/// continuous: one run read all 128 priced states outside the exact-A rank band, with no basin
 /// refusal. So the search runs to its own certificate or to the engine's typed non-convergence,
 /// under no hand-set iteration or probe budget.
 #[test]
@@ -1368,7 +1368,7 @@ fn small_fold_high_rank_circle_inner_solve_converges_2138() {
         // #2228 — the atom carries the identity function Gram, so the smoothness prior is
         // ½·λ·‖B‖² and the posterior ridge-shrinks every harmonic. With ΦᵀΦ ≈ n/2 per
         // harmonic column that predicts EV ≈ 0.43 at log λ = 4, 0.08 at log λ = 6 (measured
-        // 0.1016 at de5cc1107, pool job 507706) and 0.012 at log λ = 8, so one EV floor at
+        // 0.1016 at de5cc1107) and 0.012 at log λ = 8, so one EV floor at
         // every smoothing contradicts the objective it judges. Both bars below come from the
         // objective at this ρ instead.
         //
@@ -1520,9 +1520,9 @@ fn profile_wide_p_criterion_cost_2080() {
 ///
 /// Specimen: the p=16 rung of `profile_wide_p_criterion_cost_2080` (K=1 correctly
 /// specified circle, ordered Beta–Bernoulli gates seeded at logit 6). With the gate prior
-/// integrated over the logit without its Jacobian, pool job 532798 at 1c456287c read this
-/// root refused on four gate-logit modes, and job 603989 at 9c266da56 read its smallest
-/// retained exact-A curvature at 14× its floor. Lane-only job 607907 with the Jacobian read
+/// integrated over the logit without its Jacobian, one run at 1c456287c read this
+/// root refused on four gate-logit modes, and one run at 9c266da56 read its smallest
+/// retained exact-A curvature at 14× its floor. One run with the Jacobian read
 /// the root priced finite (820.7168453207069), every logit below |ℓ/τ| = 5, and the
 /// smallest retained curvature at 5.6e5× its floor.
 ///
@@ -3197,9 +3197,9 @@ fn value_lane_prices_at_shared_fixed_point_2228() {
     // a converged root, and a converged root does not move when the drive continues
     // from it with twice the budget. Doubling the budget on a FRESH clone asks a
     // different question — whether two trajectories land in one basin — and this
-    // fixture's inner problem is not convex. Pool job 633684 at `eff77dea3`
-    // (`zz_measure_value_lane_root_continuation_2228`,
-    // `/data/pool/sae2228/g8.cont.633684.txt`) read the imi = 16 root
+    // fixture's inner problem is not convex. One run at `eff77dea3`
+    // (`zz_measure_value_lane_root_continuation_2228`) read
+    // the imi = 16 root
     // at V=1.8379915453902222e3, recurring bit-for-bit when driven again at 16 and when
     // continued at 32 (undamped ‖Δ‖ = 4.09e-6 at acceptance), while a fresh imi = 32
     // clone reached another basin at V=1.8367263434677006e3, 1.167 lower in loss.
@@ -3246,7 +3246,7 @@ fn value_lane_prices_at_shared_fixed_point_2228() {
     };
     // Premise, restated (#2228). This pin used to rest on the coarse budget being
     // inadequate here: a value off the full-budget root by more than the certification
-    // bound, or a typed refusal. Pool job 1110184 at `ebc458ca11` read neither form, with
+    // bound, or a typed refusal. One run at `ebc458ca11` read neither form, with
     // and without root pricing: the coarse budget (64 inner iterations, limit-boundary
     // certificate) and the full budget (80, stall-branch KKT) accept the SAME stalled
     // state, ‖g‖ = 5.253425e-5 against tol 2.599377e-4, and price it to the bit. What

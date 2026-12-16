@@ -221,8 +221,8 @@ mod tests {
     /// lifts back as `σ ⊙ x̂ + μ`, while certify receives the raw target. This builds that object
     /// without the native entry: the fixture converges through the native outer objective, an exact
     /// binary frame is installed on the converged term, and the raw target is `σ ⊙ Z + μ`. Auditing
-    /// the fit-frame decoders against the raw target refused a converged fit (lane probe g4, job
-    /// 1139818: NonStationary against raw Z, Certified against (Z − μ)/σ). The certified term must
+    /// the fit-frame decoders against the raw target refused a converged fit (NonStationary
+    /// against raw Z, Certified against (Z − μ)/σ). The certified term must
     /// come back carrying the frame bit for bit, or its later reconstructions would not lift.
     #[test]
     fn framed_converged_state_certifies_against_its_raw_target_2822() {

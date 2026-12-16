@@ -5,7 +5,7 @@
 //! a time, starting from the current atoms. The rows enter only through `Σ c xᵀ`: the
 //! descent keeps what the atoms rebuild of each row, never the row.
 
-use super::{CONTIGUOUS, EMPTY};
+use super::{CONTIGUOUS, EMPTY, wide};
 use gam_runtime::resource::process_memory_availability;
 use ndarray::{Array2, ArrayView2, Axis};
 use pulp::Arch;
@@ -70,11 +70,12 @@ pub(super) fn correlate(
                 for (r, mut sums) in sums.outer_iter_mut().enumerate() {
                     let code = f64::from(codes[[slot / active, slot % active * b + r]]);
                     let sums = sums.as_slice_mut().expect(CONTIGUOUS);
-                    arch.dispatch(|| {
+                    wide!(
+                        arch,
                         for (sum, &value) in sums.iter_mut().zip(row) {
                             *sum += code * f64::from(value);
                         }
-                    });
+                    );
                 }
             }
         });
@@ -128,7 +129,8 @@ impl ByAtom {
 }
 
 /// Replace `atoms` by atoms with a lower loss at these codes. Sweeps stop once one
-/// lowers the loss by no more than `enough`. An atom without a code is not touched.
+/// lowers the loss by no more than `enough`, or by no more than storing the atoms in
+/// single precision changes it. An atom without a code is not touched.
 pub(super) fn update(
     atoms: &mut Array2<f32>,
     support: ArrayView2<'_, u32>,
@@ -166,7 +168,7 @@ pub(super) fn update(
                     .map(|sums| lane(size, |c| sums[first + c]))
                     .collect();
                 let enough = enough * size as f64 / width as f64;
-                arch.dispatch(|| descend(&mut part, &cross, &codes, rows, enough));
+                wide!(arch, descend(&mut part, &cross, &codes, rows, enough));
                 part
             })
             .collect();
@@ -187,9 +189,12 @@ fn lane(size: usize, value: impl Fn(usize) -> f64) -> Lane {
 #[inline(always)]
 fn descend(part: &mut [Lane], cross: &[Lane], codes: &ByAtom, rows: usize, enough: f64) {
     let mut rebuilt = vec![[0.0f64; COLUMNS]; rows];
+    let mut squares = 0.0;
     for (atom, value) in part.iter().enumerate() {
         add(&mut rebuilt, codes.atom(atom), value);
+        squares += codes.energies[atom] * value.iter().map(|v| v * v).sum::<f64>();
     }
+    let enough = enough.max((f64::from(f32::EPSILON) / 2.0).powi(2) * squares);
     loop {
         let mut gain = 0.0;
         for (atom, (value, given)) in part.iter_mut().zip(cross).enumerate() {
@@ -235,7 +240,8 @@ mod tests {
     use ndarray::s;
 
     /// `C D` must meet the rows at right angles to every code column, also in the last
-    /// group of columns, which is not full, and with slots that hold no block.
+    /// group of columns, which is not full, and with slots that hold no block. The
+    /// sweeps must end although no gain is called enough.
     #[test]
     fn the_update_solves_the_least_squares_problem() {
         let (rows, blocks, b, active, width) = (400, 12, 2, 3, COLUMNS + 3);
@@ -267,7 +273,7 @@ mod tests {
             codes.view(),
             &uses,
             &cross,
-            1.0e-12,
+            0.0,
         );
         let mut design = Array2::<f64>::zeros((rows, blocks * b));
         for ((row, slot), &block) in support.indexed_iter().filter(|(_, block)| **block != EMPTY) {

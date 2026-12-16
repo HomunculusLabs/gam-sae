@@ -494,8 +494,8 @@ fn gauge_orbit_descent_is_monotone_and_reports_the_decrease_it_made_2762() {
 /// `terminal_exact_newton_polish` saves the smallest-certificate state in
 /// `best_seen`, and that key is not the objective: the saved state can sit
 /// above the live excursion. The visit runs on a continuation path, and a
-/// restore there replayed a whole cycle on the p=2048, charts=8 curved-tier cell
-/// (perf2731 job 448182). The polish and the next round took the objective 0.28
+/// restore there replayed a whole cycle on the p=2048, charts=8 curved-tier cell.
+/// The polish and the next round took the objective 0.28
 /// below the best-certificate state, the visit restored that state, and the loop
 /// replayed the identical polish before refusing. Plant a material
 /// likelihood-flat displacement in the LIVE excursion and put the seed in

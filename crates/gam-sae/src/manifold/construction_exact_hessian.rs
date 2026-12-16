@@ -86,11 +86,11 @@ pub(crate) fn sae_exact_a_pencil_resolution(
 /// The price is continuous across the edge only at a full pin, `s = 1`, where the edge is
 /// `μ = 1` and `½·ln μ = 0`. A direction crossing a partial pin's edge `s < 1` moves
 /// `½log|A|` by `½·ln s`, and one crossing the bare floor by `½·ln √ε ≈ −9`: changes of
-/// stratum, which an outer search comparing values across them reads. Job 1163608 measured
+/// stratum, which an outer search comparing values across them reads. One run measured
 /// all three on the reduced lane (`a_band_edge_crossing_moves_the_value_by_the_log_of_its_edge_2933_f07`,
 /// jumps in `log|S|`): `1.221e-4 = ln(1 + step)` at `s = 1`, `−0.6930` against
 /// `ln 0.5 = −0.6931` at `s = 0.5`, and `−18.0217` against `ln √ε = −18.0218` at `s = 0`.
-/// Pool job 598561 (`sae_manifold_euclidean_k2_fit_terminates`) read the bare-floor step. At one ρ, two evaluations
+/// One run (`sae_manifold_euclidean_k2_fit_terminates`) read the bare-floor step. At one ρ, two evaluations
 /// whose loss differed by 1.8e-6 priced `½log|A|` at −3.630e3 (all 996 directions
 /// retained, the smallest at 1.457× its floor) and at +5.859e2 (480 in band, the largest
 /// at 0.614×), and the outer search's halvings compared values from both strata.
@@ -1291,7 +1291,7 @@ enum SparseLogitCurvature {
 /// (`q·p + q²·p + n_β·p + 2·q·n_β·p` doubles, allocated zeroed) and contracted
 /// it again on every probe. On #2731's `p = 2048, charts = 32` cell that buffer
 /// is ~24 MB per row, for each of 256 rows, for each of the 290 probes of one
-/// dense materialization; job 391502 read 700–827 ms per apply on one core.
+/// dense materialization; one run read 700–827 ms per apply on one core.
 ///
 /// Held per row: `q × q` and `q × n_β` doubles, the order of the `H_tβ` block
 /// the factor cache already holds for that row. Empty under a softmax gate, whose
@@ -2483,7 +2483,7 @@ impl SaeManifoldTerm {
     /// form per entry paid `k²` for each of `left × right` entries: on the high-p
     /// gauge-deflated K=1 circle at p = 512, a repeated eigenvalue run of ~1530 border
     /// directions against k = 1536 put every eu-stack sample after the operator build in
-    /// this form (pool job 614715). The image keeps the scalar form's per-row inner sum
+    /// this form. The image keeps the scalar form's per-row inner sum
     /// and the contraction keeps its row order and its skip of zero left rows, so every
     /// entry is bit-identical to the scalar form.
     fn dropped_curvature_border_forms(
@@ -5121,7 +5121,7 @@ impl SaeManifoldTerm {
             "joint",
             Some(saddle_directions),
         )?;
-        // #2267 — the priced rank stratum, once per evaluation. Trace job 578389 read
+        // #2267 — the priced rank stratum, once per evaluation. One run read
         // sae_manifold_euclidean_k2_terminates price its incumbent at −3.591e3 while trial
         // points 0.125, 0.0625 and 0.03125 away priced +5.468e2, +5.536e2 and +5.570e2,
         // and the inner objective moved continuously (−45.10, −38.46, −35.14 → −31.81).
@@ -5903,7 +5903,7 @@ impl SaeManifoldTerm {
         // Columns are written serially in probe order: `a` is bit-identical to the
         // one-probe-at-a-time loop, and the first failing probe's error is the one
         // returned. Probes run in batches of the pool width, so at most one batch of
-        // `dim`-length columns is held beside `a`. Job 391502 read 290 probes of
+        // `dim`-length columns is held beside `a`. One run read 290 probes of
         // 699–827 ms each per polish step at `p = 2048, charts = 32`, on one core.
         use rayon::prelude::*;
         let pool_threads = rayon::current_num_threads().max(1);
@@ -5953,7 +5953,7 @@ impl SaeManifoldTerm {
         // of `ΔC` computed here and folded into `ΔC·e_j` exactly as
         // `apply_exact_hessian_minus_b_prepared` folds it, so the column is
         // bit-identical, and the leg column is kept: `E_ββ` is its negation, so the
-        // gap border needs no second pass of `k` β-tier applies. Job 539190 read that
+        // gap border needs no second pass of `k` β-tier applies. One run read that
         // second pass at 11.109–13.432 s of each 32.00–40.34 s polish step
         // (`p = 2048, charts = 32, k = 288`).
         let projection = crate::frames::FrameProjection::new(self);
@@ -8350,8 +8350,8 @@ mod test_support {
     ///
     /// The #2509 pin below runs a softmax fixture and never reaches (3b). The
     /// applier carried (3b) from #2520 on while the assembler did not, so the arrow
-    /// exact-A system priced the majorizer `B` on every switched-on logit: in job
-    /// 580711 the central difference of the assembled row block in
+    /// exact-A system priced the majorizer `B` on every switched-on logit: in one run
+    /// the central difference of the assembled row block in
     /// `log_lambda_sparse` read `0` on each switched-on logit, where the remainder
     /// is `−2.74e-2` or `−3.19e-2`. The straddling fixture switches a logit on in
     /// every row, so the remainder is live on every row. The positive control
@@ -8487,7 +8487,7 @@ mod test_support {
         // the production `FROZEN_INNER_STATE` freeze lane: the criterion's own
         // refresh and freeze-lane converge, without the criterion's ½log|A|
         // pricing. The pinned state is not a KKT point and its exact A is
-        // indefinite, so that pricing refuses (census job 532879 read
+        // indefinite, so that pricing refuses (one run read
         // `IndefiniteObservedInformation { block: "joint" }` here). That verdict is
         // about the Laplace normaliser, not about the parity pinned below.
         let (term0, target, rho) =
@@ -8713,10 +8713,10 @@ mod tests_route_forced_classification_2673 {
     /// routes, not the predicate". #2828 item 2 is about a state that is IN the
     /// band, so this gate anchors on the #2330 Patch-D fixture's converged mode
     /// with its gates at the deflating temperature `τ = f^{-1/2}`, whose pencil
-    /// carries 19 in-band directions (job 1265484). The deeper rung `τ = 1/f`,
+    /// carries 19 in-band directions. The deeper rung `τ = 1/f`,
     /// tried only when that one has none, is the less informative state: it puts
     /// every gate direction `f²` deep in the band, a null to rounding, where two
-    /// solves compare 0/0 relative to themselves (job 1266736). The band
+    /// solves compare 0/0 relative to themselves. The band
     /// membership is ASSERTED, so the gate cannot quietly become the
     /// far-from-the-boundary one it replaces.
     ///
@@ -8742,12 +8742,12 @@ mod tests_route_forced_classification_2673 {
         // The in-band directions are saturated gate directions, which production's evidence
         // factor pins. At the fixture's historical gate temperature 0.7 the gate-logit Jacobian
         // (19ce8785f3) gives the gates an interior mode, so no row deflates and the band is
-        // empty (min |μ|/floor 1.3e7, job 1265484). Every logit-slot curvature carries τ⁻², so
+        // empty (min |μ|/floor 1.3e7). Every logit-slot curvature carries τ⁻², so
         // the gates go on the deflating temperature ladder the #2080 anchors use (ee6d82a554),
-        // job 1265484 found 19 in-band directions at τ = f^{-1/2} and 20 at τ = 1/f. This gate
+        // one run found 19 in-band directions at τ = f^{-1/2} and 20 at τ = 1/f. This gate
         // aims at the band's EDGE, so the rung that puts a logit eigenvalue at the band's own
         // scale, f^{-1/2}, comes first. At 1/f every gate direction sits f² deep, a null to
-        // rounding (μ = -9.8e-17 against the floor 1.5e-8, job 1266736), where the solves'
+        // rounding (μ = -9.8e-17 against the floor 1.5e-8), where the solves'
         // null-only comparison has no scale.
         let (term, target, rho, system, cache, geometry) = deflating_gate_temperatures()
             .into_iter()
@@ -8921,7 +8921,7 @@ mod tests_route_forced_classification_2673 {
             // adjoint lives at, `‖rhs‖_Φ⁻¹ / μ_min` over the retained directions, as well as the
             // solutions' own. A right-hand side inside the band has pseudoinverse zero, so each
             // route returns its own rounding there: the dense solve 5.4e-10, at its own
-            // Φ-orthonormality floor of 5.9e-10, and the Krylov solve 1.4e-9 (job 1276139). A
+            // Φ-orthonormality floor of 5.9e-10, and the Krylov solve 1.4e-9. A
             // comparison relative to those alone is 0/0. A route that kept a band direction would
             // differ by that direction's `1/μ`, about 2e8 here, in the same norm.
             let metric_norm = |x: &Array1<f64>| -> f64 {
