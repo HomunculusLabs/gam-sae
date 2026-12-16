@@ -92,27 +92,29 @@ pub fn fit(rows: &impl Rows, config: &DictionaryConfig) -> Result<DictionaryFit,
     config.check(rows.len(), rows.width())?;
     let (mean, total) = moments(rows)?;
     let b = config.block_size;
-    let mut state = State::new(
-        rows,
-        mean,
-        config.blocks * b,
-        config.active * b,
-        config.seed,
-    );
-    state.settle(rows, config.tolerance)?;
-    loop {
-        let target = (1.0 - config.tolerance) * state.error;
-        let mut trial = state.clone();
-        if !trial.exchange(rows) || !trial.reaches(target, rows, config.tolerance)? {
-            state.passes = trial.passes;
-            break;
-        }
-        state = trial;
+    let active = config.active * b;
+    let mut state = State::new(rows, mean, config.blocks * b, b, config.seed);
+    state.improve(rows, config.tolerance)?;
+    while state.dictionary.active < active {
+        state.widen(active.min(2 * state.dictionary.active));
+        state.improve(rows, config.tolerance)?;
     }
     if b > 1 {
         state.group(rows, b);
+        state.settle(rows, config.tolerance)?;
+        loop {
+            let mut trial = state.clone();
+            trial.ungroup(rows);
+            trial.improve(rows, config.tolerance)?;
+            trial.group(rows, b);
+            trial.settle(rows, config.tolerance)?;
+            if trial.error >= (1.0 - config.tolerance) * state.error {
+                state.passes = trial.passes;
+                break;
+            }
+            state = trial;
+        }
     }
-    state.settle(rows, config.tolerance)?;
     Ok(DictionaryFit {
         error: state.error,
         dictionary: state.dictionary,
@@ -223,6 +225,20 @@ impl State {
         Ok(())
     }
 
+    /// Settle, and exchange single atoms for as long as that lowers the error.
+    fn improve(&mut self, rows: &impl Rows, tolerance: f64) -> Result<(), String> {
+        self.settle(rows, tolerance)?;
+        loop {
+            let target = (1.0 - tolerance) * self.error;
+            let mut trial = self.clone();
+            if !trial.exchange(rows) || !trial.reaches(target, rows, tolerance)? {
+                self.passes = trial.passes;
+                return Ok(());
+            }
+            *self = trial;
+        }
+    }
+
     /// Take turns until the error is below `target`, or until it is clear that it will
     /// not get there: gains that go on to fall as they just did have a finite sum.
     fn reaches(&mut self, target: f64, rows: &impl Rows, tolerance: f64) -> Result<bool, String> {
@@ -253,6 +269,30 @@ impl State {
         self.codes = Codes::empty(rows.len(), self.dictionary.active, b);
         self.margins = vec![0.0; atoms / b];
         self.fill(rows);
+    }
+
+    /// Let a row use up to `active` blocks. What it uses now stays.
+    fn widen(&mut self, active: usize) {
+        let (rows, used) = self.codes.support.dim();
+        let b = self.dictionary.block_size;
+        let mut codes = Codes::empty(rows, active, b);
+        let (mut support, mut values) = (codes.support.view_mut(), codes.values.view_mut());
+        support
+            .slice_mut(s![.., ..used])
+            .assign(&self.codes.support);
+        values
+            .slice_mut(s![.., ..used * b])
+            .assign(&self.codes.values);
+        self.codes = codes;
+        self.dictionary.active = active;
+    }
+
+    /// Let every atom stand for itself again.
+    fn ungroup(&mut self, rows: &impl Rows) {
+        self.dictionary.active *= self.dictionary.block_size;
+        self.dictionary.block_size = 1;
+        self.codes = Codes::empty(rows.len(), self.dictionary.active, 1);
+        self.margins = vec![0.0; self.dictionary.atoms.nrows()];
     }
 
     /// Give up single atoms that the runner-up could almost replace for directions that

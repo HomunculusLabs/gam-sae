@@ -17,12 +17,19 @@
 //! 3. give a block that no row uses to rows that are explained badly.
 //!
 //! A turn cannot raise the error, but turns alone get stuck: two atoms share a feature
-//! while another has none, or a block holds halves of two features. So the fit starts
-//! with single atoms. Once a turn no longer lowers the error by more than the stated
-//! share, it exchanges atoms that others could almost replace for directions that would
-//! explain more, as long as the error then falls below what it was. Last, it makes
-//! blocks of atoms that the same rows use, and takes turns with these. Making blocks is
-//! the one step that can raise the error, since a row must then use whole blocks.
+//! while another has none, or a block holds halves of two features. A row that may use
+//! more blocks than it holds features hides this, because its spare blocks repair what
+//! the wrong ones miss. So the fit takes three detours:
+//!
+//! - It starts with single atoms, and lets a row use one block's worth of them, then
+//!   twice as many, up to what is allowed.
+//! - Once a turn no longer lowers the error by more than the stated share, it exchanges
+//!   atoms that others could almost replace for directions that would explain more, as
+//!   long as the error then falls below what it was.
+//! - Then it makes blocks of atoms that the same rows use, and takes turns with these.
+//!   A wrong block shows as soon as its atoms are free again, so the fit takes the
+//!   blocks apart, exchanges atoms and makes new blocks, for as long as the error of
+//!   the blocks falls.
 
 mod decoder;
 mod fit;
