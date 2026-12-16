@@ -1,40 +1,43 @@
-# Overcomplete manifold dictionary on a modern LLM (issue #2502)
+# A block dictionary on a language model
 
-One substrate, one engine, all seven closing criteria off a single set of fits.
+Do more atoms than dimensions explain a language model's residual stream better, and does
+the model still work on the reconstruction? The dictionaries are fitted by
+`crates/gam-sae/examples/issue_2502_overcomplete_llm.rs`; the scripts here run the model,
+count, and draw.
 
-**The engine is Rust.** `crates/gam-sae/examples/issue_2502_overcomplete_llm.rs`
-does the centring, the alternating block-TopK fit
-(`gam_sae::sparse_dict::BlockSparseStreamState`), the held-out transform, the
-reconstruction, the explained variance, the usage census and the rate
-accounting. The Python here only moves bytes: `transformers` forward passes
-(SPEC's explicit PyTorch exception), `matplotlib`, and token lookups.
+**These results are not a success yet.** No dictionary below met its stopping rule: every
+fit except PCA ran to its epoch cap. A published sparse autoencoder of the same size does
+much better on the same rows.
 
-## Pipeline
+Qwen3.5-2B-Base, layer 12, 2,048 dimensions, 50 active numbers per token, held-out articles.
+"Least squares" solves the active coefficients again for the chosen atoms. The last column is
+the rise of the model's loss when it sees the reconstruction, in nats per token, from 2.578.
 
-| stage | command |
-|---|---|
-| harvest | `harvest_residual_stream.py --model M [--trust-remote-code] --layer L --train-rows 300000 --eval-rows 100000 --out-dir $A` |
-| fit (per arm) | `issue_2502_overcomplete_llm --train $A/train.npy --eval $A/eval.npy --out $F/<arm> --arm <arm> --atoms K --block-size b --block-topk k --gpu required` |
-| causal judge | `splice_eval.py --acts-dir $A --arm over=$F/over/eval_recon.f32 ... --out splice.json` |
-| interpretation | `interpret_atoms.py --fit-dir $F/over --acts-dir $A --topk k --block-size b --n-blocks G --out interp.json` |
-| steering | `steer.py --fit-dir $F/over --acts-dir $A --atoms K --topk k --block-size b --out steer.json` |
-| figures | `figures.py --fit-dir $F/over --acts-dir $A --arms-json arms.json ... --out-dir results` |
+| Dictionary | Atoms | Converged | Explained variance | With least squares | Loss rise |
+| --- | --- | --- | --- | --- | --- |
+| Pairs, overcomplete | 32,768 | no | 0.332 | 0.540 | 2.41, least squares 1.17 |
+| Single atoms, overcomplete | 32,768 | no | 0.252 | 0.493 | 3.01 |
+| Pairs, as many atoms as dimensions | 2,048 | no | 0.182 | 0.414 | 3.50 |
+| PCA | 50 | yes | 0.383 | | 2.16 |
+| [Published TopK autoencoder](https://huggingface.co/Qwen/SAE-Res-Qwen3.5-2B-Base-W32K-L0_50) | 32,768 | | 0.700 | 0.714 | 0.25, least squares 0.21 |
 
-## The four arms, all from the same engine
+Replacing the activations by themselves raises the loss by 0.0002. `results/` holds these
+numbers, those of a smaller run on Qwen3.5-4B-Base, and the figures. The figures show the
+unconverged overcomplete pairs.
 
-At matched **active scalars per token** `m = k·b`:
+## Run it
 
-| arm | `--atoms` | `--block-size` | `--block-topk` | what it is |
-|---|---|---|---|---|
-| `over` | 8192 | 2 | m/2 | the overcomplete block dictionary, `K/p = 3.2` |
-| `crit` | 2560 | 2 | m/2 | critically complete, `K/p = 1.0` |
-| `flat` | 8192 | 1 | m | the standard flat TopK dictionary form |
-| `pca` | m | m | 1 | with one block the model is `x̂ = γ (x D₁ᵀ) D₁` over a single Stiefel frame, whose minimiser is the top-`m` principal subspace — PCA, from the same loop, with zero selection bits |
+Needs a GPU, `transformers`, `datasets` and `matplotlib`. `$A` holds activations, `$F` fits.
 
-## Split contract
+| Step | Command |
+| --- | --- |
+| Activations | `harvest_residual_stream.py --model M --layer L --out-dir $A` |
+| Fit | `issue_2502_overcomplete_llm --train $A/train.npy --eval $A/eval.npy --out $F/pairs --arm pairs --atoms K --block-size 2 --block-topk k` |
+| PCA, published and trained autoencoders | `pca_reference.py`, `qwen_sae_eval.py`, `topk_sae_baseline.py` |
+| Loss on the reconstruction | `splice_eval.py --acts-dir $A --arm pairs=$F/pairs/eval_recon.f32 --out splice.json` |
+| What the blocks respond to | `interpret_atoms.py --fit-dir $F/pairs --acts-dir $A --topk k --block-size 2 --n-blocks G --out interp.json` |
+| What the blocks do | `steer.py --fit-dir $F/pairs --acts-dir $A --atoms K --topk k --block-size 2 --out steer.json` |
+| Figures | `figures.py --fit-dir $F/pairs --acts-dir $A --topk k --block-size 2 --atoms K --out-dir results` |
 
-Held-out rows come from **articles** disjoint from the training articles:
-wikitext-103-raw-v1 rows are grouped into articles by the single-equals heading
-(`= Title =`; `= = Section = =` and deeper belong to the article above them), and
-each article is assigned by `md5(str(article_index))[:8]/2^32 < eval_doc_frac`.
-`meta.json` records `articles_in_both`, which must be 0.
+Held-out rows come from WikiText articles that no training row comes from. `meta.json`
+records the count of shared articles, which must be 0.
