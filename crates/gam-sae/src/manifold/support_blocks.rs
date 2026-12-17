@@ -9,9 +9,6 @@
 //! has nothing along the atom's directions, and [`emptiest`] looks for the directions in which
 //! the most rows have next to nothing. Which rows use a block at all is read from the lengths of
 //! their codes in it ([`users`]).
-//!
-//! Where every row may use every atom, there may be no such rows. Atoms that do not depend on each
-//! other can then still be told apart by their fourth moments ([`independent`]).
 
 use crate::dictionary::{self, DictionaryConfig, DictionaryFit, EMPTY};
 use faer::Side;
@@ -162,136 +159,19 @@ fn learn(rows: &Array2<f64>, config: &DictionaryConfig) -> Result<DictionaryFit,
 /// which these leave no room is zero, and the dictionary starts it from rows.
 fn first_blocks(rows: &Array2<f64>, config: &DictionaryConfig) -> Result<Array2<f32>, String> {
     let (blocks, b) = (config.blocks, config.block_size);
-    let white = whiten(rows, blocks * b)?;
-    let mut codes = Vec::with_capacity(blocks);
-    let mut left = white.clone();
-    while codes.len() < blocks && left.ncols() >= b {
-        let seed = splitmix64_hash(config.seed ^ splitmix64_hash(!(codes.len() as u64)));
-        let directions = emptiest(&left, b, config.tolerance, seed)?;
-        codes.push(left.dot(&directions));
-        let (_, axes) = eigen(&directions.dot(&directions.t()))?;
-        left = left.dot(&axes.slice(s![.., ..left.ncols() - b]));
-    }
-    if config.active == blocks && codes.len() == blocks {
-        let apart = independent(&white, b, config.tolerance);
-        let tell = |codes: &[Array2<f64>]| codes.iter().map(telling).sum::<f64>();
-        if tell(&apart) > tell(&codes) {
-            codes = apart;
-        }
-    }
     let mut atoms = Array2::<f32>::zeros((blocks * b, rows.ncols()));
-    for (mut block, codes) in atoms.axis_chunks_iter_mut(Axis(0), b).zip(&codes) {
-        block.assign(&image(rows, codes)?);
+    let mut white = whiten(rows, blocks * b)?;
+    for (index, mut block) in atoms.axis_chunks_iter_mut(Axis(0), b).enumerate() {
+        if white.ncols() < b {
+            break;
+        }
+        let seed = splitmix64_hash(config.seed ^ splitmix64_hash(!(index as u64)));
+        let directions = emptiest(&white, b, config.tolerance, seed)?;
+        block.assign(&image(rows, &white.dot(&directions))?);
+        let (_, axes) = eigen(&directions.dot(&directions.t()))?;
+        white = white.dot(&axes.slice(s![.., ..white.ncols() - b]));
     }
     Ok(atoms)
-}
-
-/// How much likelier the lengths of `codes` are if their squares follow the gamma law that suits
-/// them best, rather than the one of normal codes. Codes that keep their length, as on a circle,
-/// gain by this, and so do codes that are next to nothing in many rows.
-fn telling(codes: &Array2<f64>) -> f64 {
-    let (n, normal) = (codes.nrows() as f64, 0.5 * codes.ncols() as f64);
-    let sizes = codes.map_axis(Axis(1), |code| code.dot(&code));
-    let mean = sizes.sum() / n;
-    if !(mean > 0.0) {
-        return 0.0;
-    }
-    let logs = sizes.mapv(|size| size.max(f64::EPSILON * mean).ln()).sum() / n;
-    let spread = (mean.ln() - logs).max(f64::EPSILON.sqrt());
-    // The likeliest shape, to a hundredth or two. The likelihood is flat there.
-    let shape = (3.0 - spread + ((spread - 3.0).powi(2) + 24.0 * spread).sqrt()) / (12.0 * spread);
-    let height = |shape: f64| shape * shape.ln() - shape - libm::lgamma(shape);
-    n * (height(shape) - height(normal) - (shape - normal) * spread)
-}
-
-/// The codes of whitened rows `x` in blocks of `width` directions that do not depend on each
-/// other, as far as fourth moments tell. There are none if the rows hold fewer numbers than the
-/// moments that are asked for.
-///
-/// Between independent parts of `x` the matrix `E[(xᵀMx) xxᵀ] − tr(M) I − 2M` is zero for every
-/// `M`. So two axes at a time are turned until these matrices are as close to diagonal together as
-/// they get (Cardoso and Souloumiac 1993). An axis then lies within one part, and those that still
-/// depend on each other most make up a block. A turn that gains less than the share `tolerance` is
-/// not taken: within a circle's plane none gains.
-fn independent(white: &Array2<f64>, width: usize, tolerance: f64) -> Vec<Array2<f64>> {
-    let (n, m) = white.dim();
-    if m * m * m * (m + 1) / 2 > n * m {
-        return Vec::new();
-    }
-    let mut moments = Vec::with_capacity(m * (m + 1) / 2);
-    for i in 0..m {
-        for j in i..m {
-            let weights = (&white.column(i) * &white.column(j)).insert_axis(Axis(1));
-            let mut own = (white * &weights).t().dot(white) / n as f64;
-            own[[i, j]] -= 1.0;
-            own[[j, i]] -= 1.0;
-            if i == j {
-                own.diag_mut().mapv_inplace(|value| value - 1.0);
-            } else {
-                // This one stands for `M = e_i e_jᵀ` and its transpose.
-                own *= std::f64::consts::SQRT_2;
-            }
-            moments.push(own);
-        }
-    }
-    let whole = moments.iter().flatten().map(|value| value * value).sum::<f64>();
-    let turn = |matrix: &mut Array2<f64>, i: usize, j: usize, (sin, cos): (f64, f64)| {
-        for mut line in matrix.outer_iter_mut() {
-            (line[i], line[j]) = (cos * line[i] + sin * line[j], cos * line[j] - sin * line[i]);
-        }
-    };
-    let mut codes = white.clone();
-    let mut turned = true;
-    while turned {
-        turned = false;
-        for i in 0..m {
-            for j in i + 1..m {
-                let (mut along, mut across) = (0.0_f64, 0.0_f64);
-                for own in &moments {
-                    let (apart, shared) = (own[[i, i]] - own[[j, j]], 2.0 * own[[i, j]]);
-                    along += apart * apart - shared * shared;
-                    across += 2.0 * apart * shared;
-                }
-                if !(along.hypot(across) - along > tolerance * whole) {
-                    continue;
-                }
-                turned = true;
-                let angle = (0.25 * across.atan2(along)).sin_cos();
-                for own in &mut moments {
-                    turn(own, i, j, angle);
-                    own.swap_axes(0, 1);
-                    turn(own, i, j, angle);
-                }
-                turn(&mut codes, i, j, angle);
-            }
-        }
-    }
-    let squares = codes.mapv(|value| value * value);
-    let ties = (fast_ata(&squares) / n as f64).mapv(|value| (value - 1.0).powi(2));
-    let mut left = (0..m).collect::<Vec<_>>();
-    let mut blocks = Vec::with_capacity(m / width);
-    while left.len() >= width {
-        // The axis with the strongest tie to another one, and then those most tied to the block.
-        let strongest = |own: &[usize], left: &[usize]| {
-            let tie = |axis: usize| {
-                let others = left.iter().filter(|&&other| other != axis);
-                if own.is_empty() {
-                    others.map(|&other| ties[[axis, other]]).fold(0.0, f64::max)
-                } else {
-                    own.iter().map(|&other| ties[[axis, other]]).sum::<f64>()
-                }
-            };
-            (0..left.len()).max_by(|&a, &b| tie(left[a]).total_cmp(&tie(left[b])))
-        };
-        let mut own = Vec::with_capacity(width);
-        while own.len() < width
-            && let Some(next) = strongest(&own, &left)
-        {
-            own.push(left.swap_remove(next));
-        }
-        blocks.push(codes.select(Axis(1), &own));
-    }
-    blocks
 }
 
 /// The `width` orthonormal directions `W` of whitened rows `x` in which the most rows have next
@@ -560,33 +440,6 @@ mod tests {
             let rows = circles(&mut random, 24, 2, &held);
             let routes = route(rows.view(), 2, 2, 2, seed).expect("routes");
             check(&format!("seed {seed}"), &routes, 2, &held, 0.02);
-        }
-    }
-
-    /// Every row holds every circle, so no row does without a plane, and the covariance says
-    /// nothing about which directions belong together. On the right plane all codes are as long.
-    #[test]
-    fn circles_that_every_row_holds_get_an_atom_each() {
-        for (n, count) in [(100, 2), (300, 3), (600, 4)] {
-            for seed in 0..5 {
-                let mut random = Uniform(seed);
-                let held = vec![(0..count).collect::<Vec<_>>(); n];
-                let rows = circles(&mut random, 24, count, &held);
-                let routes = route(rows.view(), count, 2, count, seed).expect("routes");
-                for (atom, codes) in routes.codes.iter().enumerate() {
-                    let sizes = codes.chunks(2).map(|code| code[0] * code[0] + code[1] * code[1]);
-                    let sizes = sizes.collect::<Vec<_>>();
-                    let mean = sizes.iter().sum::<f64>() / sizes.len() as f64;
-                    let apart = sizes.iter().map(|size| (size / mean - 1.0).abs());
-                    let apart = apart.fold(0.0_f64, f64::max);
-                    assert!(
-                        sizes.len() == n && apart < 0.6,
-                        "{count} circles, seed {seed}: atom {atom} has {} of {n} rows, and squared \
-                         lengths up to {apart:.3} off their mean",
-                        sizes.len(),
-                    );
-                }
-            }
         }
     }
 

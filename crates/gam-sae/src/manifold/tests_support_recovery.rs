@@ -526,8 +526,8 @@ fn support_term_recovers_more_circles_than_columns() {
 
 /// Two parabolas in every row. The fit does not change when an atom's coordinates shrink by `b`,
 /// its slope grows by `b` and its bend by `b²`, and the coordinates' prior falls. A penalty on the
-/// slope sets a best scale, which every start must reach. So does the penalty on the bend alone,
-/// if the data bend. If they are straight, nothing does. What the solve then returns is printed.
+/// slope sets a best scale, which every start must reach. Without it nothing does, even if the data
+/// bend: to give the bend up costs less than to pay for it. What the solve then returns is printed.
 /// There is no noise, as it would bend straight data by chance.
 #[test]
 fn support_solve_with_and_without_a_penalty_on_the_slope() {
@@ -595,14 +595,15 @@ fn support_solve_with_and_without_a_penalty_on_the_slope() {
     };
     let mut cases = Cases::default();
     for scale in [1.0, 0.1, 10.0] {
-        eprintln!(
-            "RECOVERY slope without a penalty, straight data, start scale {scale}: {}",
-            solve(0.0, 0.0, scale).map_or_else(|error| format!("refused: {error}"), show),
-        );
+        for (name, bend) in [("straight", 0.0), ("curved", 0.5)] {
+            eprintln!(
+                "RECOVERY slope without a penalty, {name} data, start scale {scale}: {}",
+                solve(0.0, bend, scale).map_or_else(|error| format!("refused: {error}"), show),
+            );
+        }
         for (name, slope_penalty, bend) in [
             ("slope with a penalty, straight data", 3.0, 0.0),
             ("slope with a penalty, curved data", 3.0, 0.5),
-            ("slope without a penalty, curved data", 0.0, 0.5),
         ] {
             cases.check(
                 &format!("{name}, start scale {scale}"),

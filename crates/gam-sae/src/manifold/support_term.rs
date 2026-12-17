@@ -292,9 +292,13 @@ impl SaeSupportSparseTerm {
     /// resolution is `√cells · EPSILON · |f|`. Installing a state that a smaller
     /// "decrease" bought is motion the loop manufactures and then refuses to
     /// certify.
-    fn objective_descent_resolution(&self, objective: f64) -> f64 {
+    ///
+    /// A residual is a difference and carries the rounding of the target, however small it is
+    /// itself. For a fit that is all but perfect this is most of it.
+    fn objective_descent_resolution(&self, objective: f64, target: ArrayView2<'_, f64>) -> f64 {
         let cells = (self.n_obs() * self.output_dim()).max(1) as f64;
-        cells.sqrt() * f64::EPSILON * objective.abs()
+        let size = target.iter().map(|value| value * value).sum::<f64>().sqrt();
+        f64::EPSILON * (cells.sqrt() * objective.abs() + (2.0 * objective.abs()).sqrt() * size)
     }
 
     /// The relative tolerance the support fixed point certifies to, derived from the

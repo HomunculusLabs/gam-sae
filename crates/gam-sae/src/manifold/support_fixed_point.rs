@@ -4,14 +4,13 @@
 //! One round solves for the decoders given the coordinates, for the coordinates given the
 //! decoders, and then takes one Newton step on both together with the exact Hessian. The first
 //! two are cheap but cannot move along a direction that couples the two, so on their own they
-//! crawl. The step is damped only by curvature its last model turned out to lack. At a minimum
-//! the rows may exchange atoms, and the solve goes on if one does.
+//! crawl. The step goes no further than the model was last found to describe the objective. At a
+//! minimum the rows may exchange atoms, and the solve goes on if one does.
 //!
 //! Where the data far outweigh priors and penalties, the fit walks along the floor of a valley
 //! that hardly curves against its walls. Turning a closed curve is one such walk. It changes only
 //! the priors on its angles, so the best turn is known. The others bend, and a straight step ends
-//! on a wall. The solve then first falls back to the floor, or it would take the wall for a reason
-//! to go slowly.
+//! on a wall. So every step falls back to the floor before it is judged.
 
 use super::exact_arrow::{ExactHessian, FallingDirection, is_held, least_shift};
 use super::linearized::Modes;
@@ -65,12 +64,10 @@ struct State {
 
 /// What one round learned for the next.
 struct Damping {
-    /// The curvature the last model lacked.
-    lacking: f64,
-    /// The last shift that made a Hessian curve up which did not by itself.
-    enough: f64,
-    /// The decrease that the last step promised.
-    promised: f64,
+    /// How far, in the metric of the Hessian, its model was last found to describe the objective.
+    radius: f64,
+    /// The shift that kept the last step within the radius.
+    shift: f64,
     /// The longest coordinate or decoder move of the last step whose decrease was too small to
     /// measure.
     unmeasured: f64,
@@ -82,8 +79,7 @@ impl SaeSupportSparseTerm {
     /// promises a decrease the objective can show. So the report's step bounds what is left.
     ///
     /// The loop ends: every round lowers the objective by more than its rounding, or halves the
-    /// last step. Along directions that rounding cannot tell from symmetries, what is left may be
-    /// worth `tolerance` of the objective.
+    /// last step.
     pub fn solve_fixed_point(
         &mut self,
         target: ArrayView2<'_, f64>,
@@ -104,9 +100,8 @@ impl SaeSupportSparseTerm {
             tolerance,
         };
         let mut damping = Damping {
-            lacking: 0.0,
-            enough: 0.0,
-            promised: f64::INFINITY,
+            radius: f64::INFINITY,
+            shift: 0.0,
             unmeasured: f64::INFINITY,
         };
         let mut iterations = 0;
@@ -121,7 +116,7 @@ impl SaeSupportSparseTerm {
                 continue;
             };
             let places = self.places(ard_precisions)?;
-            let resolution = self.objective_descent_resolution(objective);
+            let resolution = self.objective_descent_resolution(objective, problem.target);
             if self.improve_supports(&places, &problem, resolution)? {
                 damping.unmeasured = f64::INFINITY;
                 continue;
@@ -260,7 +255,7 @@ impl SaeSupportSparseTerm {
             });
             turns.push(axes.collect::<Vec<_>>());
         }
-        let resolution = self.objective_descent_resolution(objective);
+        let resolution = self.objective_descent_resolution(objective, problem.target);
         if !(promised > resolution) {
             return Ok(objective);
         }
@@ -272,7 +267,7 @@ impl SaeSupportSparseTerm {
                 .collect(),
             beta: Array1::zeros(state.decoders.iter().map(|decoder| decoder.len()).sum::<usize>()),
         };
-        let reached = self.try_step(problem, &state, &step, objective, promised, false);
+        let reached = self.try_step(problem, &state, &step);
         if objective - reached > resolution {
             return Ok(reached);
         }
@@ -288,7 +283,7 @@ impl SaeSupportSparseTerm {
         objective: f64,
         damping: &mut Damping,
     ) -> Result<Option<SaeSupportNewtonDisplacement>, String> {
-        let resolution = self.objective_descent_resolution(objective);
+        let resolution = self.objective_descent_resolution(objective, problem.target);
         let at = self.linearize(
             problem.target,
             problem.lambda_smooth,
@@ -298,57 +293,33 @@ impl SaeSupportSparseTerm {
         let hessian = ExactHessian::new(&at, is_held(gradient.beta.len()))?;
         let state = self.state();
 
-        let finest = hessian.finest_shift();
-        let mut wanted = damping.lacking.max(finest);
-        let mut growth = 2.0;
-        let mut undamped = false;
         loop {
-            undamped |= wanted == finest;
-            let (shift, factor) = hessian.damp(wanted, 0.5 * damping.enough)?;
-            if shift > wanted {
-                damping.enough = shift;
-            } else if wanted == finest {
-                damping.enough = 0.0;
-            }
-            let step = factor.shifted_solve(&gradient)?;
-            let (slope, bend) =
-                (sae_inner(&gradient, &step), sae_inner(&step, &hessian.apply(&step)));
-            let promised = slope - 0.5 * bend;
+            let step = hessian.step_within(&gradient, damping.radius, &mut damping.shift)?;
+            let length = hessian.metric_square(&step).sqrt();
+            let promised =
+                sae_inner(&gradient, &step) - 0.5 * sae_inner(&step, &hessian.apply(&step));
             if !promised.is_finite() {
                 return Err("the Newton step of the support term is not finite".to_string());
             }
-            // Without damping a step takes the slope along it away, unless it lies along directions
-            // that rounding cannot tell from symmetries. The fit may have no best place there.
-            let blind = shift == finest && bend < 0.5 * slope;
-            let enough = if blind { problem.tolerance * objective.abs() } else { 0.0 };
-            if promised > resolution.max(enough) {
-                // Every Newton step that converges promises less than a quarter of the last.
-                let creeps = promised > 0.25 * damping.promised;
-                let reached = self.try_step(problem, &state, &step, objective, promised, creeps);
-                log::debug!(
-                    "support Newton step: shift {shift:.2e}, length {:.3e}, promised \
-                     {promised:.3e}, reached {reached:.9e} from {objective:.9e}",
-                    largest(&step),
-                );
-                let fell = objective - reached;
-                let lacking = 2.0 * (promised - fell - resolution) / hessian.metric_square(&step);
-                if fell > resolution {
-                    *damping = Damping {
-                        lacking,
-                        promised,
-                        unmeasured: f64::INFINITY,
-                        ..*damping
-                    };
-                    return Ok(None);
-                }
-                wanted = (growth * shift).max(if lacking.is_finite() { lacking } else { 0.0 });
-                growth *= 2.0;
-            } else if undamped {
+            if promised <= resolution {
                 break;
-            } else {
-                // The damping may hide a decrease along a direction that barely curves.
-                wanted = finest;
-                growth = 2.0;
+            }
+            let reached = self.try_step(problem, &state, &step);
+            let fell = objective - reached;
+            log::debug!(
+                "support Newton step: shift {:.2e}, length {length:.3e}, promised {promised:.3e}, \
+                 reached {reached:.9e} from {objective:.9e}",
+                damping.shift,
+            );
+            // What is not a number is no decrease either.
+            if !(fell >= 0.25 * promised) {
+                damping.radius = 0.25 * length;
+            } else if fell > 0.75 * promised {
+                damping.radius = damping.radius.max(2.0 * length);
+            }
+            if fell > resolution {
+                damping.unmeasured = f64::INFINITY;
+                return Ok(None);
             }
         }
 
@@ -387,42 +358,24 @@ impl SaeSupportSparseTerm {
         }))
     }
 
-    /// The objective after `state − step`, which the step's model puts `promised` below
-    /// `objective`. Infinite where the step leaves nothing that can be evaluated.
+    /// The objective after `state − step`. Infinite where the step leaves nothing that can be
+    /// evaluated.
     ///
     /// A fit that moves along a valley needs decoders that follow the coordinates' new places, not
-    /// their tangent. In a curved valley the step ends on a wall, whose height would stand for a
-    /// curvature that the valley does not have, and damp every later step. So a step that `creeps`
-    /// or falls short of most of its promise falls back into the valley, while that makes up for
-    /// most of what is missing.
-    fn try_step(
-        &mut self,
-        problem: &Problem<'_>,
-        state: &State,
-        step: &SaeArrowVector,
-        objective: f64,
-        promised: f64,
-        creeps: bool,
-    ) -> f64 {
-        let resolution = self.objective_descent_resolution(objective);
+    /// their tangent. In a curved valley the step ends on a wall, whose height says nothing about
+    /// the floor. So it falls back to the floor, if that leads down.
+    fn try_step(&mut self, problem: &Problem<'_>, state: &State, step: &SaeArrowVector) -> f64 {
         let mut follow = || {
             self.move_from(state, step, -1.0)?;
             self.solve_decoders(problem)?;
-            let mut reached = self.objective(problem)?;
-            let missing = |reached: f64| reached - (objective - promised);
-            let mut returns = creeps || missing(reached) > 0.5 * promised;
-            while returns {
-                let before = self.state();
-                self.fall_back(problem)?;
-                let next = self.objective(problem)?;
-                let gained = reached - next;
-                if !(gained > resolution) {
-                    self.move_from(&before, step, 0.0)?;
-                    break;
-                }
-                reached = next;
-                returns = missing(reached) > 0.5 * promised && gained >= 0.5 * missing(reached);
+            let reached = self.objective(problem)?;
+            let before = self.state();
+            self.fall_back(problem)?;
+            let next = self.objective(problem)?;
+            if next < reached {
+                return Ok(next);
             }
+            self.move_from(&before, step, 0.0)?;
             Ok::<_, String>(reached)
         };
         follow().unwrap_or_else(|error| {
@@ -457,7 +410,7 @@ impl SaeSupportSparseTerm {
         falling: &FallingDirection,
         objective: f64,
     ) -> Result<bool, String> {
-        let resolution = self.objective_descent_resolution(objective);
+        let resolution = self.objective_descent_resolution(objective, problem.target);
         let mut radius = 1.0_f64;
         while 0.5 * falling.curvature.abs() * radius * radius > resolution {
             let mut best = (objective - resolution, 0.0);

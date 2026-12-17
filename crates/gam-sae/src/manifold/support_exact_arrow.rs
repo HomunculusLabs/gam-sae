@@ -188,6 +188,56 @@ impl<'a> ExactHessian<'a> {
         }))
     }
 
+    /// The step `(A + σM)⁻¹g` for the least shift `σ` that makes the Hessian curve up and keeps
+    /// the step within `radius`, in the metric `M`. A step of at least half that length is as good.
+    /// `shift` is where the search starts, and then the shift that was found.
+    pub(super) fn step_within(
+        &self,
+        gradient: &SaeArrowVector,
+        radius: f64,
+        shift: &mut f64,
+    ) -> Result<SaeArrowVector, String> {
+        let finest = self.finest_shift();
+        let (mut low, mut high) = (0.0_f64, f64::INFINITY);
+        let mut growth = 16.0;
+        *shift = shift.max(finest);
+        while shift.is_finite() {
+            let mut next = 0.0;
+            if let Some(factor) = self.factor(*shift)? {
+                let step = factor.shifted_solve(gradient)?;
+                let length = self.metric_square(&step).sqrt();
+                if length <= radius {
+                    high = *shift;
+                    let long = length >= 0.5 * radius || length == 0.0;
+                    if long || *shift <= finest || high <= 2.0 * low {
+                        return Ok(step);
+                    }
+                } else {
+                    low = *shift;
+                }
+                // The inverse of the length is almost linear in the shift.
+                let pull = SaeArrowVector {
+                    t: &self.metric.t * &step.t,
+                    beta: &self.metric.beta * &step.beta,
+                };
+                let bend = sae_inner(&pull, &factor.shifted_solve(&pull)?);
+                next = *shift + (length / (0.75 * radius) - 1.0) * length * length / bend;
+            } else {
+                low = *shift;
+            }
+            next = next.max(finest);
+            *shift = if next > low && next < high {
+                next
+            } else if high.is_finite() {
+                (low.max(finest) * high).sqrt()
+            } else {
+                growth *= growth;
+                low * growth.sqrt()
+            };
+        }
+        Err("no finite shift makes the exact Hessian curve up".to_string())
+    }
+
     fn whitener(&self, shift: f64) -> Result<Whitener, String> {
         let idle = Modes::of(&self.at.gram, self.at.rows.len())?.zero_directions();
         let extra = self.at.folded(&self.metric.beta).column(0).mapv(|value| shift * value);

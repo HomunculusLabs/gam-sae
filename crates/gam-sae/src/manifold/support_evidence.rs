@@ -375,12 +375,9 @@ impl SaeSupportSparseTerm {
             beta,
         };
         let hessian = ExactHessian::new(at, starts.is_empty())?;
-        // The fit follows even directions that hardly curve, so its response does too.
-        let (_, factor) = hessian.damp(hessian.finest_shift(), 0.0)?;
-        let adjoint = factor.solve(&state)?;
-        drop(factor);
-        let gradient = at.gradient();
         let (_, factor) = hessian.damp(least_shift(), 0.0)?;
+        let adjoint = factor.solve(&state)?;
+        let gradient = at.gradient();
         let left = factor.solve(&gradient)?;
         for (slope, (basis, _)) in penalties.iter_mut().zip(&at.atoms) {
             let own = outputs * basis.start..outputs * basis.end;
