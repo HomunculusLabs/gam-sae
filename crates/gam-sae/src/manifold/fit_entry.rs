@@ -1252,10 +1252,9 @@ mod vanished_stage_tests {
 ///   leak into `fitted` and every downstream diagnostic; the mask is an
 ///   internal split device, not a property of the returned fit, and is
 ///   cleared after the search on both paths now;
-/// - the fit copy harvested `set_atom_inner_fits` at the PRE-rebuild
-///   dispersion when the search changed the model, where #1097 wants the
-///   settled state; the snapshots are now harvested once, after the
-///   conditional joint-shape rebuild, at the final dispersion;
+/// - the fit copy harvested `set_atom_inner_fits` before the rebuild when the
+///   search changed the model, where #1097 wants the settled state; the
+///   snapshots are now harvested once, after the conditional joint-shape rebuild;
 /// - `loss` reporting stays caller-owned: the fit entry reports the last
 ///   outer pass's converged loss (`carried_loss: Some(..)`), the certify
 ///   entry recomputes at the final installed state (`carried_loss: None`).
@@ -1445,17 +1444,14 @@ fn finalize_sae_fit_report(
             ridge_beta,
         )?;
     }
-    // The certificate SNR and the inner channel smooths compare against raw
-    // output quantities, so they read the raw output noise variance.
+    // The certificate SNR compares against raw output quantities, so it reads
+    // the raw output noise variance.
     term.set_certificate_dispersion(shape_uncertainty.dispersion.raw_output_noise_variance)?;
 
     // #1097 — harvest each atom's fixed inner-decoder-smooth snapshot at the
     // settled state, so the diagnostics report can produce per-atom
     // Riesz-debiased functionals.
-    term.set_atom_inner_fits(
-        z.view(),
-        shape_uncertainty.dispersion.raw_output_noise_variance,
-    )?;
+    term.set_atom_inner_fits()?;
 
     if shape_uncertainty.atoms.len() != k_atoms {
         return Err(SaeFitError::Fit(
