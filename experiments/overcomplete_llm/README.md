@@ -26,6 +26,24 @@ Replacing the activations by themselves raises the loss by 0.0002. `results/` ho
 numbers, those of a smaller run on Qwen3.5-4B-Base, and the figures. The figures show the
 unconverged overcomplete pairs.
 
+## The present fit against a trained autoencoder
+
+Qwen2.5-0.5B, layer 12, 896 dimensions, 100,000 training rows, 20,000 held-out rows, 2,048
+atoms, 16 active numbers a row, 15 processors, one seed, dictionary code of commit dd30de0.
+Explained variance of the held-out rows; the seconds are of two runs each.
+
+| Method | Explained variance | Same atoms, chosen by pursuit | Passes | Seconds |
+| --- | --- | --- | --- | --- |
+| `fit_dictionary`, single atoms | 0.741 | | 194 | 248, 235 |
+| `fit_dictionary`, pairs | 0.702 | | 310 | 479, 459 |
+| TopK autoencoder, 4,000 steps at rate 0.001 | 0.696 | 0.744 | 40 | 165, 177 |
+
+The dictionary explains new rows better because its pursuit finds better atoms and
+coefficients for a row than the autoencoder's encoder does. The atoms themselves are not
+better: with the same pursuit the autoencoder's explain slightly more, and up to 0.750 after
+32,000 steps. The autoencoder itself does not gain from longer training on these rows. It is
+usually trained on many more.
+
 ## Run it
 
 Needs a GPU, `transformers`, `datasets` and `matplotlib`. `$A` holds activations, `$F` fits.
