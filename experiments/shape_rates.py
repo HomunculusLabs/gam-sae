@@ -1,6 +1,8 @@
 """How often `gam_sae.shape_of` names a shape where there is none, and finds the one there is.
 
-python experiments/shape_rates.py [clouds without a shape per line] [clouds with a shape per line]
+python experiments/shape_rates.py CLOUDS_WITHOUT_A_SHAPE CLOUDS_WITH_A_SHAPE [SHAPE ...]
+
+The two numbers are clouds per line; 0 leaves these lines out. Without names all shapes are measured.
 """
 
 import sys
@@ -44,6 +46,10 @@ NONE = {
     ),
     "filled square, noise 0.1": lambda rng, n: (
         rng.uniform(-1, 1, (n, 2)) + 0.1 * rng.normal(size=(n, 2))
+    ),
+    "bent, noise 0.15": lambda rng, n: (
+        np.c_[np.cos(bend := 0.8 * rng.normal(size=n)), np.sin(bend)]
+        + 0.15 * rng.normal(size=(n, 2))
     ),
 }
 
@@ -103,19 +109,21 @@ def report(what, rows, found, right):
 
 
 if __name__ == "__main__":
-    empty, shaped = (int(value) for value in (*sys.argv[1:], "1000", "100")[:2])
-    for salt, (what, draw) in enumerate(NONE.items()):
+    empty, shaped = int(sys.argv[1]), int(sys.argv[2])
+    for salt, (what, draw) in enumerate(NONE.items() if empty else ()):
         for rows in (100, 500):
             found, margin = names(draw, rows, empty, salt)
             report(what, rows, found, "none")
             print(f"{'':38s} largest margin {margin:.1f} nats", flush=True)
-    for fitted in (False, True):
+    for fitted in (False, True) if empty else ():
         for active in (1, 4):
             raw, cleared, rows = codes_of_noise(active, -(-empty // 64), fitted)
             what = f"noise, {active} of 64 {'fitted' if fitted else 'random'} planes"
             report(what + ", raw", rows, raw, "none")
             report(what, rows, cleared, "none")
     for salt, (what, draw) in enumerate(SHAPES.items(), len(NONE)):
+        if not shaped or what not in (sys.argv[3:] or SHAPES):
+            continue
         for noise in (0.1, 0.2, 0.3, 0.5):
 
             def noisy(rng, n, draw=draw, noise=noise):

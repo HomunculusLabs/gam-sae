@@ -85,6 +85,58 @@ fn a_shape_is_found_beside_a_cloud() {
 }
 
 #[test]
+fn two_separate_clusters_are_found_on_every_draw() {
+    for noise in [0.1, 0.3] {
+        for n in [100, 500] {
+            for seed in 0..10 {
+                let points = planted(ShapeKind::Clusters, n, 2, noise, 1000 + seed);
+                let shape = shape_of(points.view(), RATE, seed).unwrap();
+                let found = (shape.kind, shape.count);
+                assert_eq!(found, (ShapeKind::Clusters, 2), "noise {noise}, {n} points, seed {seed}: {shape:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn clusters_are_counted() {
+    // Corners of a square, where every pair looks like one long cluster, and clusters of very different sizes in a row.
+    let square = |i: usize| [(i % 2) as f64, (i / 2 % 2) as f64];
+    let row = |i: usize| [[0.0, 1.0, 2.0, 4.0, 8.0][[0, 0, 0, 0, 1, 1, 2, 2, 3, 4][i % 10]], 0.0];
+    let places: [(usize, &dyn Fn(usize) -> [f64; 2]); 2] = [(4, &square), (5, &row)];
+    for (count, place) in places {
+        for seed in 0..5 {
+            let mut points = planted(ShapeKind::None, 600, 2, 0.12, 2000 + seed);
+            for (i, mut point) in points.rows_mut().into_iter().enumerate() {
+                let [x, y] = place(i);
+                point[0] += x;
+                point[1] += y;
+            }
+            let shape = shape_of(points.view(), RATE, seed).unwrap();
+            let found = (shape.kind, shape.count);
+            assert_eq!(found, (ShapeKind::Clusters, count), "seed {seed}: {shape:?}");
+        }
+    }
+}
+
+#[test]
+fn a_bent_cloud_is_not_cut_into_clusters() {
+    // An arc of a circle, thinning out to both ends.
+    for n in [100, 500] {
+        for seed in 0..10 {
+            let mut points = planted(ShapeKind::None, n, 2, 0.15, 3000 + seed);
+            let angles = gaussian(n, 1, &mut (4000 + seed)).unwrap() * 0.8;
+            for (mut point, angle) in points.rows_mut().into_iter().zip(&angles) {
+                point[0] += angle.cos();
+                point[1] += angle.sin();
+            }
+            let shape = shape_of(points.view(), RATE, seed).unwrap();
+            assert_ne!(shape.kind, ShapeKind::Clusters, "{n} points, seed {seed}: {shape:?}");
+        }
+    }
+}
+
+#[test]
 fn a_ring_is_found_around_a_tight_cloud() {
     // More than half of the points lie in a blob at the centre, as narrow as the noise of the ring.
     let on = planted(ShapeKind::Ring, 600, 2, 0.15, 33);
