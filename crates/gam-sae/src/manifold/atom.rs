@@ -373,7 +373,7 @@ pub(crate) enum DeckAxisAction {
 /// clamp itself (#2339): it removes the kink at `cos κt = 0` so the streaming
 /// `½log|B̃|` criterion is a composite-analytic estimand, while the tiny
 /// dimensionless temperature `τ₀ = SPECTRAL_DEFLATION_REL_FLOOR / ln 2` (see
-/// [`gam_linalg::utils::smooth_psd_clamp`]) keeps the
+/// [`crate::smooth_clamp::smooth_psd_clamp`]) keeps the
 /// value change below the criterion's own spectral-deflation floor. Euclidean
 /// axes have constant `V'' = α > 0`, so the clamp is a no-op there and
 /// `hess_majorized == hess` bit-for-bit.
@@ -447,19 +447,19 @@ impl ArdAxisPrior {
 
     /// Homogeneity-preserving smooth replacement for `α·max(cos, 0)` acting on the
     /// dimensionless cosine `cos = cos κt ∈ [−1,1]` (`alpha ≥ 0`). See
-    /// [`gam_linalg::utils::smooth_psd_clamp`].
+    /// [`crate::smooth_clamp::smooth_psd_clamp`].
     #[inline]
     pub(crate) fn smooth_clamp(alpha: f64, cos: f64) -> f64 {
-        gam_linalg::utils::smooth_psd_clamp(alpha, cos)
+        crate::smooth_clamp::smooth_psd_clamp(alpha, cos)
     }
 
     /// Derivative of the smooth clamp w.r.t. the dimensionless cosine `c`:
     /// `s'_{τ₀}(c) = logistic(c/τ₀) ∈ (0,1)`. Consumed by
     /// `ard_majorized_hessian_derivative` to form the analytic `∂/∂t` of
-    /// `α·s_{τ₀}(cos κt)`. See [`gam_linalg::utils::smooth_psd_clamp_slope`].
+    /// `α·s_{τ₀}(cos κt)`. See [`crate::smooth_clamp::smooth_psd_clamp_slope`].
     #[inline]
     pub(crate) fn clamp_slope(cos: f64) -> f64 {
-        gam_linalg::utils::smooth_psd_clamp_slope(cos)
+        crate::smooth_clamp::smooth_psd_clamp_slope(cos)
     }
 
     /// #2515 — the `∂/∂log α` curvature operand for `operator`.
@@ -491,7 +491,7 @@ impl ArdAxisPrior {
     /// its Laplace log determinant declare this positive-part operator, so every
     /// derivative of that operator must call this seam. On a periodic axis it is
     /// the smooth envelope `α·softplus_{τ₀}(cos κt)` (see
-    /// [`gam_linalg::utils::smooth_psd_clamp`]); on a Euclidean axis it is `hess = α`.
+    /// [`crate::smooth_clamp::smooth_psd_clamp`]); on a Euclidean axis it is `hess = α`.
     #[inline]
     pub(crate) fn psd_majorizer_hess(self) -> f64 {
         self.hess_majorized

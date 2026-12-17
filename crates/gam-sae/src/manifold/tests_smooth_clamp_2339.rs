@@ -40,7 +40,7 @@ fn tau0_is_the_derived_deflation_floor_constant() {
     // clamp's seam deviation is `τ₀·ln(1 + e⁰) = τ₀·ln2`, so the production clamp
     // at `x = 0` must read back the deflation floor.
     assert!(
-        (gam_linalg::utils::smooth_psd_clamp(1.0, 0.0) - SPECTRAL_DEFLATION_REL_FLOOR).abs()
+        (crate::smooth_clamp::smooth_psd_clamp(1.0, 0.0) - SPECTRAL_DEFLATION_REL_FLOOR).abs()
             <= 4.0 * f64::EPSILON * SPECTRAL_DEFLATION_REL_FLOOR,
         "smooth_psd_clamp's seam deviation must equal the relative deflation floor"
     );

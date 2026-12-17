@@ -86,9 +86,9 @@ pub use frame_curvature::{
     StreamedLambdaMax, TriangularRootAccumulator, streamed_lambda_max,
 };
 
-use gam_solve::inference::riesz::{RieszInput, SmoothFunctional, debias_with_dense_hessian};
+use gam_solve::inference::riesz::SmoothFunctional;
 use faer::Side;
-use gam_linalg::faer_ndarray::{FaerEigh, FaerSvd};
+use gam_linalg::faer_ndarray::{FaerCholesky, FaerEigh, FaerSvd};
 use gam_problem::{MetricProvenance, RowMetric};
 use ndarray::{Array1, Array2, Array3, Array4, ArrayView1, ArrayView2, s};
 
@@ -214,10 +214,8 @@ pub struct FittedAtom {
 /// contribution along a single output channel `j` is the Gaussian-identity
 /// penalized smooth `a_ik · Φ_k(t_ik)ᵀ β_{k,j}` with roughness penalty `S_k`,
 /// Gauss–Newton observation weight `w_i = a_ik²` (the assignment mass enters the
-/// channel linearly, so the normal-equation weight is its square), and
-/// dispersion the fitted reconstruction dispersion. That is an ordinary
-/// penalized WLS smooth — exactly what [`gam_solve::inference::riesz`],
-/// [`gam_terms::inference::lawley`], and the κ-profile machinery consume. The
+/// channel linearly, so the normal-equation weight is its square). That is an
+/// ordinary penalized WLS smooth. The
 /// channel `j` is the atom's dominant decoder output direction (largest column
 /// norm of `B_k`), i.e. the channel that carries the atom's signal.
 #[derive(Debug, Clone)]
@@ -236,9 +234,6 @@ pub struct AtomInnerFit {
     pub penalty: Array2<f64>,
     /// The penalized Hessian `H = ΦᵀWΦ + S_k` at the fitted state, `(M_k, M_k)`.
     pub penalized_hessian: Array2<f64>,
-    /// Per-row Gaussian-identity scores `s_i = ∂nll_i/∂β = −w_i r_i Φ_i / φ`,
-    /// `(n_active, M_k)`, on the captured channel.
-    pub row_scores: Array2<f64>,
     /// Per-row Gauss–Newton weights `w_i = a_ik²` on the captured channel.
     pub weights: Array1<f64>,
     /// Design row at the latent peak `t_peak` (largest fitted `|g_k|`).
@@ -2638,38 +2633,27 @@ fn residual_gauge_inner(
 /// All three functionals are *linear* in the atom's fitted coefficient vector
 /// `β_{k,j}`, so each is one-step penalty-debiased through the SAME penalized
 /// Hessian the identifiability certificate's curvature sees
-/// ([`AtomInnerFit::penalized_hessian`]) by routing the functional gradient,
-/// the per-row scores, and the penalty gradient `S̃_k β` through
-/// [`debias_with_dense_hessian`]. Only the resulting POINT estimates (plug-in,
-/// penalty-debiased, removed bias) are kept; the influence-function SE is
-/// discarded because it conditions on the generated latent coordinates `t̂` /
-/// assignment `â` as if known and so under-covers (see
+/// ([`AtomInnerFit::penalized_hessian`]): for a functional with gradient `g`, the
+/// penalty moves the plug-in `gᵀβ` by `−(H⁻¹g)ᵀ S̃_k β`. Only POINT estimates are
+/// computed, no standard error: it would condition on the generated latent
+/// coordinates `t̂` / assignment `â` as if known and so under-cover (see
 /// [`AtomFunctionalReport`] for the full argument). A non-SPD Hessian or a
 /// degenerate functional (empty design, non-finite gradient) leaves the
 /// offending field `None`; the other two still report.
 fn atom_functional_report(fit: &AtomInnerFit) -> AtomFunctionalReport {
     let penalty_beta = fit.penalty.dot(&fit.beta);
 
-    // A small closed-form helper: build the Riesz input for a functional
-    // gradient and penalty-debias it through the fitted penalized Hessian, then
-    // KEEP ONLY the point estimates (the SE is not honest here — #1115). The
-    // Riesz layer's own `EstimationError` is collapsed into `None` — a numerical
-    // refusal is a missing field, not a poisoned report.
-    let debias = |functional_gradient: Array1<f64>| -> Option<AtomFunctionalEstimate> {
-        let input = RieszInput {
-            beta: fit.beta.view(),
-            functional_gradient: functional_gradient.view(),
-            row_scores: fit.row_scores.view(),
-            penalty_beta: penalty_beta.view(),
-            leverage: None,
-        };
-        debias_with_dense_hessian(&input, fit.penalized_hessian.view())
-            .ok()
-            .map(|r| AtomFunctionalEstimate {
-                theta_plugin: r.theta_plugin,
-                theta_onestep: r.theta_onestep,
-                penalty_bias: r.penalty_bias,
-            })
+    let factor = fit.penalized_hessian.cholesky(Side::Lower).ok();
+    let debias = |gradient: Array1<f64>| -> Option<AtomFunctionalEstimate> {
+        let representer = factor.as_ref()?.solvevec(&gradient);
+        let theta_plugin = gradient.dot(&fit.beta);
+        let penalty_bias = -representer.dot(&penalty_beta);
+        let theta_onestep = theta_plugin - penalty_bias;
+        (theta_plugin.is_finite() && theta_onestep.is_finite()).then_some(AtomFunctionalEstimate {
+            theta_plugin,
+            theta_onestep,
+            penalty_bias,
+        })
     };
 
     // Peak-vs-mode contrast g(t_peak) − g(t_mode): the linear functional whose
@@ -2880,8 +2864,7 @@ mod tests {
         use ndarray::{Array1 as A1, Array2 as A2};
         // Polynomial basis Φ(t) = [1, t, t²] on a uniform active grid; the atom's
         // fitted smooth is g(t) = β·Φ(t) with a known β. We assemble a genuine
-        // penalized-WLS AtomInnerFit (unit weights, identity-ish penalty) so the
-        // Riesz path runs end to end.
+        // penalized-WLS AtomInnerFit (unit weights, identity-ish penalty).
         let n = 40usize;
         let m = 3usize;
         let beta = A1::from(vec![0.5_f64, -1.0, 2.0]);
@@ -2901,9 +2884,6 @@ mod tests {
             derivative_design[[i, 2]] = 2.0 * ti;
             weights[i] = 1.0;
         }
-        // Working response equals the fitted curve so residuals are zero → the
-        // plug-in is exactly the analytic functional of β; scores are zero.
-        let row_scores = A2::<f64>::zeros((n, m));
         // Penalty S = small ridge on curvature column only; penalized Hessian
         // H = ΦᵀWΦ + S.
         let mut penalty = A2::<f64>::zeros((m, m));
@@ -2936,7 +2916,6 @@ mod tests {
             beta: beta.clone(),
             penalty,
             penalized_hessian,
-            row_scores,
             weights: weights.clone(),
             peak_design_row: peak_design_row.clone(),
             mode_design_row: mode_design_row.clone(),
