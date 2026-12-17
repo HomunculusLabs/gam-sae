@@ -31,9 +31,6 @@ turned = codes.values[row] @ rotation
 moved = activations[row] + sae.decode(gam_sae.Codes(codes.blocks[row], turned)) - sae.reconstruct(activations[row])
 ```
 
-`sae.shapes(activations)` names what the codes of each block of two trace: a ring, a line, a
-ray, clusters, or nothing. `gam_sae.shape_of(points)` does the same for any cloud of points.
-
 With PyTorch, `gam_sae.torch` reads the activations of any module, runs the model on
 changed ones, predicts what a change does to the output, and measures it:
 
@@ -43,6 +40,62 @@ from gam_sae.torch import HookSite, measure_kl, output_fisher
 site = HookSite(model, model.model.layers[12], tokens)
 sae = gam_sae.fit_dictionary(site.acts.float().cpu(), 4096, active=16)
 ```
+
+## Is it a shape, or noise?
+
+`sae.shapes(activations)` names what the codes of each block of two trace: a `ray`, a
+`line`, a `ring`, `clusters`, or `none`. `gam_sae.shape_of(points)` does the same for any
+cloud of points in two or more columns, where it also knows a `sphere`. Part of the points
+may lie in a cloud beside the shape.
+
+A shape is named only if it describes the points better than clouds without one do, and
+stands out more than in 99 comparison clouds (`false_positive_rate=0.01`). For the codes of
+a dictionary this needs care: a block is only used where its codes are large, so even on
+noise they leave the centre empty and look like a ring. `shapes` takes that effect out.
+Without this, 697 of 800 blocks on noise were given a shape.
+
+Clouds without a shape that were given one, where 1 in 100 was asked for:
+
+| Cloud | 100 points | 500 points |
+| --- | --- | --- |
+| Gaussian, four forms | 22 of 4,000 | 19 of 4,000 |
+| Student t, 3 degrees of freedom | 4 of 1,000 | 0 of 1,000 |
+| filled disc | 9 of 1,000 | 0 of 1,000 |
+| filled square | 27 of 1,000 | 42 of 1,000 |
+| codes of random planes on noise | | 25 of 2,048 |
+| codes of planes fitted to that noise | | 32 of 2,048 |
+
+Clouds that were named right, out of 100 with 100 points / 100 with 500 points. Radius,
+half-length, half-distance or mean length is 1, and the noise is per column:
+
+| Shape | noise 0.1 | 0.2 | 0.3 | 0.5 |
+| --- | --- | --- | --- | --- |
+| ring | 100 / 100 | 100 / 100 | 84 / 100 | 10 / 64 |
+| sphere | 100 / 100 | 91 / 100 | 18 / 99 | 0 / 11 |
+| line | 55 / 88 | 33 / 92 | 14 / 87 | 1 / 30 |
+| ray | 100 / 100 | 95 / 100 | 85 / 100 | 76 / 100 |
+| two clusters | 99 / 100 | 99 / 100 | 99 / 100 | 36 / 76 |
+
+Nearly all misses are `none`. A line needs many points, because the shadow of a flat disc
+looks much like it. [`experiments/shape_rates.py`](experiments/shape_rates.py) measures both
+tables.
+
+The name is the best of these few descriptions, not proof of one:
+
+- A skewed cloud is called a `ray`: with a gamma law of shape 2 along one axis, 44 of 48
+  clouds of 100 points and all 48 of 500.
+- Two clouds that overlap, two standard deviations apart, are at times called a `line`: 18
+  of 48 with 500 points.
+- A short bent band is given a shape in 330 of 1,000 clouds of 100 points, mostly `ring`,
+  and in 11 of 1,000 with 500.
+
+The first two come from a shorter run, which is not part of the script.
+
+[`examples/language_model.py`](examples/language_model.py) shows what this finds in GPT-2
+small, in about eight minutes on 16 processor cores. Of 512 planes 181 have a shape, most of
+them clusters. On noise with the same covariance 3 do. It also shows what the dictionary
+misses. The names of the months lie on a circle in the order of the calendar, which can be
+seen with the labels in hand. The dictionary gives all twelve the same direction.
 
 ## Install
 

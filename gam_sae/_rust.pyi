@@ -117,7 +117,8 @@ def shape_of(
     Gaussian cloud beside the shape instead. A shape is named only when it
     describes the points better than clouds without a shape do: Gaussian, heavy-tailed,
     filled or irregular. It must also stand out more than in ``1 / false_positive_rate``
-    Gaussian clouds, so noise is given a shape no more often than that.
+    Gaussian clouds, so noise is given a shape no more often than that. The name is the best
+    of these descriptions: a skewed cloud, for one, is called a ray.
 
     For the codes of a dictionary, use :meth:`Dictionary.shapes`. A block is only used where
     its codes are large, so they leave the centre empty and look like a ring even on noise.
