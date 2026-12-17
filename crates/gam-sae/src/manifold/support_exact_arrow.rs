@@ -387,8 +387,13 @@ impl Factor<'_> {
         let mut left = rhs.clone();
         let mut size = square(&left, &dual).sqrt();
         while size > 0.0 {
-            // `(A + σM)⁻¹ A (A + σM)⁻¹` is `A⁻¹` where `A` curves and nothing where it does not.
-            let step = self.shifted_solve(&hessian.apply(&self.shifted_solve(&left)?))?;
+            // `(A + σM)⁻¹ [A (A + σM)⁻¹]²` is `A⁻¹` where `A` curves, and nothing where it does not.
+            // There rounding leaves a curvature `a`, of which this makes `a²/σ³`. With one factor
+            // less it would be `a/σ²`, and that is not small.
+            let mut step = self.shifted_solve(&left)?;
+            for _ in 0..2 {
+                step = self.shifted_solve(&hessian.apply(&step))?;
+            }
             let next = SaeArrowVector {
                 t: &solution.t + &step.t,
                 beta: &solution.beta + &step.beta,
