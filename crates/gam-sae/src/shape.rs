@@ -29,7 +29,8 @@
 //!
 //! Candidates are compared by `log likelihood − ½ d log n` with `d` free parameters. For clusters the entropy of the
 //! assignments is taken off as well (Biernacki, Celeux and Govaert 2000), so overlapping components do not count as
-//! clusters. The margin is the best shape's score less the best shapeless score. A shape is named only when its margin is
+//! clusters. A mixture can also cut a bent cloud into pieces. So clusters have to describe the points better than the same
+//! centres do when straight lines join them up. The margin is the best shape's score less the best shapeless score. A shape is named only when its margin is
 //! positive and exceeds that of each of `⌈1/α⌉ − 1` Gaussian clouds with the covariance and number of the points. For a
 //! Gaussian cloud all these margins are exchangeable, up to the estimate of the covariance, so it is given a shape with
 //! probability at most `α`.
@@ -254,13 +255,15 @@ fn compare(points: ArrayView2<'_, f64>, enough: f64) -> Result<(Candidate, f64),
         .into_iter()
         .max_by(|left, right| left.score.total_cmp(&right.score))
         .ok_or("no shape was fitted")?;
-    let (mixture, clusters) = mixtures(points, &moments)?;
-    // Clusters are the mixture itself, so only the other shapes have to describe the points better than it does.
+    let (mixture, clusters, joined) = mixtures(points, &moments)?;
+    // Clusters are the mixture itself, so only the other shapes have to describe the points better than it does. Clusters
+    // have to be apart from each other instead.
     let (best, mut margin) = if traced.score > mixture {
         let margin = traced.score - mixture;
         (traced, margin)
     } else {
-        (clusters, f64::INFINITY)
+        let margin = clusters.score - joined;
+        (clusters, margin)
     };
     // Two separate clouds are clusters, so only single clouds speak against those.
     let single = best.kind == ShapeKind::Clusters;
@@ -897,6 +900,7 @@ fn e_step(
 }
 
 /// A mixture of Gaussians of one covariance, in coordinates in which that covariance is the identity.
+#[derive(Clone)]
 struct Mixture {
     points: Array2<f64>,
     /// Of the covariance, in the coordinates the points came in.
@@ -950,13 +954,79 @@ impl Mixture {
     }
 }
 
-/// The best score of a mixture of two or more components as a density, and the best one as clusters.
+/// The score of the density that is left when the gaps between the centres of a mixture are filled: uniform along each edge
+/// of the shortest tree that joins them, with free weights of the edges and the noise of the mixture.
+fn joined(mixture: &Mixture) -> f64 {
+    let (n, b) = mixture.points.dim();
+    let k = mixture.centres.nrows();
+    let length = |i: usize, j: usize| {
+        let step = &mixture.centres.row(i) - &mixture.centres.row(j);
+        step.dot(&step).sqrt()
+    };
+    // The nearest centre in the tree of each centre outside (Prim). Lengths are in units of the noise, and nodes one unit
+    // apart stand for a uniform law.
+    let mut nearest: Vec<(usize, f64)> = (0..k).map(|j| (0, length(0, j))).collect();
+    let mut outside: Vec<usize> = (1..k).collect();
+    let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+    while let Some(at) = (0..outside.len())
+        .min_by(|&x, &y| nearest[outside[x]].1.total_cmp(&nearest[outside[y]].1))
+    {
+        let next = outside.swap_remove(at);
+        let (from, far) = nearest[next];
+        let steps = far.ceil().max(1.0) as usize;
+        for step in 0..=steps {
+            let part = step as f64 / steps as f64;
+            nodes.extend((0..b).map(|axis| {
+                (1.0 - part) * mixture.centres[[from, axis]] + part * mixture.centres[[next, axis]]
+            }));
+        }
+        edges.push(steps + 1);
+        for &j in &outside {
+            let far = length(next, j);
+            if far < nearest[j].1 {
+                nearest[j] = (next, far);
+            }
+        }
+    }
+    let nodes = Array2::from_shape_fn((nodes.len() / b, b), |(node, axis)| nodes[node * b + axis]);
+    let mut shares = vec![1.0 / edges.len() as f64; edges.len()];
+    let mut last = f64::NEG_INFINITY;
+    loop {
+        let log_weights: Vec<f64> = edges
+            .iter()
+            .zip(&shares)
+            .flat_map(|(&count, share)| {
+                let log_weight = (share / count as f64).max(f64::MIN_POSITIVE).ln();
+                std::iter::repeat_n(log_weight, count)
+            })
+            .collect();
+        let points = mixture.points.view();
+        let pass = e_step(points, nodes.view(), &log_weights, 1.0, points, None);
+        if pass.log_likelihood - last < TOLERANCE {
+            let value = pass.log_likelihood - 0.5 * n as f64 * mixture.log_det;
+            return value - price(n, b, b - 1, (k - 1) * (b + 1) - 1);
+        }
+        last = pass.log_likelihood;
+        let mut first = 0;
+        for (share, &count) in shares.iter_mut().zip(&edges) {
+            *share = pass.counts.slice(s![first..first + count]).sum() / n as f64;
+            first += count;
+        }
+    }
+}
+
+/// The best score of a mixture of two or more components as a density, the best one as clusters, and the score of the
+/// centres of that one [`joined`] up.
 ///
 /// Each number of components starts from the fit with one fewer. The component is split whose points lose the most
-/// likelihood along its longest axis by sharing a covariance with the others. A single one is its own covariance and loses
-/// nothing, so it is split along each principal axis of the points, and the best of these fits is kept. The search ends
-/// when two more components in a row have not improved the density.
-fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Candidate), String> {
+/// likelihood along its longest axis by sharing a covariance with the others. If that split does not improve the density, its
+/// other axes are tried: components of one form are their own shared covariance and equally long in every direction. For
+/// the same reason a single component is always split along each principal axis of the points. The search ends when two
+/// more components in a row have not improved the density.
+fn mixtures(
+    points: ArrayView2<'_, f64>,
+    moments: &Moments,
+) -> Result<(f64, Candidate, f64), String> {
     let (n, b) = points.dim();
     let centred = &points - &moments.mean;
     let scale = Array1::from_iter(moments.variances.iter().map(|v| v.sqrt()));
@@ -975,6 +1045,7 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
         size: 0.0,
         noise: 0.0,
     };
+    let mut chosen: Option<Mixture> = None;
     let mut failures = 0;
     while failures < 2 && 2 * (current.weights.len() + 2) * (b + 1) < n {
         let k = current.weights.len() + 1;
@@ -989,6 +1060,7 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
             products.view(),
             None,
         );
+        let cost = price(n, b, b - 1, (k - 1) * (b + 1));
         let mut best: Option<(f64, Mixture)> = None;
         let mut splits: Vec<(usize, Array1<f64>)> = Vec::new();
         let mut most = f64::NEG_INFINITY;
@@ -1005,7 +1077,13 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
             let loss = pass.counts[split] * (longest - 1.0 - longest.ln()) * (longest - 1.0).signum();
             if loss > most {
                 most = loss;
-                splits = vec![(split, &axes.column(b - 1) * longest.sqrt())];
+                splits = (0..b)
+                    .rev()
+                    .map(|axis| {
+                        let step = &axes.column(axis) * values[axis].max(0.0).sqrt();
+                        (split, step)
+                    })
+                    .collect();
             }
         }
         if k == 2 {
@@ -1036,11 +1114,14 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
                 && best.as_ref().is_none_or(|(other, _)| value > *other)
             {
                 best = Some((value, trial));
+                if k > 2 && value - cost > density {
+                    break;
+                }
             }
         }
         let Some((value, fitted)) = best else { break };
         current = fitted;
-        let score = value - price(n, b, b - 1, (k - 1) * (b + 1));
+        let score = value - cost;
         failures = if score > density { 0 } else { failures + 1 };
         density = density.max(score);
         let pass = e_step(
@@ -1065,9 +1146,11 @@ fn mixtures(points: ArrayView2<'_, f64>, moments: &Moments) -> Result<(f64, Cand
             clusters.score = score + pass.certainty;
             clusters.size = between.sqrt();
             clusters.noise = ((total - between).max(0.0) / b as f64).sqrt();
+            chosen = Some(current.clone());
         }
     }
-    Ok((density, clusters))
+    let joined = chosen.as_ref().map_or(f64::INFINITY, joined);
+    Ok((density, clusters, joined))
 }
 
 #[cfg(test)]
