@@ -223,31 +223,34 @@ fn support_fit_is_the_same_in_any_units() {
     cases.finish();
 }
 
-/// The dense tests' two whitened circles on opposite column parities, at their bars: positive
-/// explained variance and one atom's decoder energy on each parity (#2027).
+/// The dense tests' two whitened circles on opposite column parities (#2027). Each atom must
+/// hold one of them: over four fifths of its decoder energy on that circle's columns. The dense
+/// tests asked only for more than half, which two mixtures of both circles pass.
 ///
-/// The second circle turns at twice the first one's rate, so one atom with two harmonics can
-/// draw both; [`support_term_recovers_two_independent_circles`] has no such shortcut.
+/// The second circle turns at twice the first one's rate. The criterion tells the two apart all
+/// the same, so a fit must also score within one unit of log evidence of the fit that starts
+/// from the planted phases.
 #[test]
 fn support_term_separates_the_two_whitened_circles() {
     let mut cases = Cases::default();
     for (n, p) in [(96usize, 16usize), (120, 96)] {
         let z = two_circle_whitened_target(n, p, 0.05);
+        let mut planted = f64::NEG_INFINITY;
         let compared = fit(z.view(), "periodic", 1, 1, 0).and_then(|one| {
             let first = Array1::from_shape_fn(n, |row| row as f64 / n as f64);
             let second = first.mapv(|turn| (2.0 * turn + 0.37 / n as f64).fract());
             let truth = fit_from(z.view(), &[first, second])?;
             let fitted = truth.term.reconstruct()?;
             let centered = &z - &z.mean_axis(ndarray::Axis(0)).ok_or("no rows")?;
+            planted = truth.criterion;
             Ok((
                 true,
                 format!(
                     "one atom: ev={:.4} criterion={:.3}; started from the truth: ev={:.4} \
-                     criterion={:.3} even-column energy={:.3?}",
+                     criterion={planted:.3} even-column energy={:.3?}",
                     global_ev(z.view(), one.fitted.view()),
                     one.outer.criterion,
                     global_ev(centered.view(), fitted.view()),
-                    truth.criterion,
                     even_energy(&truth.term),
                 ),
             ))
@@ -259,10 +262,12 @@ fn support_term_separates_the_two_whitened_circles() {
                 fit(z.view(), "periodic", 2, 2, seed).map(|fit| {
                     let ev = global_ev(z.view(), fit.fitted.view());
                     let even = even_energy(&fit.outer.term);
-                    let apart = even.len() == 2 && (even[0] - 0.5) * (even[1] - 0.5) < 0.0;
+                    let most = even.iter().copied().fold(0.0, f64::max);
+                    let least = even.iter().copied().fold(1.0, f64::min);
+                    let apart = even.len() == 2 && most > 0.8 && least < 0.2;
                     let criterion = fit.outer.criterion;
                     (
-                        ev > 0.20 && apart,
+                        apart && criterion < planted + 1.0,
                         format!(
                             "ev={ev:.4} criterion={criterion:.3} even-column energy={even:.3?}"
                         ),
@@ -512,6 +517,98 @@ fn support_term_recovers_more_circles_than_columns() {
                              phase R2={phase:.3}"
                         ),
                     ))
+                }),
+            );
+        }
+    }
+    cases.finish();
+}
+
+/// Two parabolas in every row. The fit does not change when an atom's coordinates shrink by `b`,
+/// its slope grows by `b` and its bend by `b²`, and the coordinates' prior falls. A penalty on the
+/// slope sets a best scale, which every start must reach. So does the penalty on the bend alone,
+/// if the data bend. If they are straight, nothing does. What the solve then returns is printed.
+/// There is no noise, as it would bend straight data by chance.
+#[test]
+fn support_solve_with_and_without_a_penalty_on_the_slope() {
+    let rows = 64usize;
+    let turns = [0usize, 1].map(|atom| {
+        Array1::from_shape_fn(rows, |row| 2.0 * uniform(row, 11 + atom) - 1.0)
+    });
+    let solve = |slope_penalty: f64, bend: f64, scale: f64| -> Result<[f64; 5], String> {
+        let target = Array2::from_shape_fn((rows, 4), |(row, column)| {
+            let turn = turns[column % 2][row];
+            if column < 2 { 2.0 * turn } else { bend * turn * turn }
+        });
+        let evaluator: Arc<dyn SaeBasisSecondJet> = Arc::new(EuclideanPatchEvaluator::new(1, 2)?);
+        let (phi, jet) = evaluator.evaluate(Array2::zeros((1, 1)).view())?;
+        let atoms = [0usize, 1].map(|atom| {
+            let mut decoder = Array2::<f64>::zeros((3, 4));
+            decoder[[1, atom]] = 2.0 / scale;
+            decoder[[2, 2 + atom]] = bend / (scale * scale);
+            let penalty = Array2::from_diag(&Array1::from(vec![0.0, slope_penalty, 8.0]));
+            SaeManifoldAtom::new_with_provided_function_gram(
+                "parabola",
+                SaeAtomBasisKind::EuclideanPatch,
+                1,
+                phi.clone(),
+                jet.clone(),
+                decoder,
+                penalty,
+            )
+            .map(|atom| atom.with_basis_second_jet(evaluator.clone()))
+        });
+        let state = SaeAssignmentState::from_topk_support_heterogeneous(
+            rows,
+            2,
+            2,
+            vec![SaeAssignmentAtomSpec::euclidean(1); 2],
+            vec![vec![0, 1]; rows],
+            (0..rows).map(|row| turns.iter().map(|own| scale * own[row]).collect()).collect(),
+        )?;
+        let atoms = atoms.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let mut term = SaeSupportSparseTerm::new(atoms, state)?;
+        let tolerance = term.fixed_point_tolerance();
+        let precisions = vec![vec![1.0]; 2];
+        let report =
+            term.solve_fixed_point(target.view(), &[0.5; 2], &precisions, tolerance)?;
+        let squares = (0..rows).flat_map(|row| term.assignment.coords_row(row).to_vec());
+        let squares = squares.map(|value| value * value).sum::<f64>();
+        let slopes = term.atoms.iter().map(|atom| {
+            let slope = atom.decoder_coefficients().row(1).to_owned();
+            slope.dot(&slope).sqrt()
+        });
+        let left = term.raw_residual(target.view())?;
+        Ok([
+            (squares / (2 * rows) as f64).sqrt(),
+            slopes.fold(0.0_f64, f64::max),
+            (left.iter().map(|value| value * value).sum::<f64>() / left.len() as f64).sqrt(),
+            report.objective,
+            report.iterations as f64,
+        ])
+    };
+    let show = |[spread, slope, left, objective, rounds]: [f64; 5]| {
+        format!(
+            "coordinate rms={spread:.3e} largest slope={slope:.3e} residual rms={left:.4e} \
+             objective={objective:.6} rounds={rounds}"
+        )
+    };
+    let mut cases = Cases::default();
+    for scale in [1.0, 0.1, 10.0] {
+        eprintln!(
+            "RECOVERY slope without a penalty, straight data, start scale {scale}: {}",
+            solve(0.0, 0.0, scale).map_or_else(|error| format!("refused: {error}"), show),
+        );
+        for (name, slope_penalty, bend) in [
+            ("slope with a penalty, straight data", 3.0, 0.0),
+            ("slope with a penalty, curved data", 3.0, 0.5),
+            ("slope without a penalty, curved data", 0.0, 0.5),
+        ] {
+            cases.check(
+                &format!("{name}, start scale {scale}"),
+                solve(slope_penalty, bend, 1.0).and_then(|best| {
+                    let reached = solve(slope_penalty, bend, scale)?;
+                    Ok(((reached[0] / best[0] - 1.0).abs() < 1.0e-3, show(reached)))
                 }),
             );
         }
