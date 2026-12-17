@@ -143,12 +143,6 @@ impl<'a> ExactHessian<'a> {
         rows.map(|row| t.slice(s![row.place.clone()]).to_owned()).collect()
     }
 
-    /// The shift that rounding of the Hessian needs. Directions that curve so little cannot be told
-    /// from symmetries, but a step that is tried on the objective may still follow them.
-    pub(super) fn finest_shift(&self) -> f64 {
-        (self.at.rows.len() + self.metric.beta.len()) as f64 * f64::EPSILON
-    }
-
     /// `vᵀMv`.
     pub(super) fn metric_square(&self, vector: &SaeArrowVector) -> f64 {
         square(vector, &self.metric)
