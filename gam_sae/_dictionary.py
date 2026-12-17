@@ -57,8 +57,8 @@ class Dictionary:
 
         See :func:`shape_of`. A block is only used on rows where its codes are large, which
         alone would look like a ring. That effect is taken out first. On structureless
-        activations, a share ``false_positive_rate`` of the blocks is given a shape. Blocks
-        that fewer than 12 rows use are left out.
+        activations, about a share ``false_positive_rate`` of the blocks is given a shape.
+        Blocks that fewer than 12 rows use are left out.
         """
         shapes = _rust.block_shapes(
             X, self.mean, self.decoder, *self.encode(X), false_positive_rate, seed
