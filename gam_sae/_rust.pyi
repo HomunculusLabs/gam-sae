@@ -30,7 +30,7 @@ class ManifoldSAE:
         They are relative to the mean over the rows of the same atom: where zero lies on a circle
         is arbitrary, and what is not known about it is left out. The atoms that the rows use,
         the noise and the smoothing are taken as known. NaN for a sphere, for an atom with a
-        single row, and if the atoms have more than 2048 coefficients together.
+        single row, and if the atoms have more than 8192 coefficients together.
         """
     @property
     def explained_variance(self) -> float:
