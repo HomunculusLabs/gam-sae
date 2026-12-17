@@ -727,10 +727,8 @@ pub struct SaeManifoldTerm {
     /// snapshot the residual-gauge certificate's post-PIRLS atom functional
     /// report consumes
     /// ([`crate::identifiability::AtomInnerFit`]). `None` until
-    /// [`Self::set_atom_inner_fits`] runs (it needs the reconstruction target
-    /// `Z`, available only at the post-fit harness seam where the dispersion is
-    /// also profiled); a per-atom `None` means that atom had no active rows or a
-    /// degenerate inner design. Read by [`Self::to_residual_gauge_model`], which
+    /// [`Self::set_atom_inner_fits`] runs after the fit; a per-atom `None` means
+    /// that atom had no active rows or a degenerate inner design. Read by [`Self::to_residual_gauge_model`], which
     /// attaches each onto its [`crate::identifiability::FittedAtom`].
     pub(crate) atom_inner_fits: Option<Vec<Option<crate::identifiability::AtomInnerFit>>>,
     /// #1228 — the trained dictionary's hybrid-collapsed linear images, attached
