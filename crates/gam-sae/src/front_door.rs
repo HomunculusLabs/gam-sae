@@ -274,26 +274,6 @@ pub(crate) fn admit_topk_manifold_with_budget(
     admit_support_ledger(admission, d_max, support_k, budget_bytes)
 }
 
-/// Admission of the support-sparse manifold term, at any `K`. Its state is `O(N·k_active)`
-/// and its decoders `O(K·P)`, never `N×K`, so only the host's budget decides.
-pub fn admit_support_manifold(
-    n_obs: usize,
-    output_dim: usize,
-    n_atoms: usize,
-    d_max: usize,
-    support_k: usize,
-) -> Result<SaeFitAdmission, String> {
-    let admission = admit_sae_fit(n_obs, output_dim, n_atoms)?;
-    if support_k == 0 || support_k > n_atoms || d_max == 0 {
-        return Err(format!(
-            "the support-sparse manifold term requires 1 <= support_k <= K={n_atoms} and \
-             d_max >= 1; got support_k={support_k}, d_max={d_max}"
-        ));
-    }
-    let budget_bytes = crate::manifold::sae_host_in_core_budget_bytes().0;
-    admit_support_ledger(admission, d_max, support_k, budget_bytes)
-}
-
 /// Price a valid support-sparse shape against `budget_bytes`. The streaming plan owns the
 /// ledger.
 fn admit_support_ledger(
@@ -308,51 +288,19 @@ fn admit_support_ledger(
         n_atoms,
         ..
     } = admission;
-    let ledger = crate::manifold::sae_topk_curved_budget_from_budget(
+    let ledger = crate::manifold::admit_support_fit(
         n_obs,
         output_dim,
         n_atoms,
         d_max,
         support_k,
         budget_bytes,
-    );
-    // K>P TopK has ONE representation: support-sparse. A resident dense seed is
-    // deliberately not an alternative even when it would happen to fit on this
-    // machine; accepting it would make model representation depend on available
-    // RAM and would reintroduce the N×K state this admission exists to forbid.
-    if ledger.streaming_admitted {
-        // #2573 — say which device this lane runs on, and why, at the moment the
-        // lane is chosen. The support-sparse curved lane has NO device kernels
-        // (every consumer of gam-sae's GPU kernels is the dense lane), so an
-        // overcomplete fit executes entirely on the CPU no matter what device
-        // policy the caller asked for. `gpu="required"` is refused at the
-        // binding, where the policy is known; `auto` and `off` legitimately run
-        // here, and this line is what stops that from being a silent no-op --
-        // the filing's 2 h 06 m fit at 0% GPU reported success and said nothing.
-        log::debug!(
-            "[SAE] (#2573) lane=CurvedStreaming (K={n_atoms}, P={output_dim}, k_active={support_k}): \
-             device=CPU. The support-sparse lane has no GPU kernels, so this fit \
-             runs on the host regardless of the requested device policy."
-        );
-        return Ok(SaeFitAdmission {
-            lane: SaeFitLane::CurvedStreaming,
-            topk_budget: Some(ledger),
-            ..admission
-        });
-    }
-    Err(format!(
-        "topk manifold engine refused: the canonical support-sparse peak {} bytes \
-         (active state {} + row-local routing workspace {} + decoder {} + border workspace {}) \
-         exceeds the support budget {} bytes at N={n_obs}, P={output_dim}, K={n_atoms}, \
-         k_active={support_k}, d_max={d_max}. Reduce n_obs or support_k — a TOPK MANIFOLD \
-         request is never silently substituted with the linear sparse-code lane",
-        ledger.streaming_peak_bytes,
-        ledger.active_state_bytes,
-        ledger.routing_workspace_bytes,
-        ledger.decoder_bytes,
-        ledger.border_vector_bytes,
-        ledger.streaming_budget_bytes,
-    ))
+    )?;
+    Ok(SaeFitAdmission {
+        lane: SaeFitLane::CurvedStreaming,
+        topk_budget: Some(ledger),
+        ..admission
+    })
 }
 
 /// #2231 Inc C — BORDER-GROWTH admission for the crosscoder's stacked width.

@@ -245,9 +245,9 @@ fn support_term_separates_the_two_whitened_circles() {
                     "one atom: ev={:.4} criterion={:.3}; started from the truth: ev={:.4} \
                      criterion={:.3} even-column energy={:.3?}",
                     global_ev(z.view(), one.fitted.view()),
-                    one.outer.criterion.value(),
+                    one.outer.criterion,
                     global_ev(centered.view(), fitted.view()),
-                    truth.criterion.value(),
+                    truth.criterion,
                     even_energy(&truth.term),
                 ),
             ))
@@ -260,7 +260,7 @@ fn support_term_separates_the_two_whitened_circles() {
                     let ev = global_ev(z.view(), fit.fitted.view());
                     let even = even_energy(&fit.outer.term);
                     let apart = even.len() == 2 && (even[0] - 0.5) * (even[1] - 0.5) < 0.0;
-                    let criterion = fit.outer.criterion.value();
+                    let criterion = fit.outer.criterion;
                     (
                         ev > 0.20 && apart,
                         format!(

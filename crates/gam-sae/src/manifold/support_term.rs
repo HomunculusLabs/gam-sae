@@ -11,6 +11,8 @@ use std::ops::Range;
 
 use super::*;
 
+#[path = "support_errors.rs"]
+mod errors;
 #[path = "support_evidence.rs"]
 mod evidence;
 #[path = "support_exact_arrow.rs"]
@@ -208,7 +210,7 @@ impl SaeSupportSparseTerm {
             let alpha = Array1::from(precisions.clone());
             let log_alpha = alpha.mapv(f64::ln);
             let supports = self.assignment.atom_prior_supports(atom);
-            let partition = SaeManifoldTerm::ard_log_partition(
+            let partition = super::construction_ard::ard_log_partition(
                 &supports,
                 self.atom_ard_axis_periods(atom),
                 log_alpha.view(),

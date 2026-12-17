@@ -6931,7 +6931,7 @@ impl SaeManifoldTerm {
     ///
     /// `Sᵀ_jj` is the conditional curvature the pricing gave the phase and `−log Sᵀ_jj +
     /// log 2π` removes its Gaussian factor (the `−½log 2π` it paired with is the ARD
-    /// partition's, [`Self::ard_log_partition`]); `Sᴮ_jj` is the phase's curvature before
+    /// partition's, [`super::construction_ard::ard_log_partition`]); `Sᴮ_jj` is the phase's curvature before
     /// any pin, which can be zero or negative, and `circle_log_marginal_signed` integrates
     /// it at any sign. With no pin the two agree and the correction is the von Mises
     /// excess `−2·log(1 + 1/(8η) + …)`, which vanishes as `η → ∞`; as `κ → 0` it is

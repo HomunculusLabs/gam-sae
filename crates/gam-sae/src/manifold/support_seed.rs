@@ -2,12 +2,11 @@
 //!
 //! The dense seed's `K×N×D` PCA tensor and `N×K` routing matrix are not valid
 //! representations when only `s = top_k` atoms exist in each row's local
-//! problem. This module consumes the typed front-door admission, takes each row's atoms
+//! problem. This module takes each row's atoms
 //! from a sparse dictionary of blocks ([`super::support_blocks`]) and constructs
 //! [`SaeAssignmentState`] directly with heterogeneous, unpadded coordinate blocks.
 
 use crate::assignment_state::{SaeAssignmentAtomSpec, SaeAssignmentState};
-use crate::front_door::{SaeFitAdmission, SaeFitLane};
 use gam_linalg::faer_ndarray::{fast_ata, fast_atb};
 use gam_linalg::utils::splitmix64_hash;
 use crate::latent_manifold::LatentManifold;
@@ -27,9 +26,6 @@ pub struct SaeSupportSeedRequest<'a> {
     pub atom_dim: &'a [usize],
     pub support_k: usize,
     pub random_state: u64,
-    /// The exact public-front-door decision. Consuming it here prevents a seed
-    /// builder from silently re-deciding or discarding the admitted lane.
-    pub admission: SaeFitAdmission,
 }
 
 pub struct SaeSupportSeedReport {
@@ -109,9 +105,9 @@ fn effective_atom(
             }
             2
         }
-        // No penalty reaches the constant and linear rows of its decoder, so its coordinate can
-        // shrink for ever while they grow: the fit stays, the prior falls, and no state is a
-        // minimum.
+        // No penalty reaches the constant and linear rows of its decoder. On data that are
+        // straight along the atom its coordinate can shrink for ever while they grow: the fit
+        // stays, the prior falls, and no state is a minimum.
         SaeAtomBasisKind::Duchon => {
             return Err(format!(
                 "build_sae_support_seed: atom {atom}: a Duchon atom has no scale of its own; use \
@@ -433,37 +429,8 @@ pub fn build_sae_support_seed(
             "build_sae_support_seed: K={k_atoms} exceeds the canonical u32 support-index range"
         ));
     }
-    let admission = request.admission;
-    if admission.lane != SaeFitLane::CurvedStreaming
-        || admission.n_obs != n_obs
-        || admission.output_dim != output_dim
-        || admission.n_atoms != k_atoms
-    {
-        return Err(format!(
-            "build_sae_support_seed: admission does not describe this overcomplete curved shape (lane={:?}, admitted N/P/K={}/{}/{}, requested N/P/K={n_obs}/{output_dim}/{k_atoms})",
-            admission.lane, admission.n_obs, admission.output_dim, admission.n_atoms
-        ));
-    }
-    let budget = admission.topk_budget.ok_or_else(|| {
-        "build_sae_support_seed: curved admission is missing its TopK memory ledger".to_string()
-    })?;
-    if budget.support_k != request.support_k || !budget.streaming_admitted {
-        return Err(format!(
-            "build_sae_support_seed: admission ledger mismatch (ledger s={}, requested s={}, streaming_admitted={})",
-            budget.support_k, request.support_k, budget.streaming_admitted
-        ));
-    }
-
     let (atom_kinds, effective_atom_dim, atom_specs) =
         resolve_support_atoms(request.atom_basis, request.atom_dim)?;
-    let d_max = effective_atom_dim.iter().copied().max().unwrap_or(1);
-    if d_max != budget.d_max {
-        return Err(format!(
-            "build_sae_support_seed: admission ledger d_max={} != effective chart d_max={d_max}",
-            budget.d_max
-        ));
-    }
-
     let width = atom_specs.iter().map(embedded_width).max().unwrap_or(1);
     let routes = route(request.target, k_atoms, width, request.support_k, request.random_state)?;
     // An atom that no row uses would only add a decoder that nothing determines.
@@ -695,12 +662,7 @@ pub fn build_sae_support_term_seed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::front_door::admit_topk_manifold_with_budget;
     use ndarray::array;
-
-    fn admitted(n: usize, p: usize, k: usize, d: usize, s: usize) -> SaeFitAdmission {
-        admit_topk_manifold_with_budget(n, p, k, d, s, usize::MAX).expect("admitted")
-    }
 
     /// Two circles of independent phase in every row, drawn out in eight columns to half axes of
     /// 1.9 by 0.4 and 1.7 by 0.2. The plane of the two long axes varies more than either circle's
@@ -757,20 +719,24 @@ mod tests {
         assert!(rest < 0.01, "{rest:.3e} of the rows' variance is left");
     }
 
-    /// The #2502 mixed portfolio, end to end through BOTH seed stages, in
-    /// milliseconds. This is the micro-repro for the #2602 sphere seam: the
+    /// The #2502 mixed portfolio, end to end through BOTH seed stages.
+    /// This is the micro-repro for the #2602 sphere seam: the
     /// sparse seed builds a 3-wide ambient state for a public-dim-2 sphere,
     /// and the term-seed planner must ask for the geometry by that width --
     /// requesting the public width selected the chart form and refused its
     /// own seed. A 250k-row fit was the only thing that exercised this path.
+    ///
+    /// Each atom has rows of its own, in as many columns as the widest atom, a torus, has
+    /// embedded coordinates. So the seed has a use for every atom, the spheres included.
     #[test]
     fn mixed_portfolio_with_spheres_seeds_end_to_end() {
-        let n = 24usize;
-        let p = 6usize;
+        let (k, wide) = (10usize, 4usize);
+        let (n, p) = (24 * k, wide * k);
         let target = Array2::from_shape_fn((n, p), |(row, col)| {
-            ((row * 7 + col * 3) as f64 * 0.37).sin()
+            let random = splitmix64_hash((row * p + col) as u64) >> 11;
+            let own = row % k == col / wide;
+            if own { random as f64 / (1_u64 << 52) as f64 - 1.0 } else { 0.0 }
         });
-        let k = 10usize;
         let basis: Vec<String> = (0..k)
             .map(|atom| {
                 match atom % 6 {
@@ -796,7 +762,6 @@ mod tests {
             // admission is charged at the EFFECTIVE chart width (the ambient
             // sphere is 3-wide), exactly as the front door computes it via
             // sae_support_effective_atom_dims.
-            admission: admitted(n, p, k, 3, 3),
         })
         .expect("sparse seed accepts the mixed portfolio");
         // Retention drops unrouted atoms; the term seed takes the RETAINED
@@ -819,10 +784,7 @@ mod tests {
             random_state: 11,
         })
         .expect("term seed accepts the sparse state the seed built");
-        assert!(
-            retained_basis.iter().any(|b| b == "sphere"),
-            "the retention must keep at least one sphere for this test to bite"
-        );
+        assert_eq!(retained_basis, basis, "every atom has rows of its own");
         for (atom, plan) in report.atom_plans.iter().enumerate() {
             if retained_basis[atom] == "sphere" {
                 assert_eq!(
@@ -851,7 +813,6 @@ mod tests {
                 atom_dim: &dims,
                 support_k: 3,
                 random_state: 19,
-                admission: admitted(2, 3, 4, 3, 3),
             })
             .expect("seed")
         };
@@ -873,22 +834,6 @@ mod tests {
                 .sum();
             assert_eq!(first.assignment.coords_row(row).len(), expected);
         }
-    }
-
-    #[test]
-    fn seed_refuses_discarded_admission() {
-        let target = array![[1.0, 2.0]];
-        let err = build_sae_support_seed(SaeSupportSeedRequest {
-            target: target.view(),
-            atom_basis: &["periodic".into()],
-            atom_dim: &[1],
-            support_k: 1,
-            random_state: 0,
-            admission: crate::front_door::admit_sae_fit(1, 2, 1).expect("dense"),
-        })
-        .err()
-        .expect("refused");
-        assert!(err.contains("admission does not describe"));
     }
 }
 

@@ -30,10 +30,7 @@
 //! - no realised-rank charge and no collapse-prevention energy enter;
 //! - smoothing is shared per family.
 //!
-//! So a hard-TopK request that crosses `K = P` still changes criteria. The report
-//! carries a [`SaeCriterionScore`] of kind [`SaeCriterionKind::SupportQuasiLaplace`],
-//! [`SaeCriterionScore::difference`] refuses a dense score, and
-//! [`SaeSupportCriterionComponents`] names every term.
+//! So the two do not compare. [`SaeSupportCriterionComponents`] names every term.
 //!
 //! The log determinant and its derivatives come from one factorization, or for many decoders
 //! from products with a few fixed vectors ([`SaeSupportSparseTerm::evidence`]).
@@ -51,7 +48,6 @@ use gam_solve::rho_optimizer::{
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use super::*;
-use crate::front_door::{SaeCriterionKind, SaeCriterionScore};
 
 const SUPPORT_LAML_CONTEXT: &str = "support-sparse TopK grouped LAML";
 
@@ -250,9 +246,8 @@ pub struct SaeSupportOuterReport {
     /// `lambda_smooth`. The term minimizes the penalized objective of the target in its own
     /// units at exactly these strengths, so out-of-sample rows are solved with them.
     pub ard_precisions: Vec<Vec<f64>>,
-    /// The terminal criterion, typed as the support quasi-Laplace score this lane
-    /// minimizes. It does not compare with a dense quasi-Laplace score (#2933 F27).
-    pub criterion: SaeCriterionScore,
+    /// The terminal criterion. It compares only with that of another support-sparse fit.
+    pub criterion: f64,
     /// The named terms `criterion` is assembled from.
     pub criterion_components: SaeSupportCriterionComponents,
     pub fixed_point: SaeSupportFixedPointReport,
@@ -800,7 +795,7 @@ pub fn run_sae_support_outer(
         noise_precision,
         lambda_smooth: terminal.lambda_smooth,
         ard_precisions,
-        criterion: SaeCriterionScore::new(SaeCriterionKind::SupportQuasiLaplace, terminal.cost),
+        criterion: terminal.cost,
         criterion_components: terminal.components,
         fixed_point: terminal.fixed_point,
         outer_iterations: search.iterations,
@@ -925,6 +920,8 @@ pub struct SaeSupportSparseFit {
     /// `1 − RSS/TSS` against the training mean; `1` when the target has no
     /// variance about its mean.
     pub reconstruction_r2: f64,
+    /// Row by row, [`SaeSupportSparseTerm::coordinate_errors`] of the fitted term.
+    pub coordinate_errors: Vec<Vec<Option<f64>>>,
 }
 
 /// The one production path for a hard-TopK manifold SAE fit, at any `K` (#2023). It resolves the `"auto"` portfolio, admits the support-sparse
@@ -939,13 +936,20 @@ pub fn fit_sae_support_sparse(
     resolve_support_auto_atoms(&mut resolved_basis);
     let effective_dims = sae_support_effective_atom_dims(&resolved_basis, &request.atom_dim)?;
     let d_max = effective_dims.iter().copied().max().unwrap_or(1);
-    let admission = crate::front_door::admit_support_manifold(
+    super::streaming_plan::admit_support_fit(
         n_obs,
         output_dim,
         requested_atoms,
         d_max,
         request.support_k,
+        super::sae_host_in_core_budget_bytes().0,
     )?;
+    // Whatever device the caller allows, so a long fit does not leave them guessing (#2573).
+    log::debug!(
+        "support-sparse fit of {requested_atoms} atoms, {} a row, in {output_dim} columns: it has \
+         no GPU kernels and runs on the host",
+        request.support_k
+    );
     let training_mean = request
         .target
         .mean_axis(ndarray::Axis(0))
@@ -960,7 +964,6 @@ pub fn fit_sae_support_sparse(
         atom_dim: &request.atom_dim,
         support_k: request.support_k,
         random_state: request.random_state,
-        admission,
     })?;
     let retained = seed.retained_atom_indices;
     let atom_basis = retained
@@ -995,6 +998,12 @@ pub fn fit_sae_support_sparse(
     })
     .map_err(|error| error.to_string())?;
     let used = outer.drop_unused_atoms()?;
+    let coordinate_errors = outer.term.coordinate_errors(
+        (&request.target - &ndarray::ArrayView1::from(&training_mean)).view(),
+        &outer.lambda_smooth,
+        &outer.ard_precisions,
+        outer.noise_precision,
+    )?;
     let mut fitted = outer.term.reconstruct()?;
     let mut residual_ss = 0.0_f64;
     let mut total_ss = 0.0_f64;
@@ -1018,6 +1027,7 @@ pub fn fit_sae_support_sparse(
         training_mean,
         fitted,
         reconstruction_r2,
+        coordinate_errors,
     })
 }
 
@@ -1753,18 +1763,6 @@ mod tests {
             "explicit hypergradients agree at one state: dense {dense_gradient:?} support \
              {support_gradient:?}, dense saddle refusals {dense_saddle_refusals:?}"
         );
-
-        // Typed identity: the admission names two kinds, and their scores refuse.
-        let dense_kind = crate::front_door::SaeFitLane::DenseCertification
-            .criterion_kind()
-            .expect("dense lane names its criterion");
-        let support_kind = crate::front_door::SaeFitLane::CurvedStreaming
-            .criterion_kind()
-            .expect("support lane names its criterion");
-        assert_ne!(dense_kind, support_kind);
-        let dense_score = SaeCriterionScore::new(dense_kind, dense_value);
-        let support_score = SaeCriterionScore::new(support_kind, evaluation.cost);
-        assert!(dense_score.difference(&support_score).is_err());
     }
 
     /// #2933 F27 S1 — the support value prices the ARD prior's normalizer on every

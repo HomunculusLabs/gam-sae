@@ -24,11 +24,23 @@ class ManifoldSAE:
     def codes(self) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
         """The training rows as :meth:`encode` returns them."""
     @property
+    def coordinate_errors(self) -> NDArray[np.float64]:
+        """The standard errors of the coordinates in :attr:`codes`, in the same places.
+
+        They are relative to the mean over the rows of the same atom: where zero lies on a circle
+        is arbitrary, and what is not known about it is left out. The atoms that the rows use,
+        the noise and the smoothing are taken as known. NaN for a sphere, for an atom with a
+        single row, and if the atoms have more than 2048 coefficients together.
+        """
+    @property
     def explained_variance(self) -> float:
         """On the training rows."""
     @property
     def criterion(self) -> float:
         """The marginal-likelihood score that chose the smoothing; lower is better."""
+    @property
+    def noise_level(self) -> float:
+        """The standard deviation of what no atom explains, in each column."""
     @property
     def smoothing(self) -> list[float]:
         """The selected smoothing strength of each atom."""
