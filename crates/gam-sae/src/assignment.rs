@@ -1796,7 +1796,7 @@ fn softmax_entropy_partition_weighted(
 /// derivation intact.
 ///
 /// Homogeneity is load-bearing exactly as it is for ARD:
-/// [`gam_linalg::utils::smooth_psd_clamp`] is degree-1 in its prefactor, and
+/// [`crate::smooth_clamp::smooth_psd_clamp`] is degree-1 in its prefactor, and
 /// the prefactor carries `λ_sparse`, so
 /// `∂/∂ρ_sparse[majorizer] == majorizer` and the log-strength ρ-channel
 /// ([`assignment_prior_log_strength_hdiag_weighted`]) stays exact by reading
@@ -1825,7 +1825,7 @@ impl ThresholdGateLogitCurvature {
         // no theta-adjoint can differentiate a function no route installs.
         //
         // Writing `C` for the dimensionless clamp
-        // ([`gam_linalg::utils::smooth_psd_clamp`] at unit prefactor) and using
+        // ([`crate::smooth_clamp::smooth_psd_clamp`] at unit prefactor) and using
         // `da/dl = s/tau`, `ds/dl = s(1-2a)/tau`, hence
         // `d(magnitude)/dl = strength*s*(1-2a)/tau^3` and `d(signed)/dl = -2s/tau`:
         //
@@ -1837,13 +1837,13 @@ impl ThresholdGateLogitCurvature {
         // on the deep concave half where `B` carries a hard `0`; and at the seam
         // (`a = 1/2`) it is HALF the exact value -- the C-1 average of the hard
         // clamp's two one-sided slopes, which is what #2339's smoothing is for.
-        let signed_clamp = gam_linalg::utils::smooth_psd_clamp(1.0, signed);
-        let signed_clamp_slope = gam_linalg::utils::smooth_psd_clamp_slope(signed);
+        let signed_clamp = crate::smooth_clamp::smooth_psd_clamp(1.0, signed);
+        let signed_clamp_slope = crate::smooth_clamp::smooth_psd_clamp_slope(signed);
         let third_scale = strength * slope * inv_tau * inv_tau * inv_tau;
         Self {
             activation,
             exact: magnitude * signed,
-            majorized: gam_linalg::utils::smooth_psd_clamp(magnitude, signed),
+            majorized: crate::smooth_clamp::smooth_psd_clamp(magnitude, signed),
             exact_logit_derivative: third_scale
                 * (1.0 - 6.0 * activation + 6.0 * activation * activation),
             majorized_logit_derivative: third_scale

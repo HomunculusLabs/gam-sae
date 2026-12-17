@@ -31,6 +31,7 @@ pub mod randomized_eigen;
 pub mod row_jet_program;
 pub mod rows;
 pub mod shape;
+mod smooth_clamp;
 pub mod structure_harvest;
 #[cfg(test)]
 mod test_support;
