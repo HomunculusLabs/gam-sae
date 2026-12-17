@@ -1571,3 +1571,309 @@ fn evidence_is_a_log_determinant_with_its_derivatives() {
         }
     }
 }
+
+/// gam-sae#13 — the two-atom planted-null fixture. A degree-2 patch atom whose slope row
+/// carries no penalty (stiffness `[0, 0, 8]`) shares every row with a degree-1 patch whose
+/// slope is penalized (stiffness `[0, 1]`). The target is the term's own decode, so the
+/// data fit starts exact. The row-varying decode the data pin is `β₁t + γ₁u`, and the map
+/// `(t, β₁) → (t/b, bβ₁)` holds it fixed at every `b`, while the priors see `b`: the ARD
+/// energy `½αΣt²` falls as `b⁻²` and atom 0's slope penalty is zero at every `b`. Atom 1 is
+/// the control: its slope penalty grows as `b²`, so its slide must stop at the stationarity
+/// `αΣu² = λγ₁²`, as in `the_priors_choose_among_affine_coordinates_2576`.
+///
+/// `quad` is atom 0's planted quadratic coefficient. `0` plants data straight along the
+/// atom — the orbit's energy `½αΣt²b⁻²` then has no minimum. Otherwise the quadratic row
+/// grows as `b²` against stiffness `κ = 8`, and a minimum sits at
+/// `b⁶ = αΣt²/(2λκβ₂²)` from any state on the orbit. `slide` starts the state slid by
+/// `b = slide`: atom 0's coordinates divided, its decoder rows multiplied.
+fn gauge_null_slope_fixture_13(
+    quad: f64,
+    slide: f64,
+) -> (SaeSupportSparseTerm, Array2<f64>, Vec<f64>, Vec<Vec<f64>>) {
+    let rows = 8usize;
+    let (alpha, lambda) = (1.0, 0.5);
+    let patch2: Arc<dyn SaeBasisSecondJet> =
+        Arc::new(EuclideanPatchEvaluator::new(1, 2).expect("patch"));
+    let patch1: Arc<dyn SaeBasisSecondJet> =
+        Arc::new(EuclideanPatchEvaluator::new(1, 1).expect("patch"));
+    let (phi2, jet2) = patch2.evaluate(array![[0.0]].view()).expect("evaluate");
+    let (phi1, jet1) = patch1.evaluate(array![[0.0]].view()).expect("evaluate");
+    let atoms = vec![
+        SaeManifoldAtom::new_with_provided_function_gram(
+            "null-slope",
+            SaeAtomBasisKind::EuclideanPatch,
+            1,
+            phi2,
+            jet2,
+            array![[0.3], [2.0 * slide], [quad * slide * slide]],
+            Array2::from_diag(&array![0.0, 0.0, 8.0]),
+        )
+        .expect("atom")
+        .with_basis_second_jet(patch2),
+        SaeManifoldAtom::new_with_provided_function_gram(
+            "control-slope",
+            SaeAtomBasisKind::Linear,
+            1,
+            phi1,
+            jet1,
+            array![[-0.2], [0.5]],
+            Array2::from_diag(&array![0.0, 1.0]),
+        )
+        .expect("atom")
+        .with_basis_second_jet(patch1),
+    ];
+    let state = SaeAssignmentState::from_topk_support_heterogeneous(
+        rows,
+        2,
+        2,
+        vec![SaeAssignmentAtomSpec::euclidean(1); 2],
+        vec![vec![0, 1]; rows],
+        (0..rows)
+            .map(|row| {
+                let place = (row as f64 - 3.5) / 3.5;
+                vec![(2.5 + 1.5 * place) / slide, place]
+            })
+            .collect(),
+    )
+    .expect("state");
+    let term = SaeSupportSparseTerm::new(atoms, state).expect("term");
+    let target = term.reconstruct().expect("the planted decode");
+    (
+        term,
+        target,
+        vec![lambda, lambda],
+        vec![vec![alpha], vec![alpha]],
+    )
+}
+
+/// Print the terminal triple of the #13 fixture: the slid state's coordinate spread,
+/// decoder row norms, data fit, and the scale derivative of the priors' energy at the
+/// state the solve returned, for both atoms. `Σt²` and `β₁²` trade along the orbit, so
+/// their product is the invariant the data hold; `b = √(startΣt²/Σt²)` is the slide.
+fn report_gauge_terminal_13(
+    label: &str,
+    term: &SaeSupportSparseTerm,
+    target: ArrayView2<'_, f64>,
+    start_sum_t2: f64,
+    report: &SaeSupportFixedPointReport,
+    tolerance: f64,
+    iterate_scale: f64,
+) {
+    let residual = term.raw_residual(target).expect("residual");
+    let worst = residual
+        .iter()
+        .fold(0.0_f64, |worst, value| worst.max(value.abs()));
+    let t: Vec<f64> = (0..term.n_obs())
+        .map(|row| term.assignment.coords_for_slot(row, 0)[0])
+        .collect();
+    let u: Vec<f64> = (0..term.n_obs())
+        .map(|row| term.assignment.coords_for_slot(row, 1)[0])
+        .collect();
+    let sum_t = t.iter().sum::<f64>();
+    let sum_t2 = t.iter().map(|value| value * value).sum::<f64>();
+    let sum_u2 = u.iter().map(|value| value * value).sum::<f64>();
+    let beta = term.atoms[0].decoder_coefficients();
+    let gamma = term.atoms[1].decoder_coefficients();
+    let (b1, b2) = (beta[[1, 0]], beta[[2, 0]]);
+    let g1 = gamma[[1, 0]].abs();
+    let g1_sign = gamma[[1, 0]].signum();
+    // d(energy)/d(ln b) of atom 0 and of the control, as in the #2576 test.
+    let scale0 = -sum_t2 + 8.0 * b2 * b2;
+    let shift0 = -sum_t;
+    let scale1 = -sum_u2 + 0.5 * g1 * g1;
+    let slide = (start_sum_t2 / sum_t2).sqrt();
+    let decode = term.reconstruct().expect("decode");
+    println!(
+        "{label}: rounds {r}, objective {o:.9e}, displacement {d:.3e} (tolerance {t:.3e}, \
+         iterate scale {s:.3e}); slide b = {slide:.4} (start sum t2 {start_sum_t2:.3}); \
+         atom 0: sum t2 {st2:.4} (t in [{tmin:.3}, {tmax:.3}]), beta1 {b1:.6}, beta2 \
+         {b2:.6}, product beta1^2 sum t2 {p:.6}; atom 1: sum u2 {su2:.4}, gamma1 {g1:.6}; \
+         data fit {worst:.3e}; scale derivative atom 0 {scale0:.6}, atom 1 {scale1:.6}, \
+         shift derivative atom 0 {shift0:.6}",
+        r = report.iterations,
+        o = report.objective,
+        d = report.newton_displacement.max_abs(),
+        t = tolerance,
+        s = iterate_scale,
+        st2 = sum_t2,
+        tmin = t.iter().cloned().fold(f64::INFINITY, f64::min),
+        tmax = t.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+        p = b1 * b1 * sum_t2,
+        su2 = sum_u2,
+    );
+    println!(
+        "{label}: terminal t = {t:?}; terminal u = {u:?}; beta0 {b0:.6}, gamma0 {g0:.6}; \
+         beta2 {b2e:.3e}; per-row target = {target_row:?}; per-row decode = {decode_row:?}",
+        b0 = beta[[0, 0]],
+        g0 = gamma[[0, 0]],
+        b2e = b2,
+        target_row = target.column(0).to_vec(),
+        decode_row = decode.column(0).to_vec(),
+    );
+    println!(
+        "{label}: signed gamma1 {g1_signed:.6e}",
+        g1_signed = g1_sign * g1,
+    );
+}
+
+/// gam-sae#13 regime A — data straight along the planted-null atom: the orbit has no
+/// minimum, so the receipt is where the solve stops and what it reports there. Asserts
+/// only the wiring invariant (the data fit stays exact); the printed state is the
+/// measurement.
+#[test]
+fn gauge_null_slope_straight_data_terminal_13() {
+    for slide in [1.0, 4.0] {
+        let (mut term, target, lambda, ard) = gauge_null_slope_fixture_13(0.0, slide);
+        let start_sum_t2: f64 = (0..term.n_obs())
+            .map(|row| {
+                let t = term.assignment.coords_for_slot(row, 0)[0];
+                t * t
+            })
+            .sum();
+        let tolerance = term.fixed_point_tolerance();
+        let label = format!("#13 straight data, quad 0, start slide {slide}");
+        match term.solve_fixed_point(target.view(), &lambda, &ard, tolerance) {
+            Ok(report) => {
+                report_gauge_terminal_13(
+                    &label,
+                    &term,
+                    target.view(),
+                    start_sum_t2,
+                    &report,
+                    tolerance,
+                    term.parameter_iterate_scale(),
+                );
+                let residual = term.raw_residual(target.view()).expect("residual");
+                let worst = residual
+                    .iter()
+                    .fold(0.0_f64, |worst, value| worst.max(value.abs()));
+                assert!(worst < 1.0e-6, "the data fit broke: {worst:.3e}");
+            }
+            Err(error) => println!("{label}: the solve refused: {error}"),
+        }
+    }
+}
+
+/// gam-sae#13 regime B — data curved along the planted-null atom: the quadratic row
+/// against stiffness 8 makes a minimum at `b⁶ = Σt²/(8β₂²)` from any state on the orbit.
+/// The receipt is whether the solve's terminal state sits there.
+#[test]
+fn gauge_null_slope_curved_data_terminal_13() {
+    for slide in [1.0, 4.0] {
+        let (mut term, target, lambda, ard) = gauge_null_slope_fixture_13(0.4, slide);
+        let start_sum_t2: f64 = (0..term.n_obs())
+            .map(|row| {
+                let t = term.assignment.coords_for_slot(row, 0)[0];
+                t * t
+            })
+            .sum();
+        let tolerance = term.fixed_point_tolerance();
+        let label = format!("#13 curved data, quad 0.4, start slide {slide}");
+        match term.solve_fixed_point(target.view(), &lambda, &ard, tolerance) {
+            Ok(report) => {
+                report_gauge_terminal_13(
+                    &label,
+                    &term,
+                    target.view(),
+                    start_sum_t2,
+                    &report,
+                    tolerance,
+                    term.parameter_iterate_scale(),
+                );
+                let b2 = term.atoms[0].decoder_coefficients()[[2, 0]];
+                let sum_t2: f64 = (0..term.n_obs())
+                    .map(|row| {
+                        let t = term.assignment.coords_for_slot(row, 0)[0];
+                        t * t
+                    })
+                    .sum();
+                let stationarity_b = (sum_t2 / (8.0 * b2 * b2)).powf(1.0 / 6.0);
+                println!(
+                    "{label}: stationarity needs a further b of {stationarity_b:.4} from \
+                     the terminal state",
+                );
+                let residual = term.raw_residual(target.view()).expect("residual");
+                let worst = residual
+                    .iter()
+                    .fold(0.0_f64, |worst, value| worst.max(value.abs()));
+                assert!(worst < 1.0e-6, "the data fit broke: {worst:.3e}");
+            }
+            Err(error) => println!("{label}: the solve refused: {error}"),
+        }
+    }
+}
+
+/// gam-sae#13, single atom — the two-atom fixture's control atom dies into the null-slope
+/// atom's row, so the airtight receipt is one degree-2 patch alone (stiffness `[0, 0, 8]`,
+/// `quad` straight or curved), its own decode as the target. There is no other atom to
+/// absorb anything: whatever the solve returns is the single-atom landscape's answer.
+#[test]
+fn gauge_null_slope_single_atom_terminal_13() {
+    for quad in [0.0, 0.4] {
+        let rows = 8usize;
+        let (alpha, lambda) = (1.0, 0.5);
+        let patch2: Arc<dyn SaeBasisSecondJet> =
+            Arc::new(EuclideanPatchEvaluator::new(1, 2).expect("patch"));
+        let (phi, jet) = patch2.evaluate(array![[0.0]].view()).expect("evaluate");
+        let atoms = vec![SaeManifoldAtom::new_with_provided_function_gram(
+            "alone",
+            SaeAtomBasisKind::EuclideanPatch,
+            1,
+            phi,
+            jet,
+            array![[0.3], [2.0], [quad]],
+            Array2::from_diag(&array![0.0, 0.0, 8.0]),
+        )
+        .expect("atom")
+        .with_basis_second_jet(patch2)];
+        let state = SaeAssignmentState::from_topk_support_heterogeneous(
+            rows,
+            1,
+            1,
+            vec![SaeAssignmentAtomSpec::euclidean(1)],
+            vec![vec![0]; rows],
+            (0..rows)
+                .map(|row| vec![2.5 + 1.5 * (row as f64 - 3.5) / 3.5])
+                .collect(),
+        )
+        .expect("state");
+        let mut term = SaeSupportSparseTerm::new(atoms, state).expect("term");
+        let target = term.reconstruct().expect("the planted decode");
+        let start_sum_t2: f64 = (0..term.n_obs())
+            .map(|row| {
+                let t = term.assignment.coords_for_slot(row, 0)[0];
+                t * t
+            })
+            .sum();
+        let tolerance = term.fixed_point_tolerance();
+        let label = format!("#13 single atom, quad {quad}");
+        match term.solve_fixed_point(target.view(), &[lambda], &[vec![alpha]], tolerance) {
+            Ok(report) => {
+                let t: Vec<f64> = (0..term.n_obs())
+                    .map(|row| term.assignment.coords_for_slot(row, 0)[0])
+                    .collect();
+                let sum_t2 = t.iter().map(|value| value * value).sum::<f64>();
+                let beta = term.atoms[0].decoder_coefficients();
+                let residual = term.raw_residual(target.view()).expect("residual");
+                let worst = residual
+                    .iter()
+                    .fold(0.0_f64, |worst, value| worst.max(value.abs()));
+                let slide = (start_sum_t2 / sum_t2).sqrt();
+                println!(
+                    "{label}: rounds {r}, objective {o:.9e}, displacement {d:.3e} \
+                     (tolerance {tolerance:.3e}, iterate scale {s:.3e}); slide b = {slide:.4}; \
+                     sum t2 {sum_t2:.6e}, beta1 {b1:.6}, beta2 {b2:.6e}; terminal t = {t:?}; \
+                     data fit {worst:.3e}",
+                    r = report.iterations,
+                    o = report.objective,
+                    d = report.newton_displacement.max_abs(),
+                    s = term.parameter_iterate_scale(),
+                    b1 = beta[[1, 0]],
+                    b2 = beta[[2, 0]],
+                );
+                assert!(worst < 1.0e-6, "the data fit broke: {worst:.3e}");
+            }
+            Err(error) => println!("{label}: the solve refused: {error}"),
+        }
+    }
+}
