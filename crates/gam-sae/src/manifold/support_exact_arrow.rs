@@ -25,8 +25,9 @@ pub(super) fn curvature_resolution() -> f64 {
 }
 
 /// The most decoder coefficients whose curvature is held as a matrix. A factorization takes
-/// their cube, and beyond this it would be most of the time that a fit takes.
-const MOST_HELD: usize = 2048;
+/// their cube, and Newton steps from products were sixteen times slower at 7,680, the most that was
+/// measured. There one matrix takes 0.5 GB, and the whole fit took 1.65 GB.
+const MOST_HELD: usize = 8192;
 
 /// Whether the curvature of `width` decoder coefficients is held as a matrix.
 pub(super) fn is_held(width: usize) -> bool {
