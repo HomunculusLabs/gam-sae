@@ -153,6 +153,10 @@ pub(super) struct State {
     margins: Vec<f64>,
     /// `Σ c xᵀ` over the centred rows.
     cross: Array2<f64>,
+    /// The best atoms for the codes that the last turn started from.
+    last: Array2<f32>,
+    /// Turns in a row that lowered the error without a restart.
+    run: usize,
     /// Coding passes so far.
     passes: usize,
     seed: u64,
@@ -184,6 +188,8 @@ impl State {
             losses,
             margins: vec![0.0; shape.0 / block_size],
             cross: Array2::zeros(shape),
+            last: Array2::zeros(shape),
+            run: 0,
             passes: 0,
             seed,
         };
@@ -224,24 +230,47 @@ impl State {
 
     /// Fit the atoms to the codes, put unused blocks to work, and code the rows again.
     /// Returns by how much the error fell; it cannot rise.
+    ///
+    /// Many turns in a row move the atoms the same way, each a little. So a turn first goes
+    /// beyond the best atoms by a share of what they moved since the last turn, a larger one
+    /// the longer this works (Nesterov's k / (k + 3)). If the error does not fall that way,
+    /// the rows are coded again with the best atoms.
     pub(super) fn turn(&mut self, rows: &impl Rows, tolerance: f64) -> Result<f64, String> {
         let b = self.dictionary.block_size;
         let uses = Uses::of(self.codes.support.view(), self.margins.len());
+        let mut best = self.dictionary.atoms.clone();
         update(
-            &mut self.dictionary.atoms,
+            &mut best,
             self.codes.support.view(),
             self.codes.values.view(),
             &uses,
             &self.cross,
             tolerance * self.error,
         );
-        let blocks = self.dictionary.atoms.axis_chunks_iter_mut(Axis(0), b);
-        for (block, mut atoms) in blocks.enumerate() {
+        let blocks = best.axis_chunks_iter_mut(Axis(0), b);
+        let blocks = blocks.zip(self.last.axis_chunks_iter_mut(Axis(0), b));
+        for (block, (mut best, mut last)) in blocks.enumerate() {
             if uses.block(block).is_empty() {
-                atoms.fill(0.0);
+                best.fill(0.0);
+                last.fill(0.0);
             }
         }
         let before = self.error;
+        let last = std::mem::replace(&mut self.last, best);
+        if self.run > 0 {
+            let share = self.run as f32 / (self.run + 3) as f32;
+            let kept = (self.codes.clone(), self.losses.clone());
+            self.dictionary.atoms = &self.last + &((&self.last - &last) * share);
+            self.fill(rows);
+            self.code(rows)?;
+            if self.error < before {
+                self.run += 1;
+                return Ok(before - self.error);
+            }
+            (self.codes, self.losses) = kept;
+        }
+        self.run = 1;
+        self.dictionary.atoms.assign(&self.last);
         self.fill(rows);
         self.code(rows)?;
         Ok(before - self.error)
@@ -249,6 +278,7 @@ impl State {
 
     /// Take turns until one lowers the error by no more than the share `tolerance`.
     pub(super) fn settle(&mut self, rows: &impl Rows, tolerance: f64) -> Result<(), String> {
+        self.run = 0;
         self.code(rows)?;
         while self.turn(rows, tolerance)? > tolerance * self.error {}
         Ok(())
@@ -277,6 +307,7 @@ impl State {
     /// Take turns until the error is below `target`, or until it is clear that it will
     /// not get there: gains that go on to fall as they just did have a finite sum.
     fn reaches(&mut self, target: f64, rows: &impl Rows, tolerance: f64) -> Result<bool, String> {
+        self.run = 0;
         self.code(rows)?;
         let mut last = 0.0;
         while self.error >= target {
