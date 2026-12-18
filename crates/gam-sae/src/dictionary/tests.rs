@@ -222,3 +222,228 @@ fn requests_without_an_answer_are_refused() {
         assert!(fit(&rows.view(), &wrong).is_err(), "{wrong:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// What the fit itself can say when the start decides.
+// ---------------------------------------------------------------------------
+
+/// A uniform number in [0, 1) that depends on `seed` alone, as `tests/planted_circles.rs`
+/// draws them.
+fn uniform(seed: u64) -> f64 {
+    let step = |state: u64| {
+        state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407)
+    };
+    (step(step(seed)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Circles in planes of their own, planted as `tests/planted_circles.rs` plants them.
+/// This copy lives in the module because the question is what the fit itself says about
+/// the planes: the module's text (the paragraph on rotations) states that when rows may
+/// use a large part of the blocks, "the start decides" whether the blocks are the
+/// circles' planes, and that all starts explain the variance alike. [`fit`] returns the
+/// error and the codes; [`settle`] also returns what each block explains beyond the
+/// runner-up, which `fit` computes and drops. This fixture holds them side by side with
+/// the true angles, seed by seed, so that a reader can see which of the numbers can tell
+/// the starts apart.
+struct Circles {
+    count: usize,
+    /// Share of the rows that hold each circle.
+    share: f64,
+    /// Orthonormal rows: two for each circle.
+    basis: Array2<f64>,
+}
+
+impl Circles {
+    fn new(count: usize, share: f64, width: usize) -> Self {
+        let mut basis = Array2::<f64>::from_shape_fn((2 * count, width), |(j, i)| {
+            let (i, j) = (i as f64, j as f64);
+            ((i + 1.0) * 0.37 * (j + 1.0)).sin()
+                + 0.5 * (i * 0.11 - j * 0.9).cos()
+                + 0.25 * ((i * 0.017 + j * 0.041) * 1.7).sin()
+        });
+        for j in 0..basis.nrows() {
+            for other in 0..j {
+                let (before, mut row) = basis.multi_slice_mut((s![other, ..], s![j, ..]));
+                let overlap = before.dot(&row);
+                row.scaled_add(-overlap, &before);
+            }
+            let length = basis.row(j).dot(&basis.row(j)).sqrt();
+            assert!(
+                length > 1.0e-9,
+                "direction {j} depends on the ones before it"
+            );
+            basis.row_mut(j).mapv_inplace(|value| value / length);
+        }
+        Self { count, share, basis }
+    }
+
+    /// Rows, and how many circles each of them holds.
+    fn draw(&self, rows: usize, salt: u64) -> (Array2<f32>, Vec<usize>) {
+        let seed = |value: usize| salt.wrapping_add(value as u64);
+        let mut codes = Array2::<f64>::zeros((rows, self.basis.nrows()));
+        let mut held = vec![0; rows];
+        for circle in 0..self.count {
+            let mut active = vec![false; rows];
+            for t in 0..((self.share * rows as f64).round() as usize).max(8) {
+                let jitter = (uniform(seed(circle * 131 + t * 17 + 3)) * 5.0) as usize;
+                active[(circle * rows / self.count + t * 3 + jitter) % rows] = true;
+            }
+            let radius = 1.0 + 0.1 * circle as f64 / self.count as f64;
+            let phase = uniform(seed(circle).wrapping_mul(7).wrapping_add(11));
+            for row in (0..rows).filter(|&row| active[row]) {
+                let angle = std::f64::consts::TAU
+                    * (row as f64 * (0.045 + 0.0007 * circle as f64) + phase);
+                let size = radius * (0.85 + 0.3 * uniform(seed(circle * 977 + row * 2 + 1)));
+                codes[[row, 2 * circle]] = size * angle.cos();
+                codes[[row, 2 * circle + 1]] = size * angle.sin();
+                held[row] += 1;
+            }
+        }
+        let mut data = codes.dot(&self.basis);
+        let width = data.ncols();
+        let noise = 0.04 * data.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let noise = noise / ((rows * width) as f64).sqrt();
+        for ((row, column), value) in data.indexed_iter_mut() {
+            let at = (row * width + column) * 7;
+            let (u, v) = (uniform(seed(at + 3)), uniform(seed(at + 5)));
+            *value +=
+                noise * (-2.0 * u.max(1.0e-12).ln()).sqrt() * (std::f64::consts::TAU * v).cos();
+        }
+        (data.mapv(|value| value as f32), held)
+    }
+
+    /// For each circle, the largest angle between its plane and the closest block.
+    fn angles(&self, atoms: ndarray::ArrayView2<'_, f32>) -> Vec<f64> {
+        let atoms = atoms.mapv(f64::from);
+        (0..self.count)
+            .map(|circle| {
+                let plane = self.basis.slice(s![2 * circle..2 * circle + 2, ..]);
+                let overlaps = plane.dot(&atoms.t());
+                let cosines = overlaps.exact_chunks((2, 2)).into_iter().map(|m| {
+                    let size = m.iter().map(|v| v * v).sum::<f64>();
+                    let area = m[[0, 0]] * m[[1, 1]] - m[[0, 1]] * m[[1, 0]];
+                    let spread = (size * size - 4.0 * area * area).max(0.0).sqrt();
+                    ((size - spread) / 2.0).max(0.0).sqrt()
+                });
+                cosines.fold(0.0, f64::max).min(1.0).acos()
+            })
+            .collect()
+    }
+}
+
+/// The largest angle between the planes of two blocks of two orthonormal rows each.
+fn plane_angle(a: ndarray::ArrayView2<'_, f64>, b: ndarray::ArrayView2<'_, f64>) -> f64 {
+    let overlaps = a.dot(&b.t());
+    let size = overlaps.iter().map(|v| v * v).sum::<f64>();
+    let area = overlaps[[0, 0]] * overlaps[[1, 1]] - overlaps[[0, 1]] * overlaps[[1, 0]];
+    let spread = (size * size - 4.0 * area * area).max(0.0).sqrt();
+    (((size - spread) / 2.0).max(0.0)).sqrt().min(1.0).acos()
+}
+
+/// For each block of `atoms`, the smallest angle to a block of `other`.
+fn closest_angles(
+    atoms: ndarray::ArrayView2<'_, f32>,
+    other: ndarray::ArrayView2<'_, f32>,
+    blocks: usize,
+) -> Vec<f64> {
+    let (atoms, other) = (atoms.mapv(f64::from), other.mapv(f64::from));
+    (0..blocks)
+        .map(|block| {
+            let plane = atoms.slice(s![2 * block..2 * block + 2, ..]);
+            (0..blocks)
+                .map(|rest| plane_angle(plane, other.slice(s![2 * rest..2 * rest + 2, ..])))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect()
+}
+
+/// The module's text: "8 circles, 4 allowed: the start decides. Of eight starts three
+/// find all planes and one finds a single one, and all explain 99.8% of the variance."
+/// The error cannot tell the starts apart, and neither can the share of the variance it
+/// explains, in the rows it was fitted to or in held-out ones. What else does the fit
+/// have? Its margins: what each block explains beyond the runner-up, summed over the
+/// rows that picked it — the numbers [`settle`] returns and [`fit`] drops, the ones the
+/// support blocks prune by. This runs the eight starts and prints, for each, the angles
+/// against the truth beside everything the fit reports or computes, in a sparser regime
+/// where every start finds the planes and a denser one where the start decides. The last
+/// lines ask the one instrument left: the starts themselves, and how few blocks of one
+/// another start leaves unmatched. A measurement, not a promise: nothing below pins what
+/// the starts give, only that the wiring holds.
+#[test]
+fn what_the_fit_says_when_the_start_decides() {
+    for share in [0.25, 0.4] {
+        let (count, width, rows) = (8, 24, 4000);
+        let circles = Circles::new(count, share, width);
+        let (data, held) = circles.draw(rows, 0);
+        let most = held.iter().copied().max().expect("there are rows");
+        let (other, _) = circles.draw(rows, 0x1026_BEEF);
+        let average = held.iter().sum::<usize>() as f64 / rows as f64;
+        println!(
+            "{count} circles, at most {most} in a row ({average:.1} on average), share {share}"
+        );
+        let mut fits = Vec::new();
+        for seed in 0..8 {
+            let config = DictionaryConfig {
+                seed,
+                ..config(count, 2, most)
+            };
+            let fitted = fit(&data.view(), &config).unwrap();
+            let angles = circles.angles(fitted.dictionary.atoms.view());
+            let found = angles.iter().filter(|&&angle| angle < 0.25).count();
+            let worst = angles.iter().copied().fold(0.0, f64::max);
+            let explained = fitted.explained_variance();
+            let held_out = fitted
+                .dictionary
+                .explained_variance(&other.view())
+                .unwrap();
+            let dead = (0..count)
+                .filter(|&block| {
+                    !fitted
+                        .codes
+                        .support
+                        .iter()
+                        .any(|&picked| picked as usize == block)
+                })
+                .count();
+            let (_, margins) =
+                settle(&data.view(), &config, fitted.dictionary.atoms.clone()).unwrap();
+            assert_eq!(margins.len(), count, "one margin per block");
+            let sum: f64 = margins.iter().sum();
+            let weakest = margins.iter().copied().fold(f64::INFINITY, f64::min);
+            let strongest = margins.iter().copied().fold(0.0, f64::max);
+            println!(
+                "seed {seed}: found {found} of {count}, worst angle {worst:.4}, explained \
+                 {explained:.6}, held out {held_out:.6}, dead {dead}, margins sum {sum:.2} \
+                 [{weakest:.3} .. {strongest:.3}], {} passes",
+                fitted.passes
+            );
+            fits.push(fitted.dictionary.atoms.clone());
+        }
+        println!("unmatched blocks between starts (rows: the fit's own blocks):");
+        let unmatched = |own: &Array2<f32>, other: &Array2<f32>| -> usize {
+            closest_angles(own.view(), other.view(), count)
+                .into_iter()
+                .filter(|&angle| angle >= 0.25)
+                .count()
+        };
+        for (seed, own) in fits.iter().enumerate() {
+            let row: Vec<usize> = (0..8)
+                .map(|other| {
+                    if other == seed {
+                        usize::MAX
+                    } else {
+                        unmatched(own, &fits[other])
+                    }
+                })
+                .collect();
+            let least = row
+                .iter()
+                .copied()
+                .filter(|&count| count != usize::MAX)
+                .fold(usize::MAX, usize::min);
+            println!("seed {seed}: {row:?} (least unmatched by another start: {least})");
+        }
+    }
+}
