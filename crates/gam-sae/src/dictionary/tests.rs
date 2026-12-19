@@ -447,3 +447,121 @@ fn what_the_fit_says_when_the_start_decides() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Do the shapes of the codes see what the fit's numbers cannot?
+// ---------------------------------------------------------------------------
+
+/// The module's text states the rotation paragraph, and the fixture above shows that
+/// nothing the fit reports — error, variance, margins, dead blocks — tells the starts
+/// apart when the start decides. [`block_shapes`] judges each block's code cloud against
+/// a selection-corrected Gaussian null: a block whose plane is a circle's should hold a
+/// ring of codes, while a block that rotates several circles' content into one plane
+/// holds their superposition. This fixture asks, seed by seed, whether that verdict
+/// follows the truth: for every block, the smallest angle to a planted circle's plane
+/// beside the shape the codes trace. In the sparser regime every start finds the planes,
+/// so every block should be named a ring; in the regime where the start decides, the
+/// aligned blocks are the question. A measurement, not a promise: the test asserts only
+/// the wiring, and prints the angles beside the verdicts.
+#[test]
+fn the_shapes_of_the_blocks_see_what_the_start_decided() {
+    use crate::shape::ShapeKind;
+    use crate::shape::block_shapes;
+
+    for share in [0.25, 0.4] {
+        let (count, width, rows) = (8, 24, 4000);
+        let circles = Circles::new(count, share, width);
+        let (data, held) = circles.draw(rows, 0);
+        let most = held.iter().copied().max().expect("there are rows");
+        let truth = circles.basis.mapv(|value| value as f32);
+        println!(
+            "{count} circles, at most {most} in a row, share {share}: \
+             the shape of each block's codes, beside its angle to the truth"
+        );
+        for seed in 0..8 {
+            let config = DictionaryConfig {
+                seed,
+                ..config(count, 2, most)
+            };
+            let fitted = fit(&data.view(), &config).unwrap();
+            let angles = closest_angles(fitted.dictionary.atoms.view(), truth.view(), count);
+            // The codes the dictionary's own pursuit gives the rows, in the order of its
+            // picks: what `block_shapes` takes.
+            let codes = fitted.dictionary.encode(&data.view()).unwrap();
+            assert_eq!(codes.support.dim(), (rows, most));
+            assert_eq!(codes.values.dim(), (rows, most * 2));
+            let values = codes
+                .values
+                .view()
+                .into_shape_with_order((rows, most, 2))
+                .expect("the codes are contiguous");
+            let shapes = block_shapes(
+                data.view(),
+                fitted.dictionary.mean.view(),
+                fitted.dictionary.atoms.view(),
+                codes.support.view(),
+                values,
+                0.01,
+                seed as u64 * 977 + 5,
+            )
+            .unwrap();
+            assert_eq!(shapes.len(), count, "one verdict per block");
+            // The raw lengths of the same codes, before the selection is taken out: the
+            // difference between these and the verdict's size is what the correction does.
+            let mut picked = vec![0_usize; count];
+            let mut lengths = vec![0.0_f64; count];
+            for (row, support) in codes.support.outer_iter().enumerate() {
+                for (slot, &block) in support.iter().enumerate() {
+                    if block == EMPTY {
+                        break;
+                    }
+                    let code = codes.values.slice(s![row, slot * 2..slot * 2 + 2]);
+                    let length: f64 = code.dot(&code).sqrt().into();
+                    picked[block as usize] += 1;
+                    lengths[block as usize] += length;
+                }
+            }
+            for (block, shape) in shapes.iter().enumerate() {
+                let verdict = match shape {
+                    Some(shape) => format!(
+                        "{:<8} share {:.2} size {:.3} noise {:.3} gain {:>7.3} p {:.3}",
+                        shape.kind.name(),
+                        shape.share,
+                        shape.size,
+                        shape.noise,
+                        shape.gain,
+                        shape.p_value
+                    ),
+                    None => "unjudged".to_string(),
+                };
+                println!(
+                    "seed {seed} block {block}: angle {:>6.3} |z| {:>5.3} ({} rows) — {verdict}",
+                    angles[block],
+                    if picked[block] > 0 {
+                        lengths[block] / picked[block] as f64
+                    } else {
+                        0.0
+                    },
+                    picked[block]
+                );
+            }
+            let ring = |block: usize| {
+                shapes[block]
+                    .as_ref()
+                    .is_some_and(|shape| shape.kind == ShapeKind::Ring)
+            };
+            let aligned = angles.iter().filter(|&&angle| angle < 0.25).count();
+            let rings = (0..count).filter(|&block| ring(block)).count();
+            let both = (0..count)
+                .filter(|&block| angles[block] < 0.25 && ring(block))
+                .count();
+            let stray = (0..count)
+                .filter(|&block| angles[block] >= 0.25 && ring(block))
+                .count();
+            println!(
+                "seed {seed}: {aligned} of {count} blocks within 0.25 rad of a circle, \
+                 {rings} named rings, {both} of those aligned, {stray} named rings that are not"
+            );
+        }
+    }
+}
