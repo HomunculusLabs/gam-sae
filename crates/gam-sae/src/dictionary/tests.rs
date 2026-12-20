@@ -573,3 +573,231 @@ fn the_shapes_of_the_blocks_see_what_the_start_decided() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Does the raw radial law of the codes see what the shapes could not?
+// ---------------------------------------------------------------------------
+
+/// The fixture above showed [`block_shapes`] cannot tell the starts apart either, and
+/// the reason is in its own algebra: the selection-corrected length is
+/// `sqrt(r² − low²)`, the energy in excess of the row's runner-up, so the correction
+/// removes exactly the radial concentration a ring carries. This fixture asks what is
+/// left to ask: does the raw radial law — the lengths themselves, selection bias and
+/// all — separate the blocks the start put on the circles' planes from the ones it
+/// did not? A ring's held picks concentrate near the planted radius, so the spread of
+/// their squared lengths is small; a block that rotates several circles into one plane
+/// holds their superposition, whose length is a sum at random phases and spreads far
+/// more (for `k` of them, the squared length is `χ²` with `2k` degrees of freedom up
+/// to scale, whose relative spread `1/sqrt(k)` is several times a ring's). The run
+/// also prints what the 12-19 fixture left unexplained: how many near-zero picks each
+/// block absorbs and at which slots, beside the atoms' own cross-correlations —
+/// `fill` orthonormalizes within a block, and nothing in the fit orthonormalizes
+/// between blocks. A measurement, not a promise: the test asserts only
+/// the wiring, and prints the numbers.
+#[test]
+fn the_radial_law_of_the_raw_codes_sees_what_the_shapes_could_not() {
+    // Well above the noise a code carries (~0.02) and well below the smallest radius
+    // a planted circle gives a pick (0.85).
+    let below = 0.25;
+    for share in [0.25, 0.4] {
+        let (count, width, rows) = (8, 24, 4000);
+        let circles = Circles::new(count, share, width);
+        let (data, held) = circles.draw(rows, 0);
+        let most = held.iter().copied().max().expect("there are rows");
+        let truth = circles.basis.mapv(|value| value as f32);
+        println!(
+            "{count} circles, at most {most} in a row, share {share}: \
+             the raw radial law of each block's codes, beside its angle to the truth"
+        );
+        // [within 0.25 rad of a circle][cv2 below 0.25], for the regime's summary.
+        let mut split = [[0_usize; 2]; 2];
+        let mut range = [[(f64::INFINITY, f64::NEG_INFINITY); 2]; 2];
+        for seed in 0..8 {
+            let config = DictionaryConfig {
+                seed,
+                ..config(count, 2, most)
+            };
+            let fitted = fit(&data.view(), &config).unwrap();
+            let angles = closest_angles(fitted.dictionary.atoms.view(), truth.view(), count);
+            // The codes the dictionary's own pursuit gives the rows, in the order of
+            // its picks: the same wiring the fixture above judged.
+            let codes = fitted.dictionary.encode(&data.view()).unwrap();
+            assert_eq!(codes.support.dim(), (rows, most));
+            assert_eq!(codes.values.dim(), (rows, most * 2));
+            let mut lengths: Vec<Vec<f64>> = (0..count).map(|_| Vec::new()).collect();
+            let mut slots = vec![[0_usize; 4]; count];
+            for (row, support) in codes.support.outer_iter().enumerate() {
+                for (slot, &block) in support.iter().enumerate() {
+                    if block == EMPTY {
+                        break;
+                    }
+                    let code = codes.values.slice(s![row, slot * 2..slot * 2 + 2]);
+                    let length: f64 = code.dot(&code).sqrt().into();
+                    lengths[block as usize].push(length);
+                    slots[block as usize][slot.min(3)] += 1;
+                }
+            }
+            // The atoms' own Gram. Within a block the fit keeps it the identity; between
+            // blocks it is whatever the turns left, and nothing constrains it.
+            let gram = fitted.dictionary.atoms.dot(&fitted.dictionary.atoms.t());
+            for block in 0..count {
+                let own = gram.slice(s![block * 2..block * 2 + 2, block * 2..block * 2 + 2]);
+                assert!(
+                    own.iter()
+                        .zip([1.0, 0.0, 0.0, 1.0])
+                        .all(|(&v, want)| (f64::from(v) - want).abs() < 1.0e-2),
+                    "block {block} is not orthonormal: {own:?}"
+                );
+            }
+            let cross: Vec<f64> = (0..count)
+                .map(|block| {
+                    (0..count)
+                        .filter(|&other| other != block)
+                        .map(|other| {
+                            gram.slice(s![block * 2..block * 2 + 2, other * 2..other * 2 + 2])
+                                .iter()
+                                .map(|v| f64::from(*v).abs())
+                                .fold(0.0, f64::max)
+                        })
+                        .fold(0.0, f64::max)
+                })
+                .collect();
+            let atoms = fitted.dictionary.atoms.mapv(f64::from);
+            let nearest: Vec<f64> = (0..count)
+                .map(|block| {
+                    (0..count)
+                        .filter(|&other| other != block)
+                        .map(|other| {
+                            plane_angle(
+                                atoms.slice(s![block * 2..block * 2 + 2, ..]),
+                                atoms.slice(s![other * 2..other * 2 + 2, ..]),
+                            )
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .collect();
+            // (n, mean, cv of the lengths, cv of the squared lengths) over held picks.
+            let stats = |values: &[f64]| -> (usize, f64, f64, f64) {
+                let n = values.len();
+                if n < 2 {
+                    return (n, f64::NAN, f64::NAN, f64::NAN);
+                }
+                let mean = values.iter().sum::<f64>() / n as f64;
+                let var = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
+                    / (n - 1) as f64;
+                let squares: Vec<f64> = values.iter().map(|v| v * v).collect();
+                let square_mean = squares.iter().sum::<f64>() / n as f64;
+                let square_var = squares
+                    .iter()
+                    .map(|v| (v - square_mean).powi(2))
+                    .sum::<f64>()
+                    / (n - 1) as f64;
+                (
+                    n,
+                    mean,
+                    var.sqrt() / mean,
+                    square_var.sqrt() / square_mean,
+                )
+            };
+            let mut cv2s = vec![f64::NAN; count];
+            let mut blobs = vec![0_usize; count];
+            for block in 0..count {
+                let held_pick: Vec<f64> = lengths[block]
+                    .iter()
+                    .copied()
+                    .filter(|&z| z >= below)
+                    .collect();
+                let (held_n, held_mean, cv, cv2) = stats(&held_pick);
+                blobs[block] = lengths[block].len().saturating_sub(held_n);
+                cv2s[block] = cv2;
+                let (_, all_mean, _, _) = stats(&lengths[block]);
+                println!(
+                    "seed {seed} block {block}: angle {:>6.3} picks {:>5} slots {:?} \
+                     blob {:>4} held {:>4} |z| {:>5.3} held |z| {:>5.3} cv {:>5.3} \
+                     cv2 {:>5.3} — nearest {:>5.3} cross {:>4.3}",
+                    angles[block],
+                    lengths[block].len(),
+                    slots[block],
+                    blobs[block],
+                    held_n,
+                    all_mean,
+                    held_mean,
+                    cv,
+                    cv2,
+                    nearest[block],
+                    cross[block]
+                );
+                if cv2.is_finite() {
+                    let aligned = angles[block] < 0.25;
+                    split[aligned as usize][(cv2 < 0.25) as usize] += 1;
+                    let entry = &mut range[aligned as usize][(cv2 < 0.25) as usize];
+                    entry.0 = entry.0.min(cv2);
+                    entry.1 = entry.1.max(cv2);
+                }
+            }
+            // The Pearson correlation between the near-zero picks a block absorbs and
+            // the geometry of the fitted atoms, over this fit's eight blocks.
+            let pearson = |xs: &[f64], ys: &[f64]| -> f64 {
+                if xs.len() < 3 || xs.len() != ys.len() {
+                    return f64::NAN;
+                }
+                let n = xs.len() as f64;
+                let (mean_x, mean_y) = (
+                    xs.iter().sum::<f64>() / n,
+                    ys.iter().sum::<f64>() / n,
+                );
+                let mut num = 0.0;
+                let (mut vx, mut vy) = (0.0, 0.0);
+                for (x, y) in xs.iter().zip(ys) {
+                    num += (x - mean_x) * (y - mean_y);
+                    vx += (x - mean_x).powi(2);
+                    vy += (y - mean_y).powi(2);
+                }
+                if vx <= 0.0 || vy <= 0.0 {
+                    return f64::NAN;
+                }
+                num / (vx * vy).sqrt()
+            };
+            let blob_counts: Vec<f64> = blobs.iter().map(|&n| n as f64).collect();
+            let aligned = (0..count).filter(|&b| angles[b] < 0.25).collect::<Vec<_>>();
+            let misaligned = (0..count).filter(|&b| angles[b] >= 0.25).collect::<Vec<_>>();
+            let bounds = |blocks: &[usize]| -> (f64, f64) {
+                let values: Vec<f64> = blocks
+                    .iter()
+                    .map(|&b| cv2s[b])
+                    .filter(|v| v.is_finite())
+                    .collect();
+                if values.is_empty() {
+                    return (f64::NAN, f64::NAN);
+                }
+                (
+                    values.iter().copied().fold(f64::INFINITY, f64::min),
+                    values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                )
+            };
+            let (aligned_low, aligned_high) = bounds(&aligned);
+            let (mis_low, mis_high) = bounds(&misaligned);
+            println!(
+                "seed {seed}: {} aligned blocks cv2 [{:.3}..{:.3}], {} misaligned \
+                 cv2 [{:.3}..{:.3}]; blob-vs-cross {:+.2}, blob-vs-nearest {:+.2}",
+                aligned.len(),
+                aligned_low,
+                aligned_high,
+                misaligned.len(),
+                mis_low,
+                mis_high,
+                pearson(&blob_counts, &cross),
+                pearson(&blob_counts, &nearest)
+            );
+        }
+        println!(
+            "share {share}: cv2 below {below} — aligned {}/{} (worst {:.3}), \
+             misaligned {}/{} (best {:.3})",
+            split[1][1],
+            split[1][0] + split[1][1],
+            range[1][1].1,
+            split[0][1],
+            split[0][0] + split[0][1],
+            range[0][1].0,
+        );
+    }
+}
