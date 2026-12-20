@@ -305,11 +305,18 @@ impl Circles {
         let width = data.ncols();
         let noise = 0.04 * data.iter().map(|v| v * v).sum::<f64>().sqrt();
         let noise = noise / ((rows * width) as f64).sqrt();
-        for ((row, column), value) in data.indexed_iter_mut() {
-            let at = (row * width + column) * 7;
-            let (u, v) = (uniform(seed(at + 3)), uniform(seed(at + 5)));
-            *value +=
-                noise * (-2.0 * u.max(1.0e-12).ln()).sqrt() * (std::f64::consts::TAU * v).cos();
+        // The first version of this drew each cell from `uniform` of a seed linear in
+        // (row, column). `uniform` is two steps of a linear congruence and mixes
+        // nothing, so the linearity survives: every column advanced the phase by the
+        // same step and every row by another, and the "noise" was a travelling wave on
+        // the (row, column) torus — one plane held most of it, another none (measured:
+        // 0 to 1,849 of 4,000 argmax wins over the true planes, where a fair draw
+        // gives 500 each). A stream drawn through `splitmix64` mixes, so each cell is
+        // its own draw. The 12-19 run's noise-pick counts — 71 to 2,104 where a fair
+        // draw predicts ~1,000 ± 30 — were this wave, not the fit.
+        let mut random = Random(salt ^ 0x5EED_C0DE);
+        for value in data.iter_mut() {
+            *value += noise * f64::from(random.normal());
         }
         (data.mapv(|value| value as f32), held)
     }
@@ -565,3 +572,4 @@ fn the_shapes_of_the_blocks_see_what_the_start_decided() {
         }
     }
 }
+
