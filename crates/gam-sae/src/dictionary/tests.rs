@@ -470,6 +470,22 @@ fn what_the_fit_says_when_the_start_decides() {
 /// so every block should be named a ring; in the regime where the start decides, the
 /// aligned blocks are the question. A measurement, not a promise: the test asserts only
 /// the wiring, and prints the angles beside the verdicts.
+///
+/// Measured on the mixer-drawn noise (the run after the travelling wave was taken out):
+/// the verdict is a constant. Of 128 blocks, 118 are named `ray` with share 0.29–0.47,
+/// size 0.006–0.026 and `p = 0.010` — the α floor, the smallest value 99 comparison
+/// clouds can give — and the other 10 are `none`; not one block in either regime is
+/// named a ring, and no verdict separates the 61 aligned blocks from the 3 misaligned
+/// ones. The first run of this fixture, on the wave, named 4 of 64 sparse blocks rings;
+/// those four were the blocks the wave had starved of noise picks, and they no longer
+/// exist. The constant has the composition algebra behind it: a row that holds two
+/// co-fired circles gives the first-picked one a deselection floor at the runner-up's
+/// energy, collapsing its cloud point to the centre, while the second keeps near full
+/// radius and the noise picks add centre mass — every block's corrected cloud is the
+/// same centre-heavy mixture, so every block gets the same verdict. The verdict reads
+/// the fixture's co-occurrence, not the blocks' geometry. The gain column alone varies;
+/// its top values land on the co-absorber and a superposition (the same blocks the
+/// radial report flags), while a misaligned single tilt sits with the healthy ones.
 #[test]
 fn the_shapes_of_the_blocks_see_what_the_start_decided() {
     use crate::shape::ShapeKind;
