@@ -45,7 +45,7 @@ use statrs::function::gamma::ln_gamma;
 use std::f64::consts::{PI, TAU};
 
 mod codes;
-pub use codes::block_shapes;
+pub use codes::{block_radial, block_shapes};
 
 /// An EM fit ends when a pass adds less than this to the log likelihood. Verdicts turn on whole nats.
 const TOLERANCE: f64 = 1e-3;
@@ -98,6 +98,32 @@ pub struct Shape {
     /// How often the comparison clouds look at least as shaped: one in as many as were drawn until the
     /// first did, or until the false positive rate was reached (Besag and Clifford 1991).
     pub p_value: f64,
+}
+
+/// The radial law of one block's raw codes, beside the fit's other blocks.
+#[derive(Debug, Clone)]
+pub struct Radial {
+    /// How many picks the block holds.
+    pub picks: usize,
+    /// How many of them lie above [`Self::cut`]: the picks the law is taken over.
+    pub held: usize,
+    /// Where the block's own lengths part company with the near-zero picks the pursuit hands
+    /// it: where two lognormal parts fitted to its lengths cross. 0 when it has one part.
+    pub cut: f64,
+    /// The mean length of the held picks.
+    pub mean: f64,
+    /// The spread of the held lengths, over their mean.
+    pub cv: f64,
+    /// The spread of the held squared lengths, over their mean. Near 0 for the picks of one
+    /// circle at its radius; about `1/sqrt(k)` for a superposition of `k` at random phases;
+    /// 1 for noise picks alone, whose squared lengths are exponential.
+    pub cv2: f64,
+    /// How many more picks the block holds than the median block. A block that holds another
+    /// block's rows holds their picks as well.
+    pub excess: f64,
+    /// [`Self::cv2`]'s distance from the blocks' median, in units of 1.4826 times their
+    /// median absolute deviation. 0 when the blocks agree to the last digit.
+    pub z: f64,
 }
 
 /// Name the shape of `points` (`n × b`, `b ≥ 2`), or none. `false_positive_rate` is the chance that a Gaussian cloud is

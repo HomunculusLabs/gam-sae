@@ -11,10 +11,11 @@ A fit is returned only when it met its stopping rule. Otherwise it raises
 :class:`ConvergenceError`. The logger ``gam_sae`` reports progress.
 """
 
-from ._dictionary import Codes, Dictionary, fit_dictionary
+from ._dictionary import BlockReport, Codes, Dictionary, fit_dictionary
 from ._rust import ConvergenceError, ManifoldSAE, Shape, fit_manifold, shape_of
 
 __all__ = [
+    "BlockReport",
     "Codes",
     "ConvergenceError",
     "Dictionary",

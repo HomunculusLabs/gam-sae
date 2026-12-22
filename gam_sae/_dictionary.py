@@ -22,6 +22,20 @@ class Codes(NamedTuple):
 
 
 @dataclass(frozen=True)
+class BlockReport:
+    """One block of the dictionary as the fit's own instruments see it."""
+
+    shape: _rust.Shape
+    """What :meth:`Dictionary.shapes` said. Where the blocks share rows the verdict is the
+    same for every block and the p-value sits at the floor, so read the gain beside it."""
+    radial: _rust.Radial
+    """The law of the block's raw code lengths, calibrated against the fit's other blocks.
+    ``z`` says how far the spread of its squared lengths is from the blocks' median, in
+    robust units: the blocks whose radial law is not the population's. ``excess`` says how
+    many more picks it holds than the median block."""
+
+
+@dataclass(frozen=True)
 class Dictionary:
     """A fitted dictionary: ``x ~ mean + sum of (block coordinates) @ (block atoms)``."""
 
@@ -64,6 +78,30 @@ class Dictionary:
             X, self.mean, self.decoder, *self.encode(X), false_positive_rate, seed
         )
         return {block: shape for block, shape in enumerate(shapes) if shape is not None}
+
+    def block_report(
+        self, X: ArrayLike, *, false_positive_rate: float = 0.01, seed: int = 0
+    ) -> dict[int, BlockReport]:
+        """What the fit itself can say about each block of two atoms.
+
+        The verdict of :meth:`shapes` — a constant where the blocks share rows — beside
+        the raw radial law of the block's codes, whose cut and threshold are the fit's
+        own: the cut is where two lognormal parts fitted to the block's lengths cross,
+        and each block's spread is read against the median of the others. A block that
+        holds one feature's picks near a radius sits with the population; one that holds
+        a superposition of features, or another block's rows, stands out in ``z`` and
+        ``excess``. Nothing in the report knows the scale of the data.
+        """
+        codes = self.encode(X)
+        shapes = _rust.block_shapes(
+            X, self.mean, self.decoder, *codes, false_positive_rate, seed
+        )
+        radial = _rust.block_radial(self.decoder, *codes)
+        return {
+            block: BlockReport(shape=shape, radial=law)
+            for block, (shape, law) in enumerate(zip(shapes, radial))
+            if shape is not None and law is not None
+        }
 
     def save(self, path: str | Path) -> None:
         """Write the model as a NumPy ``.npz`` archive."""

@@ -69,3 +69,25 @@ def test_codes_that_name_no_block_are_refused(model: gam_sae.Dictionary) -> None
 def test_a_budget_that_splits_a_block_is_refused(planted: tuple[np.ndarray, np.ndarray]) -> None:
     with pytest.raises(ValueError, match="block"):
         gam_sae.fit_dictionary(planted[0], 8, active=3)
+
+
+def test_the_block_report_judges_every_used_block(
+    planted: tuple[np.ndarray, np.ndarray], model: gam_sae.Dictionary
+) -> None:
+    """The verdict beside the radial law, with the cut and threshold the fit sets itself."""
+    X, _ = planted
+    report = model.block_report(X)
+    assert 1 <= len(report) <= 4
+    for block, entry in report.items():
+        assert isinstance(entry, gam_sae.BlockReport)
+        assert entry.shape.name in {"ray", "line", "ring", "sphere", "clusters", "none"}
+        assert 2 <= entry.radial.held <= entry.radial.picks
+        assert np.isfinite(entry.radial.cv2) and np.isfinite(entry.radial.z)
+    # The radial law is the same instrument with the selection left in: judging it
+    # directly on the codes agrees with the report, block by block.
+    codes = model.encode(X)
+    direct = gam_sae._rust.block_radial(model.decoder, *codes)
+    for block, entry in report.items():
+        law = direct[block]
+        assert law is not None
+        assert law.cv2 == entry.radial.cv2

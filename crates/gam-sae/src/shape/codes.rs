@@ -15,7 +15,7 @@
 //! comparison clouds of a block have the axes of its own codes, with new signs and new lengths. For Gaussian activations
 //! around the dictionary's mean, these clouds and the block's own are exchangeable, whatever `Σ` and the dictionary are.
 
-use super::{CHUNK, Shape, check, comparisons, judge};
+use super::{CHUNK, Radial, Shape, check, comparisons, judge};
 use crate::dictionary::{DEPENDENT, multiply_transposed};
 use faer::Side;
 use gam_linalg::faer_ndarray::FaerCholesky;
@@ -76,6 +76,204 @@ struct Code {
     rate: f64,
     /// `rate` times the squared length. Exponential with mean one for Gaussian activations.
     excess: f64,
+}
+
+/// The radial law of the raw codes of each block of two atoms, beside the fit's other
+/// blocks. `None` for a block that fewer than 12 rows use, or whose cut leaves fewer than
+/// 2 picks above it.
+///
+/// [`block_shapes`] judges the codes with the selection taken out, and the correction
+/// removes the very concentration a ring carries: measured on a co-occurring dictionary
+/// its verdict is the same for every block. This report leaves the selection in, and
+/// calibrates each block against the others instead. A block on one circle holds its picks
+/// near the circle's radius, whose squared lengths spread little; a block that rotates
+/// several circles into one plane holds their superposition, whose squared length is a
+/// chi-square up to scale and spreads `1/sqrt(k)`; a block fed only the pursuit's noise
+/// picks holds an exponential, whose square spreads 1. The near-zero picks are told apart
+/// by fitting two lognormal parts to the block's own lengths — the pursuit hands a block
+/// noise picks beside its real ones — and the count above the cut, set beside the median
+/// block's, says whether the block holds another block's rows as well. Nothing in the
+/// report knows the scale of the data: the cut is the block's own, and the spread is
+/// measured against the median and median absolute deviation of the other blocks', so the
+/// blocks whose radial law is not the population's stand out however the data is scaled.
+///
+/// `atoms` holds two rows for each block, `blocks` and `values` the codes that the
+/// dictionary's pursuit gives `rows` less `mean`, in the order of its picks, as
+/// [`block_shapes`] takes them.
+pub fn block_radial(
+    atoms: ArrayView2<'_, f32>,
+    blocks: ArrayView2<'_, u32>,
+    values: ArrayView3<'_, f32>,
+) -> Result<Vec<Option<Radial>>, String> {
+    let (count, _) = atoms.dim();
+    let (rows, slots, size) = values.dim();
+    if size != 2 {
+        return Err(format!(
+            "radial laws are defined for blocks of two atoms; these have {size}"
+        ));
+    }
+    if blocks.dim() != (rows, slots) || count % 2 != 0 {
+        return Err("atoms and codes do not belong together".to_string());
+    }
+    let mut lengths: Vec<Vec<f64>> = (0..count / 2).map(|_| Vec::new()).collect();
+    for (row, support) in blocks.outer_iter().enumerate() {
+        for (slot, &block) in support.iter().enumerate() {
+            let code = values.slice(s![row, slot, ..]);
+            if code.iter().any(|&value| value != 0.0) {
+                if block as usize >= count / 2 {
+                    return Err(format!("there is no block {block}"));
+                }
+                let (x, y) = (f64::from(code[0]), f64::from(code[1]));
+                lengths[block as usize].push((x * x + y * y).sqrt());
+            }
+        }
+    }
+    // (picks, held, cut, mean, cv, cv2) per block, `None` where it cannot be judged.
+    let parts: Vec<Option<(usize, usize, f64, f64, f64, f64)>> = lengths
+        .iter()
+        .map(|lengths| {
+            if lengths.len() < 12 {
+                return None;
+            }
+            let cut = cut(lengths);
+            let held: Vec<f64> = lengths.iter().copied().filter(|&l| l >= cut).collect();
+            if held.len() < 2 {
+                return None;
+            }
+            let spread = |values: &[f64], mean: f64| {
+                (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
+                    / (values.len() - 1) as f64)
+                    .sqrt()
+            };
+            let mean = held.iter().sum::<f64>() / held.len() as f64;
+            let squares: Vec<f64> = held.iter().map(|l| l * l).collect();
+            let square_mean = squares.iter().sum::<f64>() / squares.len() as f64;
+            Some((
+                lengths.len(),
+                held.len(),
+                cut,
+                mean,
+                spread(&held, mean) / mean,
+                spread(&squares, square_mean) / square_mean,
+            ))
+        })
+        .collect();
+    let median = |mut values: Vec<f64>| {
+        if values.is_empty() {
+            return f64::NAN;
+        }
+        values.sort_by(|a, b| a.total_cmp(b));
+        let middle = values.len() / 2;
+        if values.len() % 2 == 1 {
+            values[middle]
+        } else {
+            0.5 * (values[middle - 1] + values[middle])
+        }
+    };
+    let cv2s: Vec<f64> = parts.iter().filter_map(|part| part.map(|part| part.5)).collect();
+    let helds: Vec<f64> = parts
+        .iter()
+        .filter_map(|part| part.map(|part| part.1 as f64))
+        .collect();
+    let median_cv2 = median(cv2s.clone());
+    let median_held = median(helds);
+    let scale = 1.4826
+        * median(cv2s.iter().map(|cv2| (cv2 - median_cv2).abs()).collect());
+    Ok(parts
+        .into_iter()
+        .map(|part| {
+            let (picks, held, cut, mean, cv, cv2) = part?;
+            let z = if scale > 0.0 && cv2.is_finite() {
+                (cv2 - median_cv2) / scale
+            } else {
+                0.0
+            };
+            let excess = if median_held.is_finite() {
+                held as f64 - median_held
+            } else {
+                0.0
+            };
+            Some(Radial {
+                picks,
+                held,
+                cut,
+                mean,
+                cv,
+                cv2,
+                excess,
+                z,
+            })
+        })
+        .collect())
+}
+
+/// Where the block's lengths part company with their near-zero picks: the crossing of two
+/// lognormal parts fitted by expectation maximization, started at the 5th and 95th
+/// percentiles. 0 when the lengths have one part: their 95th percentile is less than four
+/// times their 5th, or the fitted parts ended closer than that.
+fn cut(lengths: &[f64]) -> f64 {
+    let mut sorted = lengths.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let at = |share: f64| sorted[((sorted.len() - 1) as f64 * share).round() as usize];
+    let (low, high) = (at(0.05), at(0.95));
+    if high < 4.0 * low {
+        return 0.0;
+    }
+    let logs: Vec<f64> = sorted.iter().map(|l| l.ln()).collect();
+    // Two lognormal parts: (mean, spread, share) of each in log space.
+    let mut parts = [[low.ln(), 0.5, 0.5], [high.ln(), 0.5, 0.5]];
+    fn density(x: f64, parts: &[[f64; 3]; 2], part: usize) -> f64 {
+        let [mean, spread, share] = parts[part];
+        share.ln() - spread.ln() - (x - mean).powi(2) / (2.0 * spread * spread)
+    }
+    for _ in 0..100 {
+        let weights: Vec<[f64; 2]> = logs
+            .iter()
+            .map(|&x| {
+                let odds = (density(x, &parts, 1) - density(x, &parts, 0)).exp();
+                [1.0 / (1.0 + odds), odds / (1.0 + odds)]
+            })
+            .collect();
+        let mut moments = [[0.0; 3]; 2];
+        for (&x, weight) in logs.iter().zip(&weights) {
+            for part in 0..2 {
+                moments[part][0] += weight[part];
+                moments[part][1] += weight[part] * x;
+                moments[part][2] += weight[part] * x * x;
+            }
+        }
+        let mut moved = false;
+        for part in 0..2 {
+            let total = moments[part][0].max(f64::MIN_POSITIVE);
+            let mean = moments[part][1] / total;
+            let variance = (moments[part][2] / total - mean * mean).max(1.0e-4);
+            moved |= (mean - parts[part][0]).abs() > 1.0e-6;
+            parts[part][0] = mean;
+            parts[part][1] = variance.sqrt();
+            parts[part][2] = total / logs.len() as f64;
+        }
+        if !moved {
+            break;
+        }
+    }
+    if (parts[1][0] - parts[0][0]).exp() < 4.0 {
+        return 0.0;
+    }
+    // Where the two parts cross, by bisection between their means.
+    let balance = |x: f64| density(x, &parts, 0) - density(x, &parts, 1);
+    let (mut low, mut high) = (parts[0][0], parts[1][0]);
+    if balance(low) > 0.0 && balance(high) < 0.0 {
+        for _ in 0..40 {
+            let middle = 0.5 * (low + high);
+            if balance(middle) > 0.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        return low.exp();
+    }
+    (0.5 * (low + high)).exp()
 }
 
 impl Code {

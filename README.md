@@ -54,6 +54,16 @@ a dictionary this needs care: a block is only used where its codes are large, so
 noise they leave the centre empty and look like a ring. `shapes` takes that effect out.
 Without this, 697 of 800 blocks on noise were given a shape.
 
+Where the blocks share rows — which a dictionary makes by design — the verdict follows the
+co-occurrence, not the geometry: measured on rows built from eight co-occurring circles,
+every block gets the same verdict and a p-value at the floor, whatever plane the start put
+it on. `sae.block_report(activations)` reports what the fit itself can still say there:
+each verdict beside the radial law of the block's raw codes. The cut between a block's real
+picks and the noise picks the pursuit hands it is fitted to the block's own lengths, and
+its spread is read against the median of the other blocks, so nothing in the report knows
+the scale of the data. On those same circles it flags every block that holds a
+superposition of circles or another block's rows — aligned or not — and no healthy block.
+
 Clouds without a shape that were given one, where 1 in 100 was asked for:
 
 | Cloud | 100 points | 500 points |

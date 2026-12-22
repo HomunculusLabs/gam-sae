@@ -134,6 +134,44 @@ def block_shapes(
     seed: int,
 ) -> list[Shape | None]: ...
 
+class Radial:
+    """The radial law of one block's raw codes, beside the fit's other blocks."""
+
+    @property
+    def picks(self) -> int:
+        """How many picks the block holds."""
+    @property
+    def held(self) -> int:
+        """How many picks lie above `cut`: the picks the law is taken over."""
+    @property
+    def cut(self) -> float:
+        """Where the block's lengths part company with their near-zero picks: the crossing
+        of two lognormal parts fitted to them. 0 when they have one part."""
+    @property
+    def mean(self) -> float:
+        """The mean length of the held picks."""
+    @property
+    def cv(self) -> float:
+        """The spread of the held lengths, over their mean."""
+    @property
+    def cv2(self) -> float:
+        """The spread of the held squared lengths, over their mean. Near 0 for the picks of
+        one circle at its radius, about 1/sqrt(k) for a superposition of k, 1 for noise."""
+    @property
+    def excess(self) -> float:
+        """How many more picks the block holds than the median block."""
+    @property
+    def z(self) -> float:
+        """`cv2`'s distance from the blocks' median, in units of 1.4826 times their median
+        absolute deviation. 0 when they agree to the last digit."""
+
+def block_radial(
+    decoder: NDArray[np.float32],
+    blocks: NDArray[np.uint32],
+    codes: NDArray[np.float32],
+) -> list[Radial | None]: ...
+
+
 def fit_dictionary(
     x: ArrayLike, n_atoms: int, *, active: int, block_size: int, tolerance: float, seed: int
 ) -> dict[str, Any]: ...

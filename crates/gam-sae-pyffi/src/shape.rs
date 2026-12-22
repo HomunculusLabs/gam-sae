@@ -29,12 +29,49 @@ impl From<gam_sae::shape::Shape> for Shape {
     }
 }
 
+#[pyclass(module = "gam_sae", frozen, get_all)]
+pub(crate) struct Radial {
+    picks: usize,
+    held: usize,
+    cut: f64,
+    mean: f64,
+    cv: f64,
+    cv2: f64,
+    excess: f64,
+    z: f64,
+}
+
+impl From<gam_sae::shape::Radial> for Radial {
+    fn from(radial: gam_sae::shape::Radial) -> Self {
+        Self {
+            picks: radial.picks,
+            held: radial.held,
+            cut: radial.cut,
+            mean: radial.mean,
+            cv: radial.cv,
+            cv2: radial.cv2,
+            excess: radial.excess,
+            z: radial.z,
+        }
+    }
+}
+
 #[pymethods]
 impl Shape {
     fn __repr__(&self) -> String {
         format!(
             "Shape(name={:?}, count={}, share={:.2}, size={:.3}, noise={:.3}, gain={:.3}, p_value={:.3})",
             self.name, self.count, self.share, self.size, self.noise, self.gain, self.p_value
+        )
+    }
+}
+
+#[pymethods]
+impl Radial {
+    fn __repr__(&self) -> String {
+        format!(
+            "Radial(picks={}, held={}, cut={:.3}, mean={:.3}, cv={:.3}, cv2={:.3}, excess={:+.1}, z={:.2})",
+            self.picks, self.held, self.cut, self.mean, self.cv, self.cv2, self.excess, self.z
         )
     }
 }
@@ -87,4 +124,24 @@ pub(crate) fn block_shapes<'py>(
             .collect()
     })
     .map_err(value_error)
+}
+
+/// The radial law of every block's raw codes, beside the fit's other blocks, or `None`
+/// where it cannot be judged.
+#[pyfunction]
+pub(crate) fn block_radial<'py>(
+    py: Python<'py>,
+    decoder: PyReadonlyArray2<'py, f32>,
+    blocks: PyReadonlyArray2<'py, u32>,
+    codes: PyReadonlyArray3<'py, f32>,
+) -> PyResult<Vec<Option<Radial>>> {
+    let (decoder, blocks, codes) = (decoder.as_array(), blocks.as_array(), codes.as_array());
+    detached(py, || gam_sae::shape::block_radial(decoder, blocks, codes))
+        .map(|report| {
+            report
+                .into_iter()
+                .map(|radial| radial.map(Radial::from))
+                .collect()
+        })
+        .map_err(value_error)
 }

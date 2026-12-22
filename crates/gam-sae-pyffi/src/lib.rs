@@ -40,8 +40,10 @@ fn rust_extension(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(dictionary::encode_dictionary, module)?)?;
     module.add_function(wrap_pyfunction!(dictionary::decode_dictionary, module)?)?;
     module.add_class::<shape::Shape>()?;
+    module.add_class::<shape::Radial>()?;
     module.add_function(wrap_pyfunction!(shape::shape_of, module)?)?;
     module.add_function(wrap_pyfunction!(shape::block_shapes, module)?)?;
+    module.add_function(wrap_pyfunction!(shape::block_radial, module)?)?;
     module.add_function(wrap_pyfunction!(operators::psd_top_eigenpairs, module)?)?;
     module.add_function(wrap_pyfunction!(operators::psd_deflated_trace, module)?)?;
     module.add_function(wrap_pyfunction!(operators::kl_rounding_band, module)?)

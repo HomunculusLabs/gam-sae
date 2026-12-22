@@ -817,3 +817,105 @@ fn the_radial_law_of_the_raw_codes_sees_what_the_shapes_could_not() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Can the radial report set its own cut and threshold?
+// ---------------------------------------------------------------------------
+
+/// The fixtures above measured the radial law with numbers the library cannot know on
+/// real data: the cut at 0.25, set between the fixture's noise and its radii, and the
+/// reading of cv2 beside it. [`block_radial`] is the library's own version of that
+/// measurement: the cut comes from two lognormal parts fitted to each block's own
+/// lengths, and each block's cv2 is read against the median and median absolute
+/// deviation of the fit's other blocks. This fixture asks whether those self-set numbers
+/// find what the hand-set ones did — the superpositions and the co-absorber — without
+/// the fit's scale. A measurement, not a promise: the test asserts only the wiring, and
+/// prints the report beside each block's angle to the truth.
+///
+/// Measured: the report needs none of the fixture's numbers. The cut the blocks set for
+/// themselves — 0.40–0.51 on the healthy ones, 0.12–0.15 on the mixed ones — leaves
+/// exactly the 1,000 planted picks of each circle held in the sparse regime and
+/// 1,498–1,515 of their 1,600 in the degenerate one (the rest went to the mixed blocks),
+/// the same work the hand-set 0.25 did only because the fixture's scale was known. The
+/// calibration flags 4 of the 64 degenerate blocks and none of the 64 sparse ones: the
+/// two superpositions (seed 0, blocks 6 and 7, cv2 0.690 and 0.694, z ≈ 321 and 323,
+/// about 500 picks beyond the median each), the co-absorber (seed 4, block 7, aligned at
+/// 0.008 rad and still the farthest out at cv2 0.705, z 350, excess +469) and the single
+/// tilt (seed 4, block 0, 0.645 rad, cv2 0.236, z 40). Those are the four blocks the
+/// 12-20 analysis had to identify by hand, and the tilt is the one the hand-set
+/// threshold missed: the healthy population is tight enough (cv2 0.173–0.176) that its
+/// median absolute deviation puts 0.236 forty units out, so the blind zone the 12-20
+/// cut reported was an artifact of the constant, not of the instrument. No healthy
+/// block is flagged; their |z| stays under 2.8. The z > 3 the fixture prints is a
+/// reading, not a guarantee — the shape test above carries a false-positive rate, and
+/// this report carries only the calibration: how far a block sits from its population.
+#[test]
+fn the_radial_report_sets_its_own_cut_and_threshold() {
+    use crate::shape::block_radial;
+
+    for share in [0.25, 0.4] {
+        let (count, width, rows) = (8, 24, 4000);
+        let circles = Circles::new(count, share, width);
+        let (data, held) = circles.draw(rows, 0);
+        let most = held.iter().copied().max().expect("there are rows");
+        let truth = circles.basis.mapv(|value| value as f32);
+        println!(
+            "{count} circles, at most {most} in a row, share {share}: \
+             the radial report of each block, beside its angle to the truth"
+        );
+        let mut flagged = 0_usize;
+        let mut judged = 0_usize;
+        for seed in 0..8 {
+            let config = DictionaryConfig {
+                seed,
+                ..config(count, 2, most)
+            };
+            let fitted = fit(&data.view(), &config).unwrap();
+            let angles = closest_angles(fitted.dictionary.atoms.view(), truth.view(), count);
+            let codes = fitted.dictionary.encode(&data.view()).unwrap();
+            let values = codes
+                .values
+                .view()
+                .into_shape_with_order((rows, most, 2))
+                .expect("the codes are contiguous");
+            let report =
+                block_radial(fitted.dictionary.atoms.view(), codes.support.view(), values)
+                    .unwrap();
+            assert_eq!(report.len(), count, "one report per block");
+            for (block, radial) in report.iter().enumerate() {
+                let Some(radial) = radial else {
+                    println!("seed {seed} block {block}: unjudged");
+                    continue;
+                };
+                judged += 1;
+                let flag = if radial.z > 3.0 { "  <-- flagged" } else { "" };
+                println!(
+                    "seed {seed} block {block}: angle {:>6.3} picks {:>5} held {:>5} \
+                     cut {:>5.3} |z| {:>5.3} cv2 {:>5.3} excess {:+6.1} z {:>7.2}{flag}",
+                    angles[block],
+                    radial.picks,
+                    radial.held,
+                    radial.cut,
+                    radial.mean,
+                    radial.cv2,
+                    radial.excess,
+                    radial.z
+                );
+                flagged += (radial.z > 3.0) as usize;
+            }
+            let flags: Vec<f64> = report
+                .iter()
+                .enumerate()
+                .filter(|(_, radial)| radial.as_ref().is_some_and(|radial| radial.z > 3.0))
+                .map(|(block, _)| angles[block])
+                .collect();
+            println!(
+                "seed {seed}: {} blocks flagged (z > 3), at angles {flags:?}",
+                flags.len()
+            );
+        }
+        println!(
+            "share {share}: {flagged} of {judged} judged blocks flagged across 8 seeds"
+        );
+    }
+}
