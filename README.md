@@ -63,6 +63,10 @@ picks and the noise picks the pursuit hands it is fitted to the block's own leng
 its spread is read against the median of the other blocks, so nothing in the report knows
 the scale of the data. On those same circles it flags every block that holds a
 superposition of circles or another block's rows — aligned or not — and no healthy block.
+On an overcomplete fit — more blocks than the data needs — the spare blocks can settle
+into one another's span, and the pursuit's late picks then get least squares codes tens to
+hundreds of times the rows they explain: the report reads that blow-up (a cv2 far above
+any law's reach), and its population calibration goes blind with it.
 
 Clouds without a shape that were given one, where 1 in 100 was asked for:
 

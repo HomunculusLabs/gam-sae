@@ -116,7 +116,9 @@ pub struct Radial {
     pub cv: f64,
     /// The spread of the held squared lengths, over their mean. Near 0 for the picks of one
     /// circle at its radius; about `1/sqrt(k)` for a superposition of `k` at random phases;
-    /// 1 for noise picks alone, whose squared lengths are exponential.
+    /// 0.46–0.75 for the noise picks a pursuit hands a block, the largest of its rivals'
+    /// noise energies (1 if the noise were unselected); far above 1 for the picks a solve
+    /// on near-dependent atoms blows up.
     pub cv2: f64,
     /// How many more picks the block holds than the median block. A block that holds another
     /// block's rows holds their picks as well.

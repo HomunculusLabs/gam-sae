@@ -919,3 +919,402 @@ fn the_radial_report_sets_its_own_cut_and_threshold() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The ladder's last rung: the blocks that hold only noise.
+// ---------------------------------------------------------------------------
+
+/// A diagnostic probe for the blown picks the fixture above found: for the
+/// worst blocks of one fit per width, the picked sets of the longest picks
+/// with the smallest Cholesky pivot of each set's Gram — the number the least
+/// squares solve divides by — beside the law of the picks below the report's
+/// cut, the blob the noise rung was predicted from. Measured: within-block
+/// Grams stay orthonormal to 1e-8 (the fit is not at fault there); the blown
+/// picks' sets read smallest pivots of 2e-3–4e-2 where clean sets read ~1,
+/// with codes canceling at magnitudes of tens to hundreds; the blobs below
+/// the low cuts sit at the noise scale with cv2 0.54–0.79. Printed numbers
+/// only, no assertions beyond the wiring.
+#[test]
+fn probe_the_blown_picks_of_one_fit() {
+    use crate::shape::block_radial;
+
+    let (count, extra, rows) = (8, 4, 4000);
+    for (width, seed) in [(24, 2), (48, 7)] {
+        let circles = Circles::new(count, 0.25, width);
+        let (data, held) = circles.draw(rows, 0);
+        let most = held.iter().copied().max().expect("there are rows");
+        let config = DictionaryConfig {
+            seed,
+            ..config(count + extra, 2, most)
+        };
+        let fitted = fit(&data.view(), &config).unwrap();
+        let atoms = fitted.dictionary.atoms.mapv(f64::from);
+        let gram = atoms.dot(&atoms.t());
+        println!("width {width}, seed {seed}: within-block Gram deviations from the identity:");
+        for block in 0..count + extra {
+            let own = gram.slice(s![2 * block..2 * block + 2, 2 * block..2 * block + 2]);
+            println!(
+                "block {block:>2}: |g00−1| {:.2e} |g11−1| {:.2e} |g01| {:.2e}",
+                (own[[0, 0]] - 1.0).abs(),
+                (own[[1, 1]] - 1.0).abs(),
+                own[[0, 1]].abs()
+            );
+        }
+        let codes = fitted.dictionary.encode(&data.view()).unwrap();
+        let values = codes
+            .values
+            .view()
+            .into_shape_with_order((rows, most, 2))
+            .expect("the codes are contiguous");
+        let report =
+            block_radial(fitted.dictionary.atoms.view(), codes.support.view(), values).unwrap();
+        // For each block, its lengths with the row, split at the report's cut.
+        let mut picks: Vec<Vec<(f64, usize)>> = (0..count + extra).map(|_| Vec::new()).collect();
+        for (row, support) in codes.support.outer_iter().enumerate() {
+            for (slot, &block) in support.iter().enumerate() {
+                if block == EMPTY {
+                    break;
+                }
+                let code = codes.values.slice(s![row, slot * 2..slot * 2 + 2]);
+                let length: f64 = code.dot(&code).sqrt().into();
+                picks[block as usize].push((length, row));
+            }
+        }
+        let stats = |values: &[f64]| -> (f64, f64) {
+            if values.len() < 2 {
+                return (f64::NAN, f64::NAN);
+            }
+            let squares: Vec<f64> = values.iter().map(|v| v * v).collect();
+            let mean = squares.iter().sum::<f64>() / squares.len() as f64;
+            let spread = (squares
+                .iter()
+                .map(|v| (v - mean).powi(2))
+                .sum::<f64>()
+                / (squares.len() - 1) as f64)
+                .sqrt();
+            (
+                values.iter().sum::<f64>() / values.len() as f64,
+                spread / mean,
+            )
+        };
+        println!("the law of the picks below the report's cut, beside the held ones:");
+        for (block, picks) in picks.iter().enumerate() {
+            let cut = report[block].as_ref().map(|radial| radial.cut);
+            let Some(cut) = cut else {
+                println!("block {block:>2}: unjudged");
+                continue;
+            };
+            let blob: Vec<f64> = picks.iter().map(|p| p.0).filter(|&l| l < cut).collect();
+            let held: Vec<f64> = picks.iter().map(|p| p.0).filter(|&l| l >= cut).collect();
+            let (blob_mean, blob_cv2) = stats(&blob);
+            let (held_mean, held_cv2) = stats(&held);
+            let max = picks.iter().map(|p| p.0).fold(0.0, f64::max);
+            println!(
+                "block {block:>2}: cut {cut:.3} | blob {} picks, mean {:.3}, cv2 {:.3} \
+                 | held {} picks, mean {:.3}, cv2 {:.3} | max {:.2}",
+                blob.len(),
+                blob_mean,
+                blob_cv2,
+                held.len(),
+                held_mean,
+                held_cv2,
+                max
+            );
+        }
+        println!("the five longest picks of every block, with the smallest Cholesky pivot of the picked set's Gram:");
+        for (block, picks) in picks.iter().enumerate() {
+            let mut picks = picks.clone();
+            picks.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (length, row) in picks.into_iter().take(5) {
+                let support: Vec<usize> = codes
+                    .support
+                    .row(row)
+                    .iter()
+                    .take_while(|&&block| block != EMPTY)
+                    .map(|&block| block as usize)
+                    .collect();
+                // The Cholesky pivots of the picked atoms' Gram, in slot order —
+                // what [`LeastSquares`] divides by. DEPENDENT is 1e-6.
+                let flat: Vec<usize> = support
+                    .iter()
+                    .flat_map(|&block| [2 * block, 2 * block + 1])
+                    .collect();
+                let size = flat.len();
+                let mut factor = vec![0.0_f64; size * size];
+                let mut smallest = f64::INFINITY;
+                for i in 0..size {
+                    for j in 0..=i {
+                        let mut value = gram[[flat[i], flat[j]]];
+                        let length = value;
+                        for m in 0..j {
+                            value -= factor[i * size + m] * factor[j * size + m];
+                        }
+                        let pivot = if i != j {
+                            if factor[j * size + j] > 0.0 {
+                                value / factor[j * size + j]
+                            } else {
+                                0.0
+                            }
+                        } else if value > 1.0e-6 * length {
+                            value.sqrt()
+                        } else {
+                            0.0
+                        };
+                        factor[i * size + j] = pivot;
+                        if i == j {
+                            smallest = smallest.min(pivot);
+                        }
+                    }
+                }
+                println!(
+                    "block {block:>2}: length {length:>8.3} row {row:>5} picked {support:?} \
+                     smallest pivot {smallest:.2e}"
+                );
+            }
+        }
+    }
+}
+
+/// The report's ladder reads: a ring's held picks concentrate (cv2 at the
+/// jitter law), a superposition spreads (1/sqrt(k)), and the noise picks the
+/// pursuit hands a block spread like the largest of the block's rivals' noise
+/// energies — the last rung was a prediction until this fixture. It plants the
+/// sparse 8-circle fixture and fits 12 blocks instead of 8: the pursuit fills
+/// every row's slots (its floor is the rounding of the row's energy, which
+/// noise clears by orders of magnitude), so the blocks the circles leave over
+/// hold what is left. Measured, at row widths 24 and 48, 8 seeds each:
+///
+/// * **The leftovers do not hold only noise.** The pursuit's late picks land
+///   on blocks whose atoms span one another jointly — the fit settles spare
+///   blocks into clusters inside one another's span, at width 48 as at 24,
+///   where the 24 atoms have 24 spare dimensions — and the least squares
+///   solve on the near-dependent picked sets amplifies: the smallest Cholesky
+///   pivots of the picked sets fall to 2e-3–4e-2 where clean sets read ~1,
+///   and the codes run to 37–386 against rows of norm ~2.5. Those picks sit
+///   above the cut and own the block's cv2: 2–23, a rung no law of the
+///   ladder reaches. The same rows blow up several blocks of a cluster at
+///   once, and an aligned block that a cluster absorbs reads the same.
+/// * **The blob below the cut is the noise rung, and it is not an
+///   exponential.** The picks below the low cuts (0.04–0.07) sit at the noise
+///   scale (mean 0.017–0.025) with cv2 0.54–0.79 — the argmax over rivals
+///   compresses the draw's spread 1 into the order statistic's 0.46–0.75.
+///   The `block_radial` doc states the law; this fixture is its measurement.
+/// * **Both instruments go blind on the blown population.** The shapes
+///   verdict, a constant `ray` on the 8-block fit, becomes a constant `none`
+///   (noise 0.4–24 per block), and the median/MAD calibration flags almost
+///   nothing (4 of 96 blocks at width 24, scattered, including an aligned
+///   one): a population of blown cv2s has no population to read against.
+///   Neither instrument refuses a block here — the report's intersection
+///   loses nothing on this fixture.
+///
+/// A measurement, not a promise: the test asserts only the wiring, prints the
+/// report and the verdict of every block, and counts what the two instruments
+/// each refuse.
+#[test]
+fn what_the_leftover_blocks_of_an_overcomplete_fit_hold() {
+    use crate::shape::{ShapeKind, block_radial, block_shapes};
+
+    let (count, extra, rows) = (8, 4, 4000);
+    for width in [24, 48] {
+        let circles = Circles::new(count, 0.25, width);
+        let (data, held) = circles.draw(rows, 0);
+        let most = held.iter().copied().max().expect("there are rows");
+        let truth = circles.basis.mapv(|value| value as f64);
+        println!(
+            "{count} circles, {rows} rows of width {width}, fitted with {} blocks of 2: \
+             the {extra} the circles leave over hold what is left",
+            count + extra
+        );
+        for seed in 0..8 {
+            let config = DictionaryConfig {
+                seed,
+                ..config(count + extra, 2, most)
+            };
+            let fitted = fit(&data.view(), &config).unwrap();
+            let atoms = fitted.dictionary.atoms.mapv(f64::from);
+            // For each fitted block, the smallest angle to a planted circle's
+            // plane: the blocks the circles leave over are far from all of them.
+            let nearest: Vec<f64> = (0..count + extra)
+                .map(|block| {
+                    (0..count)
+                        .map(|circle| {
+                            plane_angle(
+                                atoms.slice(s![2 * block..2 * block + 2, ..]),
+                                truth.slice(s![2 * circle..2 * circle + 2, ..]),
+                            )
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                })
+                .collect();
+            let codes = fitted.dictionary.encode(&data.view()).unwrap();
+            assert_eq!(codes.support.dim(), (rows, most));
+            assert_eq!(codes.values.dim(), (rows, most * 2));
+            // The raw lengths, for the largest one a block holds: the planted
+            // radii are near 1 and the noise a pick carries is near 0.02, so a
+            // held length of tens is a solve amplified by near-dependence.
+            let mut lengths: Vec<Vec<f64>> = (0..count + extra).map(|_| Vec::new()).collect();
+            for (row, support) in codes.support.outer_iter().enumerate() {
+                for (slot, &block) in support.iter().enumerate() {
+                    if block == EMPTY {
+                        break;
+                    }
+                    let code = codes.values.slice(s![row, slot * 2..slot * 2 + 2]);
+                    let length: f64 = code.dot(&code).sqrt().into();
+                    lengths[block as usize].push(length);
+                }
+            }
+            // The largest inner product between the atoms of different blocks:
+            // within a block the fit keeps the identity, between blocks nothing
+            // constrains it.
+            let gram = atoms.dot(&atoms.t());
+            let cross: Vec<f64> = (0..count + extra)
+                .map(|block| {
+                    (0..count + extra)
+                        .filter(|&other| other != block)
+                        .map(|other| {
+                            gram.slice(s![2 * block..2 * block + 2, 2 * other..2 * other + 2])
+                                .iter()
+                                .map(|v| v.abs())
+                                .fold(0.0, f64::max)
+                        })
+                        .fold(0.0, f64::max)
+                })
+                .collect();
+            let values = codes
+                .values
+                .view()
+                .into_shape_with_order((rows, most, 2))
+                .expect("the codes are contiguous");
+            let report =
+                block_radial(fitted.dictionary.atoms.view(), codes.support.view(), values).unwrap();
+            assert_eq!(report.len(), count + extra, "one report per block");
+            let shapes = block_shapes(
+                data.view(),
+                fitted.dictionary.mean.view(),
+                fitted.dictionary.atoms.view(),
+                codes.support.view(),
+                values,
+                0.01,
+                seed as u64 * 977 + 5,
+            )
+            .unwrap();
+            assert_eq!(shapes.len(), count + extra, "one verdict per block");
+            for block in 0..count + extra {
+                let verdict = match &shapes[block] {
+                    Some(shape) => format!(
+                        "{:<8} share {:.2} size {:.3} noise {:>6.3} gain {:>7.3} p {:.3}",
+                        shape.kind.name(),
+                        shape.share,
+                        shape.size,
+                        shape.noise,
+                        shape.gain,
+                        shape.p_value
+                    ),
+                    None => "unjudged".to_string(),
+                };
+                let flag = report[block]
+                    .as_ref()
+                    .is_some_and(|radial| radial.z > 3.0)
+                    .then(|| "  <-- flagged")
+                    .unwrap_or("");
+                match &report[block] {
+                    Some(radial) => println!(
+                        "seed {seed} block {block:>2}: angle {:>6.3} picks {:>5} held {:>5} \
+                         cut {:>5.3} |z| {:>6.3} cv2 {:>6.3} max {:>7.2} cross {:>4.2} \
+                         excess {:+6.1} z {:>7.2} — {verdict}{flag}",
+                        nearest[block],
+                        radial.picks,
+                        radial.held,
+                        radial.cut,
+                        radial.mean,
+                        radial.cv2,
+                        lengths[block].iter().copied().fold(0.0, f64::max),
+                        cross[block],
+                        radial.excess,
+                        radial.z
+                    ),
+                    None => println!(
+                        "seed {seed} block {block:>2}: angle {:>6.3} unjudged — {verdict}",
+                        nearest[block]
+                    ),
+                }
+            }
+            // What each instrument refuses, and the report's intersection with it.
+            let (aligned, leftover) = (0..count + extra)
+                .partition::<Vec<_>, _>(|&block| nearest[block] < 0.25);
+            let reading = |blocks: &[usize]| -> (f64, f64, f64, usize) {
+                let values: Vec<f64> = blocks
+                    .iter()
+                    .filter_map(|&block| report[block].as_ref().map(|radial| radial.cv2))
+                    .collect();
+                let z: Vec<f64> = blocks
+                    .iter()
+                    .filter_map(|&block| report[block].as_ref().map(|radial| radial.z))
+                    .collect();
+                (
+                    values.iter().copied().fold(f64::INFINITY, f64::min),
+                    values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                    z.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                    z.iter().filter(|&&z| z > 3.0).count(),
+                )
+            };
+            let (aligned_low, aligned_high, _, aligned_flags) = reading(&aligned);
+            let (leftover_low, leftover_high, leftover_z, leftover_flags) = reading(&leftover);
+            let shapes_refuse = (0..count + extra)
+                .filter(|&block| shapes[block].is_none() && report[block].is_some())
+                .count();
+            let radial_refuses = (0..count + extra)
+                .filter(|&block| shapes[block].is_some() && report[block].is_none())
+                .count();
+            let rings = (0..count + extra)
+                .filter(|&block| {
+                    shapes[block]
+                        .as_ref()
+                        .is_some_and(|shape| shape.kind == ShapeKind::Ring)
+                })
+                .count();
+            // The Pearson correlation, over this fit's blocks, between the
+            // spread the report reads and the collinearity the atoms carry.
+            let pearson = |xs: &[f64], ys: &[f64]| -> f64 {
+                let n = xs.len() as f64;
+                let (mean_x, mean_y) = (xs.iter().sum::<f64>() / n, ys.iter().sum::<f64>() / n);
+                let mut num = 0.0;
+                let (mut vx, mut vy) = (0.0, 0.0);
+                for (x, y) in xs.iter().zip(ys) {
+                    num += (x - mean_x) * (y - mean_y);
+                    vx += (x - mean_x).powi(2);
+                    vy += (y - mean_y).powi(2);
+                }
+                if vx <= 0.0 || vy <= 0.0 {
+                    return f64::NAN;
+                }
+                num / (vx * vy).sqrt()
+            };
+            let cv2s: Vec<f64> = (0..count + extra)
+                .filter_map(|block| report[block].as_ref().map(|radial| radial.cv2))
+                .collect();
+            let crosses: Vec<f64> = (0..count + extra)
+                .filter(|&block| report[block].is_some())
+                .map(|block| cross[block])
+                .collect();
+            println!(
+                "seed {seed}: {} blocks on the circles (cv2 {:.3}..{:.3}, {} flagged), \
+                 {} left over (cv2 {:.3}..{:.3}, z {:.1}, {} flagged); shapes refuse {}, \
+                 radial refuses {}, {} rings, cv2-vs-cross {:+.2}",
+                aligned.len(),
+                aligned_low,
+                aligned_high,
+                aligned_flags,
+                leftover.len(),
+                leftover_low,
+                leftover_high,
+                leftover_z,
+                leftover_flags,
+                shapes_refuse,
+                radial_refuses,
+                rings,
+                pearson(&cv2s, &crosses)
+            );
+        }
+    }
+}

@@ -88,8 +88,15 @@ struct Code {
 /// calibrates each block against the others instead. A block on one circle holds its picks
 /// near the circle's radius, whose squared lengths spread little; a block that rotates
 /// several circles into one plane holds their superposition, whose squared length is a
-/// chi-square up to scale and spreads `1/sqrt(k)`; a block fed only the pursuit's noise
-/// picks holds an exponential, whose square spreads 1. The near-zero picks are told apart
+/// chi-square up to scale and spreads `1/sqrt(k)`. The noise picks the pursuit hands a
+/// block are the largest of its rivals' noise energies, so their law is an order
+/// statistic, not a draw: for `k` rivals the spread of the squared lengths is
+/// `sqrt(Σ 1/i²) / H_k` — 0.75 at two rivals, 0.46 at eight — where unselected noise
+/// would spread 1 (measured blobs below the low cuts: 0.54–0.79). A fit whose blocks
+/// span one another hands its late picks to the least squares blow-up instead: codes
+/// tens to hundreds of times the rows they explain, whose spread this report reads
+/// without a law behind it — the fingerprint is a cv2 far above 1, which no rung of
+/// the ladder reaches. The near-zero picks are told apart
 /// by fitting two lognormal parts to the block's own lengths — the pursuit hands a block
 /// noise picks beside its real ones — and the count above the cut, set beside the median
 /// block's, says whether the block holds another block's rows as well. Nothing in the
