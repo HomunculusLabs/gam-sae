@@ -1,11 +1,17 @@
 use super::decoder::{Uses, update};
 use super::group::group;
-use super::{Codes, Dictionary, batch_rows, code_rows, moments, multiply_transposed};
+use super::pursuit::Pursuit;
+use super::{Codes, Dictionary, EMPTY, batch_rows, code_rows, moments, multiply_transposed};
 use crate::rows::Rows;
 use gam_linalg::utils::{splitmix64, splitmix64_hash};
 use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut2, Axis, s};
 use rayon::prelude::*;
 use std::ops::Range;
+
+/// An atom is spare if other blocks leave less than this share of its squared length. The third
+/// atom of a plane, tilted by the noise in the rows, is left about a hundredth of that. In fits to
+/// activations of GPT-2 small, no block comes this close to a single other one.
+const SPARE: f64 = 0.01;
 
 /// What to fit. Everything else follows from the data.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -325,11 +331,25 @@ impl State {
         Ok(self.error < target)
     }
 
-    /// Make blocks of `b` of the single atoms that go together.
+    /// Make blocks of `b` of the single atoms that go together. Atoms that the blocks have to
+    /// spare start again from what the single atoms leave unexplained of a data row.
     fn group(&mut self, rows: &impl Rows, b: usize) {
         let atoms = self.margins.len();
         let order = group(&self.codes, atoms, b);
-        self.dictionary.atoms = self.dictionary.atoms.select(Axis(0), &order);
+        let mut blocks = self.dictionary.atoms.select(Axis(0), &order);
+        let spare = spare(blocks.view(), b, self.dictionary.active / b);
+        if !spare.is_empty() {
+            let seed = splitmix64(&mut self.seed);
+            let from = draw(&self.losses, spare.len(), seed);
+            for (atom, row) in spare.into_iter().zip(from) {
+                let mut start = blocks.slice_mut(s![atom..=atom, ..]);
+                rows.read(row, start.view_mut());
+                start -= &self.dictionary.mean;
+                let single = self.dictionary.atoms.view();
+                self.codes.add_to(row, single, -1.0, start.row_mut(0));
+            }
+        }
+        self.dictionary.atoms = blocks;
         self.dictionary.block_size = b;
         self.dictionary.active /= b;
         self.codes = Codes::empty(rows.len(), self.dictionary.active, b);
@@ -522,6 +542,61 @@ fn lengths(rows: &impl Rows, dictionary: &Dictionary) -> Vec<f64> {
         }));
     }
     lengths
+}
+
+/// The atoms of which blocks before their own, at most `active` of them, leave less than the
+/// share [`SPARE`].
+///
+/// With atoms to spare, a feature gets more of them than its block holds: a third in a plane of
+/// two, or one between the planes of two features. Those that are left over fill the last blocks.
+/// Such a block shares a direction with the blocks of the features, and rows use them together. A
+/// pick asks how much a block explains, not along which of its directions, so least squares then
+/// tells two nearly equal atoms apart: with codes that cancel, the larger the closer they are.
+///
+/// A block that lies as a whole in one other is a copy. A row that uses the one has nothing left
+/// for the other, so it may stay.
+fn spare(atoms: ArrayView2<'_, f32>, b: usize, active: usize) -> Vec<usize> {
+    let mut before = atoms.to_owned();
+    for mut block in before.axis_chunks_iter_mut(Axis(0), b) {
+        for r in 0..b {
+            orthonormalize(&mut block, r, 0..r);
+        }
+    }
+    (1..atoms.nrows() / b)
+        .into_par_iter()
+        .flat_map_iter(|block| {
+            let own = atoms.slice(s![block * b..(block + 1) * b, ..]);
+            let pursuit = Pursuit::new(before.slice(s![..block * b, ..]), b, 0);
+            // For each atom of the block that at most `active` earlier ones span, the first of these.
+            let spanned = |active: usize| -> Vec<Option<u32>> {
+                let mut support = Array2::from_elem((b, active), EMPTY);
+                let mut losses = vec![0.0; b];
+                pursuit.code(
+                    own,
+                    support.view_mut(),
+                    Array2::zeros((b, active * b)).view_mut(),
+                    &mut losses,
+                    &mut vec![0.0; block],
+                    Array2::zeros((b, block * b)).view_mut(),
+                );
+                let atoms = own.outer_iter().zip(&losses).zip(support.column(0));
+                atoms
+                    .map(|((atom, &loss), &first)| {
+                        (loss < SPARE * f64::from(atom.dot(&atom))).then_some(first)
+                    })
+                    .collect()
+            };
+            let one = spanned(1);
+            let copy = one[0].is_some() && one.iter().all(|first| *first == one[0]);
+            let spare = if copy {
+                Vec::new()
+            } else {
+                spanned(active.min(block))
+            };
+            let atoms = (block * b..).zip(spare);
+            atoms.filter_map(|(atom, first)| first.map(|_| atom))
+        })
+        .collect()
 }
 
 /// Make row `r` a unit vector orthogonal to the rows `others`, which are orthonormal or

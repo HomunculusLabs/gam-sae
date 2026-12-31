@@ -127,6 +127,35 @@ fn planted_subspaces_are_found() {
     }
 }
 
+/// Blocks beyond the planted ones cannot raise the error, unless they are made of atoms that the
+/// planted ones have to spare: then blocks of one row share a direction, and their codes, which
+/// cancel, run to hundreds.
+#[test]
+fn spare_blocks_raise_neither_the_error_nor_the_codes() {
+    for (width, b, blocks, more) in [(32, 2, 24, 32), (48, 3, 16, 24)] {
+        let (_, rows) = planted(6000, width, blocks, b, 2, 0.01);
+        let enough = fit(&rows.view(), &config(blocks, b, 2)).unwrap().error;
+        for seed in 0..4 {
+            let config = DictionaryConfig {
+                seed,
+                ..config(more, b, 2)
+            };
+            let fitted = fit(&rows.view(), &config).unwrap();
+            let codes = fitted.dictionary.encode(&rows.view()).unwrap();
+            let largest = codes
+                .values
+                .iter()
+                .fold(0.0f32, |most, code| most.max(code.abs()));
+            let error = fitted.error;
+            assert!(
+                error < 1.01 * enough && largest < 20.0,
+                "{more} blocks of {b}, seed {seed}: error {error}, but {enough} with {blocks} \
+                 blocks; codes up to {largest}"
+            );
+        }
+    }
+}
+
 /// As many atoms as columns explain every row exactly, so nothing is left to start from.
 #[test]
 fn rows_that_are_explained_exactly_end_the_fit() {

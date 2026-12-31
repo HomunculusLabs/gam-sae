@@ -29,6 +29,8 @@
 //!   the error does not fall below what it was, it takes them back and tries half as
 //!   many, down to one.
 //! - Then it makes blocks of atoms that the same rows use, and takes turns with these.
+//!   With atoms to spare, features have more of them than their blocks hold. The others
+//!   would share directions with these blocks, so they start again from unexplained rows.
 //!   A wrong block shows as soon as its atoms are free again, so the fit takes the
 //!   blocks apart, exchanges atoms and makes new blocks, for as long as the error of
 //!   the blocks falls by the stated share for every pass over the rows that this takes.
